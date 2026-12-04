@@ -133,7 +133,7 @@ bool encode_image_file(IWICImagingFactory* factory, const RgbaImage& img, const 
                                  SUCCEEDED(frame->Commit()) &&
                                  SUCCEEDED(enc->Commit());
                         } else {
-                            // Convert RGBA -> 24bpp BGR (row stride DWORD-aligned) for JPEG encoder
+                            // Converte RGBA -> BGR 24bpp (stride da linha alinhado em DWORD) para o encoder JPEG
                             const size_t stride = (static_cast<size_t>(img.w) * 3u + 3u) & ~static_cast<size_t>(3u);
                             std::vector<uint8_t> bgr(stride * static_cast<size_t>(img.h), 0);
                             for (int y = 0; y < img.h; ++y) {
@@ -214,7 +214,7 @@ RgbaImage resize_bilinear(const RgbaImage& src, int dstW, int dstH) {
     return out;
 }
 
-// Crops transparent borders around Steam's logo.png so EVERY game logo is tight, large, and dead-center!
+// Corta as bordas transparentes do logo.png do Steam para TODO logo de jogo ficar justo, grande e bem no centro!
 RgbaImage trim_logo_alpha(const RgbaImage& src, int maxOutW = 640, int maxOutH = 360) {
     if (!src.valid()) return {};
     int minX = src.w, minY = src.h, maxX = -1, maxY = -1;
@@ -319,7 +319,7 @@ void apply_bottom_vignette(RgbaImage& img) {
     }
 }
 
-// Renders a clean 600x600 forged-graphite typography card (with optional exe icon) for external games & utility items
+// Renderiza um card tipográfico limpo de 600x600 em grafite forjado (com ícone opcional do exe) para jogos externos e itens utilitários
 bool render_clean_text_card_jpg(IWICImagingFactory* factory,
                                 const std::string& titleUtf8,
                                 const std::string& subtitleUtf8,
@@ -331,7 +331,7 @@ bool render_clean_text_card_jpg(IWICImagingFactory* factory,
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = kSz;
-    bmi.bmiHeader.biHeight      = -kSz;  // top-down
+    bmi.bmiHeader.biHeight      = -kSz;  // de cima para baixo
     bmi.bmiHeader.biPlanes      = 1;
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -346,7 +346,7 @@ bool render_clean_text_card_jpg(IWICImagingFactory* factory,
     }
     HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
 
-    // Fill sleek dark graphite gradient background directly in BGRA pixels
+    // Preenche o fundo em degradê grafite escuro direto nos pixels BGRA
     auto* bgra = reinterpret_cast<uint8_t*>(bits);
     for (int y = 0; y < kSz; ++y) {
         const float t = static_cast<float>(y) / static_cast<float>(kSz);
@@ -362,7 +362,7 @@ bool render_clean_text_card_jpg(IWICImagingFactory* factory,
         }
     }
 
-    // Crisp forged copper top & bottom accent bars
+    // Barras de destaque em cobre forjado nítidas no topo e na base
     HBRUSH copperBr = CreateSolidBrush(RGB(234, 126, 46));
     RECT topBar{0, 0, kSz, 10};
     FillRect(memDc, &topBar, copperBr);
@@ -370,7 +370,7 @@ bool render_clean_text_card_jpg(IWICImagingFactory* factory,
     FillRect(memDc, &midRule, copperBr);
     DeleteObject(copperBr);
 
-    // Optional real game .exe icon centered cleanly above title (for external games like Card Wars)
+    // Ícone opcional do .exe real do jogo centralizado acima do título (para jogos externos como Card Wars)
     int titleTop = 180;
     if (!exeIconPath.empty()) {
         SHFILEINFOW sfi{};
@@ -428,8 +428,8 @@ bool render_clean_text_card_jpg(IWICImagingFactory* factory,
     return encode_image_file(factory, img, dstJpg, /*asPng=*/false);
 }
 
-// Composes a studio-grade 600x600 square cover (hero/capsule background + alpha-trimmed centered logo)
-// AND saves the alpha-trimmed transparent logo PNG for <marquee>!
+// Compõe uma capa quadrada 600x600 caprichada (fundo hero/capsule + logo centralizado com alfa aparado)
+// E salva o PNG transparente do logo com alfa aparado para o <marquee>!
 bool build_steam_game_retrobat_art(IWICImagingFactory* factory,
                                    const GameArtPaths& art,
                                    const fs::path& dstTileJpg,
@@ -462,7 +462,7 @@ bool build_steam_game_retrobat_art(IWICImagingFactory* factory,
         }
     }
 
-    // 1. Compose 600x600 square cover card for es-theme-carbon Icons/Tiles/Detailed & ARTFLIX (ZERO cropped titles!)
+    // 1. Compõe o card de capa quadrado 600x600 para es-theme-carbon Icons/Tiles/Detailed e ARTFLIX (NENHUM título cortado!)
     constexpr int kTileSz = 600;
     RgbaImage tile;
     if (factory) {
@@ -475,7 +475,7 @@ bool build_steam_game_retrobat_art(IWICImagingFactory* factory,
                 tile = crop_cover_square(bgRaw, kTileSz, 0.35f);
                 apply_bottom_vignette(tile);
 
-                // Scale trimmed official game logo cleanly into safe centered zone (80% max width, 38% max height)
+                // Escala o logo oficial aparado do jogo dentro da zona central segura (máx. 80% da largura, 38% da altura)
                 const double sx = 480.0 / static_cast<double>(trimmedLogo.w);
                 const double sy = 228.0 / static_cast<double>(trimmedLogo.h);
                 const double sc = std::min(sx, sy);
@@ -504,7 +504,7 @@ bool build_steam_game_retrobat_art(IWICImagingFactory* factory,
         outHasTile = true;
     }
 
-    // 2. Thumbnail: prefer Steam's official portrait 600x900 capsule if available, else reuse crisp 600x600 tile
+    // 2. Miniatura: prefere a capsule oficial em retrato 600x900 do Steam se houver; senão reaproveita o tile nítido de 600x600
     if (!art.capsulePath.empty() && fs::is_regular_file(art.capsulePath, ec)) {
         fs::create_directories(dstThumbJpg.parent_path(), ec);
         if (fs::copy_file(art.capsulePath, dstThumbJpg, fs::copy_options::overwrite_existing, ec)) {
@@ -606,7 +606,7 @@ bool copy_file_if_changed(const fs::path& src, const fs::path& dst) {
 
     if (fs::is_regular_file(dst, ec)) {
         const auto dstSz = fs::file_size(dst, ec);
-        if (!ec && dstSz == srcSz) return true;  // Already synced identically
+        if (!ec && dstSz == srcSz) return true;  // Já sincronizado de forma idêntica
     }
     fs::create_directories(dst.parent_path(), ec);
     return fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
@@ -654,7 +654,7 @@ bool write_text_file_atomic(const fs::path& dest, const std::string& content) {
     return true;
 }
 
-// Crisp dual-controller SVG (pure vector paths, ZERO <text> tags -> renders 100% cleanly in NanoSVG!)
+// SVG nítido de dois controles (só paths vetoriais, NENHUMA tag <text> -> renderiza 100% limpo no NanoSVG!)
 const char* kSplitForgeControllerSvg = R"SVG(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 160" width="256" height="160">
   <g fill="none" stroke="#E47B2E" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
@@ -747,7 +747,7 @@ std::string RetroBatSync::sanitize_rom_stem(const std::string& name) {
     }
     if (out.size() > 88) {
         out.resize(88);
-        // UTF-8-safe truncation: never slice in the middle of a multi-byte sequence (accents/CJK/TM)
+        // Truncamento seguro para UTF-8: nunca corta no meio de uma sequência multibyte (acentos/CJK/TM)
         while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0u) == 0x80u) {
             out.pop_back();
         }
@@ -758,7 +758,7 @@ std::string RetroBatSync::sanitize_rom_stem(const std::string& name) {
     while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
     if (out.empty()) out = "SplitForge Game";
 
-    // Guard against Windows reserved DOS device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    // Protege contra nomes de dispositivo DOS reservados do Windows (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
     const std::string low = to_lower_ascii(out);
     if (low == "con" || low == "prn" || low == "aux" || low == "nul" ||
         ((low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) && low.size() == 4 &&
@@ -904,7 +904,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         return rep;
     }
 
-    // Check previous art_ver so old 460x215 stretched covers auto-upgrade cleanly to 600x600 framed cards + trimmed logos!
+    // Confere o art_ver anterior para que capas antigas esticadas de 460x215 sejam atualizadas sozinhas para cards 600x600 enquadrados + logos aparados!
     int prevArtVer = 0;
     {
         std::ifstream mIfs(rep.romsDir / L".last_pc_sync.json", std::ios::binary);
@@ -938,7 +938,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
     std::ostringstream sigStream;
     sigStream << rep.pcName << "|v" << kRetroBatArtVer << "|";
 
-    // 1. Supported 64-bit games installed on THIS connected Windows PC
+    // 1. Jogos de 64 bits suportados instalados NESTE PC Windows conectado
     for (const auto& g : games) {
         if (g.arch != PeArch::X64) {
             ++rep.skipped32Bit;
@@ -992,7 +992,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
             rep.changed = true;
         }
 
-        // Build perfectly-framed 600x600 game cover + alpha-trimmed centered marquee logo in roms/splitforge/media
+        // Monta capa do jogo 600x600 bem enquadrada + logo marquee centralizado e com alfa aparado em roms/splitforge/media
         std::string imgRel, marqRel, thmRel;
         const std::string artSlug = (g.steamAppId != 0 && g.steamAppId != 480)
                                         ? ("app_" + std::to_string(g.steamAppId))
@@ -1008,7 +1008,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
                 wicFactory, art, dstTileJpg, dstMarqueePng, dstThumbJpg, forceArtRegen,
                 hasTile, hasMarq, hasThumb);
 
-            // Fallback raw copy if synthetic/non-WIC-decodable mock image is present (e.g. unit tests)
+            // Cópia bruta como alternativa se houver imagem sintética/simulada que o WIC não decodifica (ex.: testes unitários)
             if (!hasTile) {
                 const fs::path rawSrc = !art.capsulePath.empty() ? art.capsulePath
                                                                  : (!art.headerPath.empty() ? art.headerPath : art.heroPath);
@@ -1037,7 +1037,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
             }
         }
 
-        // For external games without Steam art (e.g. Card Wars), render a clean 600x600 typography + exe-icon card!
+        // Para jogos externos sem arte da Steam (ex.: Card Wars), renderiza um card limpo 600x600 com tipografia + ícone do exe!
         if (imgRel.empty()) {
             const bool needCard = forceArtRegen || !fs::is_regular_file(dstTileJpg, ec);
             bool cardOk = !needCard;
@@ -1075,7 +1075,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         ++rep.gamesSynced;
     }
 
-    // 2. Always-available SplitForge Console Utility Actions (clean typography cards — NO stretched app square icon!)
+    // 2. Ações utilitárias do console SplitForge sempre disponíveis (cards limpos só com tipografia — SEM ícone quadrado do app esticado!)
     auto add_utility_entry = [&](const std::string& fileName,
                                  const std::string& action,
                                  const std::string& displayName,
@@ -1142,7 +1142,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         "_util_open_gui",
         "Abre a interface completa do SplitForge para configurar DirectNet (amigos remotos sem VPN), pastas extras e hooks avancados.");
 
-    // 3. Prune stale .splitforge entries from any previous PC or uninstalled games
+    // 3. Remove entradas .splitforge obsoletas de PCs anteriores ou de jogos desinstalados
     for (const auto& entry : fs::directory_iterator(rep.romsDir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         const std::string ext = to_lower_ascii(wide_to_utf8(entry.path().extension().wstring()));
@@ -1157,7 +1157,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         }
     }
 
-    // Prune orphaned media files from removed PC games or legacy art formats
+    // Remove arquivos de mídia órfãos de jogos de PC removidos ou de formatos de arte antigos
     for (const fs::path& mdir : {mediaImgDir, mediaMarqDir, mediaThmDir}) {
         for (const auto& entry : fs::directory_iterator(mdir, ec)) {
             if (!entry.is_regular_file(ec)) continue;
@@ -1168,7 +1168,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         }
     }
 
-    // 4. Write clean UTF-8 gamelist.xml (preserving existing play history & favorites)
+    // 4. Grava gamelist.xml limpo em UTF-8 (preservando histórico de jogo e favoritos existentes)
     std::ostringstream xml;
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     xml << "<gameList>\n";
@@ -1213,7 +1213,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         rep.changed = true;
     }
 
-    // 5. Persist compact PC sync marker (.last_pc_sync.json)
+    // 5. Persiste o marcador compacto de sincronização do PC (.last_pc_sync.json)
     const uint64_t sigHash = fnv1a_64(sigStream.str());
     nlohmann::json marker;
     marker["pc_name"]      = rep.pcName;
@@ -1250,7 +1250,7 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
         return rep;
     }
 
-    // 1. Deploy portable SplitForge binaries & runtime into <retrobatRoot>/emulators/splitforge
+    // 1. Implanta os binários portáteis e o runtime do SplitForge em <retrobatRoot>/emulators/splitforge
     const fs::path dstEmuDir = retrobatRoot / L"emulators" / L"splitforge";
     fs::create_directories(dstEmuDir, ec);
     const bool exeOk  = copy_file_if_changed(splitForgeBinDir / L"SplitForge.exe",        dstEmuDir / L"SplitForge.exe");
@@ -1260,7 +1260,7 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
     copy_directory_tree_overwrite(splitForgeBinDir / L"runtime",  dstEmuDir / L"runtime");
     rep.copiedRuntime = exeOk && hookOk;
 
-    // 2. Write drop-in es_systems_splitforge.cfg (NEVER modifies RetroBat's base es_systems.cfg!)
+    // 2. Grava o es_systems_splitforge.cfg avulso (NUNCA modifica o es_systems.cfg base do RetroBat!)
     const std::string sysXml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<!-- SplitForge Native Split-Screen Console Integration for RetroBat -->\n"
@@ -1293,7 +1293,7 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
         "</systemList>\n";
     rep.wroteSystemCfg = write_text_file_atomic(esCfgRoot / L"es_systems_splitforge.cfg", sysXml);
 
-    // 3. Write drive-letter-agnostic auto-sync hooks for EmulationStation start & update-gamelists
+    // 3. Grava hooks de sincronização automática independentes da letra do drive para o início do EmulationStation e o update-gamelists
     const std::string syncBat =
         "@echo off\r\n"
         "set \"RB_ROOT=%~dp0..\\..\\..\\..\"\r\n"
@@ -1304,14 +1304,14 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
     const bool s2 = write_text_file_atomic(esCfgRoot / L"scripts" / L"update-gamelists" / L"sync_splitforge.bat", syncBat);
     rep.wroteStartupScripts = s1 && s2;
 
-    // Pure typography console wordmark ("SPLITFORGE" — NO square app icon!)
+    // Logotipo do console só em tipografia ("SPLITFORGE" — SEM ícone quadrado do app!)
     const fs::path wordmarkPng = dstEmuDir / L"assets" / L"splitforge_wordmark.png";
     const fs::path sfBg        = dstEmuDir / L"assets" / L"splitforge_bg.jpg";
 
-    // 4. Install native SplitForge console wordmark & art into es-theme-carbon (if present)
+    // 4. Instala o logotipo e a arte do console nativo SplitForge no es-theme-carbon (se existir)
     const fs::path carbonDir = esCfgRoot / L"themes" / L"es-theme-carbon";
     if (fs::is_directory(carbonDir, ec)) {
-        // Remove old SVG with <text> tags (NanoSVG drops <text>!) so ES loads crisp PNG wordmark!
+        // Remove o SVG antigo com tags <text> (o NanoSVG descarta <text>!) para o ES carregar o logotipo nítido em PNG!
         fs::remove(carbonDir / L"art" / L"logos" / L"splitforge.svg", ec);
 
         bool lOk = false;
@@ -1331,7 +1331,7 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
         rep.installedCarbonArt = lOk && cOk;
     }
 
-    // 5. Install native SplitForge console wordmark & theme folder into Alekfull-ARTFLIX (if present)
+    // 5. Instala o logotipo do console nativo SplitForge e a pasta de tema no Alekfull-ARTFLIX (se existir)
     const fs::path artflixDir = esCfgRoot / L"themes" / L"Alekfull-ARTFLIX";
     if (fs::is_directory(artflixDir, ec)) {
         const fs::path sfThemeDir = artflixDir / L"splitforge";
@@ -1351,7 +1351,7 @@ RetroBatInstallReport RetroBatSync::install_integration(const fs::path& retrobat
         rep.installedArtflixArt = t1 && t2;
     }
 
-    // 6. Immediately scan the currently connected Windows PC and populate roms/splitforge
+    // 6. Varre na hora o PC Windows conectado e preenche roms/splitforge
     rep.syncReport = sync_drive(retrobatRoot, settings, notifyEmulationStation);
     rep.ok = rep.wroteSystemCfg && rep.wroteStartupScripts && rep.syncReport.ok;
     if (!rep.ok && rep.error.empty()) {

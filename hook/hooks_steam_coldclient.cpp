@@ -14,8 +14,8 @@ namespace sf::hook {
 
 namespace {
 
-// Sentinel HKEY values returned ONLY inside this game process for HKCU\Software\Valve\Steam*
-// Never touches the real Windows Registry!
+// Valores HKEY sentinela retornados SÓ dentro deste processo de jogo para HKCU\Software\Valve\Steam*
+// Nunca mexe no Registro real do Windows!
 const HKEY kVirtualSteamRootKey   = reinterpret_cast<HKEY>(static_cast<uintptr_t>(0x5346535400000001ULL));
 const HKEY kVirtualActiveProcKey  = reinterpret_cast<HKEY>(static_cast<uintptr_t>(0x5346535400000002ULL));
 
@@ -168,12 +168,12 @@ struct RegHookGuard : TlsReentryGuard {
     RegHookGuard() : TlsReentryGuard(g_regTls) {}
 };
 
-// Redirects HKCU\Software\<GameVendor>\<Game> -> HKCU\Software\SplitForge\VirtualReg\<gameId>\P<N>\<origSubkey>
-// so Unity PlayerPrefs/Screenmanager and Unreal/indie registry settings NEVER collide across split-screen players
-// and NEVER overwrite the user's real single-player registry keys.
+// Redireciona HKCU\Software\<GameVendor>\<Game> -> HKCU\Software\SplitForge\VirtualReg\<gameId>\P<N>\<origSubkey>
+// para que PlayerPrefs/Screenmanager do Unity e configurações de registro de Unreal/indies NUNCA colidam entre os jogadores da tela dividida
+// e NUNCA sobrescrevam as chaves de registro reais do usuário no modo um jogador.
 bool build_isolated_hkcu_subkey(HKEY hParent, std::wstring_view rawSubkey, std::wstring& outVirtualSubkey) {
     if (hParent != HKEY_CURRENT_USER || rawSubkey.empty()) return false;
-    // Never hijack HKCU lookups originating from Windows OS or GPU/audio driver DLLs
+    // Nunca sequestra consultas a HKCU vindas de DLLs do Windows ou de drivers de GPU/áudio
     if (is_caller_os_or_driver_module()) return false;
     const std::wstring norm = normalize_reg_path(rawSubkey);
     if (norm.size() <= 9 || norm.rfind(L"software\\", 0) != 0) return false;
@@ -188,7 +188,7 @@ bool build_isolated_hkcu_subkey(HKEY hParent, std::wstring_view rawSubkey, std::
     const std::wstring_view vendor = (slash == std::wstring_view::npos) ? rest : rest.substr(0, slash);
     if (vendor.empty()) return false;
 
-    // Strict OS / driver / middleware / SplitForge allowlist (never redirect system keys!)
+    // Lista de permissões estrita de SO / driver / middleware / SplitForge (nunca redireciona chaves do sistema!)
     static constexpr std::wstring_view kProtectedVendors[] = {
         L"splitforge",
         L"valve",
@@ -295,7 +295,7 @@ LSTATUS WINAPI Detour_RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions
                     note_game_reg_redirect("RegOpenKeyExW", lpSubKey, virtSub);
                     return rc;
                 }
-                // Read-only fallback to host HKCU on first run so player inherits initial graphics/audio defaults
+                // Alternativa somente leitura para o HKCU do host na primeira execução, para o jogador herdar os padrões iniciais de gráficos/áudio
             }
         }
     }
@@ -495,7 +495,7 @@ LSTATUS WINAPI Detour_RegCloseKey(HKEY hKey) {
 
 bool install_steam_coldclient_hooks() {
     g_regTls.init();
-    // On Windows 10/11, advapi32!Reg* forwards directly to kernelbase!Reg*; prefer kernelbase with advapi32 fallback
+    // No Windows 10/11, advapi32!Reg* encaminha direto para kernelbase!Reg*; prefere kernelbase com advapi32 como alternativa
     HMODULE kb  = GetModuleHandleW(L"kernelbase.dll");
     HMODULE adv = GetModuleHandleW(L"advapi32.dll");
     if (!adv) adv = LoadLibraryW(L"advapi32.dll");

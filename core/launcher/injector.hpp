@@ -9,9 +9,9 @@
 
 namespace sf {
 
-// Injects splitforge_hook64.dll into a SUSPENDED x64 target process in 2 loader-lock-safe stages:
-//   Stage 1: Remote LoadLibraryW(dllPath) — DllMain does zero heavy work under Loader Lock.
-//   Stage 2: Locate remote module base via EnumProcessModulesEx and invoke SplitForge_InitHooks().
+// Injeta splitforge_hook64.dll num processo alvo x64 SUSPENSO em 2 etapas seguras quanto ao loader lock:
+//   Etapa 1: LoadLibraryW(dllPath) remoto — DllMain não faz nenhum trabalho pesado sob o Loader Lock.
+//   Etapa 2: localiza a base do módulo remoto via EnumProcessModulesEx e chama SplitForge_InitHooks().
 bool inject_hook_dll_suspended(HANDLE hProcess,
                                DWORD targetPid,
                                const std::filesystem::path& hookDllPath,

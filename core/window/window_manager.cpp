@@ -191,20 +191,20 @@ bool WindowManager::apply_window_layout(HWND hwnd, const SharedRect& targetRect,
         DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &cornerPref, sizeof(cornerPref));
     }
 
-    // Setting HWND_TOPMOST cleanly elevates split-screen borderless windows ABOVE the Windows 11 taskbar
-    // without touching any global Shell/Explorer/registry taskbar settings!
+    // Definir HWND_TOPMOST eleva de forma limpa as janelas sem borda da tela dividida ACIMA da barra de tarefas do Windows 11
+    // sem mexer em nenhuma configuração global da barra de tarefas no Shell/Explorer/registro!
     HWND zOrder = coverTaskbar ? HWND_TOPMOST : HWND_NOTOPMOST;
     const UINT flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
     SetWindowPos(hwnd, zOrder, targetRect.x, targetRect.y, targetRect.width, targetRect.height, flags);
 
-    // Second pass if stripping borders or GLFW/SDL client-area adjustment shifted the outer rect
+    // Segunda passada caso a remoção das bordas ou o ajuste de área cliente do GLFW/SDL tenha deslocado o retângulo externo
     RECT actualAfter{};
     if (GetWindowRect(hwnd, &actualAfter) && rect_differs(actualAfter, targetRect, 2)) {
         SetWindowPos(hwnd, zOrder, targetRect.x, targetRect.y, targetRect.width, targetRect.height,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
-    // Notify engine explicitly of the exact post-border-strip client size so swapchains & UI canvases rescale
+    // Avisa a engine explicitamente do tamanho exato da área cliente após remover a borda, para swapchains e telas de UI se reescalarem
     RECT cr{};
     if (GetClientRect(hwnd, &cr)) {
         const int cw = cr.right - cr.left;
@@ -388,7 +388,7 @@ void WindowManager::update_backdrops_zorder(const std::vector<HWND>& gameHwnds, 
 
     if (!visible) return;
 
-    // Guarantee EVERY game window sits strictly ABOVE the black backdrop (never covered by it!)
+    // Garante que TODA janela de jogo fique estritamente ACIMA do fundo preto (nunca coberta por ele!)
     HWND gameZ = topmost ? HWND_TOPMOST : HWND_TOP;
     for (HWND gh : gameHwnds) {
         if (gh && IsWindow(gh)) {

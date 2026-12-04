@@ -178,7 +178,7 @@ int64_t get_mtime_ticks(const fs::path& p) {
     return static_cast<int64_t>(ft.time_since_epoch().count());
 }
 
-// Streaming scan of Unity IL2CPP global-metadata.dat to detect Photon/EOS/LAN SDKs even when no Managed/*.dll exists!
+// Leitura em streaming do global-metadata.dat do Unity IL2CPP para detectar SDKs Photon/EOS/LAN mesmo sem nenhum Managed/*.dll!
 void scan_il2cpp_metadata_for_net_sdks(const fs::path& metaPath, GameEntry& g) {
     std::ifstream f(metaPath, std::ios::binary);
     if (!f) return;
@@ -265,7 +265,7 @@ void detect_network_hints(GameEntry& g) {
         }
     };
 
-    // O(1) targeted probes for Unity (Mono + IL2CPP) / Unreal / RedpointEOS / Xbox Content / Root DLL directories
+    // Sondagens O(1) direcionadas para pastas de Unity (Mono + IL2CPP) / Unreal / RedpointEOS / Xbox Content / DLLs na raiz
     scan_dir_flat(g.installDir);
     if (!exeDir.empty() && normalize_path_key(exeDir) != normalize_path_key(g.installDir)) {
         scan_dir_flat(exeDir);
@@ -349,7 +349,7 @@ uint32_t detect_steam_appid_from_folder(const fs::path& installDir, const fs::pa
     push_dir(installDir);
     if (!exePath.empty()) push_dir(exePath.parent_path());
 
-    // 1. Prefer OnlineFix.ini RealAppId (since OnlineFix sets steam_appid.txt = 480 Spacewar!)
+    // 1. Prefere o RealAppId do OnlineFix.ini (já que o OnlineFix define steam_appid.txt = 480 Spacewar!)
     for (const auto& dir : probeDirs) {
         const fs::path onlineFixIni = dir / L"OnlineFix.ini";
         if (fs::is_regular_file(onlineFixIni, ec)) {
@@ -359,7 +359,7 @@ uint32_t detect_steam_appid_from_folder(const fs::path& installDir, const fs::pa
         }
     }
 
-    // 2. Check steam_appid.txt & steam_settings/steam_appid.txt (strictly ignoring 480 Spacewar)
+    // 2. Verifica steam_appid.txt e steam_settings/steam_appid.txt (ignorando estritamente o 480 Spacewar)
     for (const auto& dir : probeDirs) {
         for (const fs::path& cand : {dir / L"steam_appid.txt", dir / L"steam_settings" / L"steam_appid.txt"}) {
             if (!fs::is_regular_file(cand, ec)) continue;
@@ -370,7 +370,7 @@ uint32_t detect_steam_appid_from_folder(const fs::path& installDir, const fs::pa
         }
     }
 
-    // 3. Common standalone/emulator INI files (SmartSteamEmu, Goldberg, CODEX, RUNE, FLT, steam_emu.ini)
+    // 3. Arquivos INI comuns de jogos avulsos/emuladores (SmartSteamEmu, Goldberg, CODEX, RUNE, FLT, steam_emu.ini)
     static const wchar_t* kIniNames[] = {
         L"steam_emu.ini", L"SmartSteamEmu.ini", L"CODEX.ini", L"RUNE.ini", L"flt.ini", L"ALI213.ini",
     };
@@ -395,14 +395,14 @@ bool has_real_game_fingerprint(const fs::path& gameDir, const fs::path& exePath,
     const uint64_t exeSize = fs::file_size(exePath, ec);
     if (ec || exeSize < 256) return false;
 
-    // 1. Known game engine runtime (Unity, Unreal, Source 2, Source, Godot)
+    // 1. Runtime de engine de jogo conhecida (Unity, Unreal, Source 2, Source, Godot)
     if (detect_engine_hint(gameDir, exePath) != "generic") return true;
 
-    // 2. Known classic/standalone game executables (e.g. Call of Duty Black Ops 2 t6mp/t6zm/t6sp, Roblox, etc.)
+    // 2. Executáveis conhecidos de jogos clássicos/avulsos (ex.: Call of Duty Black Ops 2 t6mp/t6zm/t6sp, Roblox etc.)
     const std::string exeLower = to_lower_ascii(wide_to_utf8(exePath.filename().wstring()));
     if (is_known_game_exe_name(exeLower)) return true;
 
-    // 3. Steam / OnlineFix / emulator markers
+    // 3. Marcadores de Steam / OnlineFix / emulador
     if (!find_steam_api_relative(gameDir).empty()) return true;
     if (detect_steam_appid_from_folder(gameDir, exePath) != 0) return true;
 
@@ -456,7 +456,7 @@ bool has_real_game_fingerprint(const fs::path& gameDir, const fs::path& exePath,
     }
     if (foundStrong) return true;
 
-    // Non-strict mode is only used inside explicit game library containers (Games/, Jogos/, XboxGames/, etc.)
+    // O modo não estrito só é usado dentro de pastas explícitas de biblioteca de jogos (Games/, Jogos/, XboxGames/ etc.)
     if (!strict && exeSize >= 256 * 1024 && foundSoft) {
         return true;
     }
@@ -501,7 +501,7 @@ bool detect_steamstub_drm(const fs::path& filePath) {
     if (!f || sig != IMAGE_NT_SIGNATURE) return false;
     if (coff.NumberOfSections == 0 || coff.NumberOfSections > 96 || coff.SizeOfOptionalHeader < 20) return false;
 
-    // Read AddressOfEntryPoint (offset +16 inside OptionalHeader for both PE32 and PE32+)
+    // Lê o AddressOfEntryPoint (deslocamento +16 dentro do OptionalHeader, tanto em PE32 quanto em PE32+)
     std::vector<uint8_t> opt(coff.SizeOfOptionalHeader, 0);
     f.read(reinterpret_cast<char*>(opt.data()), static_cast<std::streamsize>(opt.size()));
     if (!f) return false;
@@ -562,7 +562,7 @@ std::string find_steam_api_relative(const fs::path& installDir) {
         return {};
     };
 
-    // 1. O(1) fast path: root, Unity *_Data/Plugins, standard bin/Win64/x64, and Unreal Steamworks
+    // 1. Caminho rápido O(1): raiz, Unity *_Data/Plugins, bin/Win64/x64 padrão e Steamworks da Unreal
     if (auto r = check_dir(installDir); !r.empty()) return r;
     for (const auto& sub : fs::directory_iterator(installDir, fs::directory_options::skip_permission_denied, ec)) {
         if (!sub.is_directory(ec)) continue;
@@ -594,7 +594,7 @@ std::string find_steam_api_relative(const fs::path& installDir) {
         }
     }
 
-    // 2. Pruned shallow fallback (skips all asset/pak/texture/audio/shader dirs)
+    // 2. Busca rasa de reserva com poda (pula todas as pastas de assets/pak/texturas/áudio/shaders)
     const auto opts = fs::directory_options::skip_permission_denied;
     for (auto it = fs::recursive_directory_iterator(installDir, opts, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -632,10 +632,10 @@ fs::path pick_main_executable(const fs::path& gameDir) {
         if (is_helper_exe_name(fn)) return;
 
         std::error_code fec;
-        if (!fs::is_regular_file(p, fec)) return;  // Rejects broken symlinks / dangling reparse points
+        if (!fs::is_regular_file(p, fec)) return;  // Rejeita symlinks quebrados / reparse points órfãos
         const uint64_t sz = fs::file_size(p, fec);
-        if (fec || sz < 256) return;               // Rejects 0-byte / corrupt stubs
-        if (detect_pe_arch(p) == PeArch::Unknown) return;  // Must be a real x86 or x64 Windows PE executable
+        if (fec || sz < 256) return;               // Rejeita stubs de 0 byte / corrompidos
+        if (detect_pe_arch(p) == PeArch::Unknown) return;  // Precisa ser um executável PE de Windows x86 ou x64 de verdade
 
         int score = 0;
         if (depth == 0) score += 40;
@@ -648,7 +648,7 @@ fs::path pick_main_executable(const fs::path& gameDir) {
         if (!fec) {
             if (relLow.find("game/bin/win64/") != std::string::npos) score += 60;
             else if (relLow.find("binaries/win64/") != std::string::npos) score += 45;
-            else if (relLow.rfind("content/", 0) == 0) score += 35;  // Xbox / Game Pass Content\ root
+            else if (relLow.rfind("content/", 0) == 0) score += 35;  // Raiz Content\ do Xbox / Game Pass
         }
 
         const std::string stemSlug = slugify(wide_to_utf8(p.stem().wstring()));
@@ -660,7 +660,7 @@ fs::path pick_main_executable(const fs::path& gameDir) {
         if (sz >= 1024 * 1024) score += 12;
         if (sz >= 20 * 1024 * 1024) score += 8;
 
-        // Penalize helper/wrapper variants when a primary game binary exists alongside them
+        // Penaliza variantes auxiliares/wrappers quando existe um binário principal do jogo ao lado delas
         if (fn.find("launcher") != std::string::npos) score -= 60;
         if (fn.find("auto.exe") != std::string::npos) score -= 25;
         if (fn.find("tool") != std::string::npos || fn.find("editor") != std::string::npos) score -= 40;
@@ -673,7 +673,7 @@ fs::path pick_main_executable(const fs::path& gameDir) {
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) {
             const std::string dn = to_lower_ascii(wide_to_utf8(it->path().filename().wstring()));
-            // Do NOT skip top-level Content\ for Xbox/Game Pass titles (MicrosoftGame.config / AppxManifest.xml)
+            // NÃO pula o Content\ de nível superior em títulos Xbox/Game Pass (MicrosoftGame.config / AppxManifest.xml)
             const bool isXboxContent = (it.depth() == 0 && dn == "content" && is_xbox_package_content_dir(it->path()));
             if (!isXboxContent && (it.depth() >= 3 || is_skippable_asset_dir(dn) || dn.ends_with("_data"))) {
                 it.disable_recursion_pending();
@@ -717,7 +717,7 @@ fs::path GameLibrary::autodetect_coldclient_dir() {
     GetModuleFileNameW(nullptr, exeBuf, MAX_PATH * 2);
     const fs::path exeDir = fs::path(exeBuf).parent_path();
 
-    // 100% self-contained SplitForge portable runtime locations (zero third-party/Nucleus dependency!)
+    // Locais do runtime portátil do SplitForge, 100% autocontido (zero dependência de terceiros/Nucleus!)
     const std::vector<fs::path> dirs = {
         exeDir / L"runtime" / L"steam",
         exeDir / L"runtime" / L"coldclient",
@@ -759,7 +759,7 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
         if (j.contains("coldclient_dir") && j["coldclient_dir"].is_string()) {
             outSettings.coldClientDir = utf8_to_wide(j["coldclient_dir"].get<std::string>());
         }
-        // Auto-migrate away from missing paths or legacy external NucleusApp folders once SplitForge's own runtime\steam is present
+        // Migra automaticamente de caminhos inexistentes ou pastas externas antigas do NucleusApp assim que o runtime\steam do próprio SplitForge existir
         const std::string ccLower = to_lower_ascii(wide_to_utf8(outSettings.coldClientDir.wstring()));
         const bool ccMissing      = outSettings.coldClientDir.empty() ||
                                     !fs::exists(outSettings.coldClientDir / L"steamclient64.dll", ec);
@@ -901,7 +901,7 @@ std::vector<fs::path> GameLibrary::parse_library_folders_vdf(const fs::path& vdf
             push_unique(utf8_to_wide(*p));
         }
     }
-    // Legacy libraryfolders.vdf format: numeric keys mapped directly to paths
+    // Formato antigo do libraryfolders.vdf: chaves numéricas apontando direto para caminhos
     for (const auto& [k, v] : lf->values) {
         if (!k.empty() && std::all_of(k.begin(), k.end(), [](unsigned char c) { return std::isdigit(c); })) {
             push_unique(utf8_to_wide(v));
@@ -931,10 +931,10 @@ bool GameLibrary::parse_app_manifest_acf(const fs::path& acfPath, const fs::path
     } catch (...) {
         return false;
     }
-    // Skip Steamworks Common Redistributables (228980)
+    // Pula o Steamworks Common Redistributables (228980)
     if (appId == 228980) return false;
 
-    // Verify Steam StateFlags includes StateFullyInstalled (bit 4) when present
+    // Confere se o StateFlags da Steam inclui StateFullyInstalled (bit 4), quando presente
     if (auto sfStr = state->find_value_ci("StateFlags")) {
         try {
             const unsigned long flags = std::stoul(*sfStr);
@@ -969,7 +969,7 @@ std::vector<fs::path> GameLibrary::discover_steam_library_roots(const AppSetting
     std::vector<fs::path> steamInstallCandidates;
     std::error_code ec;
 
-    // 1. Check HKCU\Software\Valve\Steam (validate it actually has libraryfolders.vdf!)
+    // 1. Verifica HKCU\Software\Valve\Steam (validando que ele tem mesmo o libraryfolders.vdf!)
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
         wchar_t buf[MAX_PATH * 2]{};
@@ -990,7 +990,7 @@ std::vector<fs::path> GameLibrary::discover_steam_library_roots(const AppSetting
         RegCloseKey(hKey);
     }
 
-    // 2. Standard fallback Steam roots (never blocked by a corrupted HKCU SteamPath)
+    // 2. Raízes padrão da Steam como reserva (nunca bloqueadas por um SteamPath corrompido no HKCU)
     const wchar_t* defaults[] = {
         L"C:\\Program Files (x86)\\Steam",
         L"C:\\Program Files\\Steam",
@@ -1018,7 +1018,7 @@ std::vector<fs::path> GameLibrary::discover_steam_library_roots(const AppSetting
         }
     }
 
-    // Common standalone SteamLibrary folders + user configured extras
+    // Pastas SteamLibrary avulsas comuns + extras configurados pelo usuário
     for (const wchar_t* extra : {L"D:\\SteamLibrary", L"E:\\SteamLibrary", L"F:\\SteamLibrary"}) {
         add_lib(extra);
     }
@@ -1068,7 +1068,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         }
     };
 
-    // Persistent library cache (invalidated automatically per game by .acf / installDir mtime)
+    // Cache persistente da biblioteca (invalidado automaticamente por jogo pelo mtime do .acf / installDir)
     constexpr int kLibraryCacheSchema = 6;
     struct CachedRec {
         int64_t   acfMtime = 0;
@@ -1122,7 +1122,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
     int cacheHits = 0;
     int cacheMisses = 0;
 
-    // Shared folder-based game scanner with cache + fingerprint validation
+    // Scanner de jogos por pasta compartilhado, com cache + validação de assinatura
     auto try_add_folder_game = [&](const fs::path& subDir,
                                    const std::string& displayNameOverride,
                                    const fs::path& explicitExeHint,
@@ -1181,7 +1181,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         cacheDirty = true;
     };
 
-    // 1. Steam manifests (.acf) across all discovered Steam libraries
+    // 1. Manifestos da Steam (.acf) em todas as bibliotecas Steam descobertas
     const auto steamLibs = discover_steam_library_roots(settings);
     for (const auto& lib : steamLibs) {
         const fs::path steamapps = lib / L"steamapps";
@@ -1221,8 +1221,8 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
 
-        // Unmanifested / non-Steam folders inside steamapps/common: require STRICT game fingerprint
-        // so uninstalled leftover folders (like modengine2/tokeer_launcher stubs) NEVER show up as ghost games!
+        // Pastas sem manifesto / não Steam dentro de steamapps/common: exigem assinatura de jogo ESTRITA
+        // para que pastas que sobraram de desinstalações (como stubs de modengine2/tokeer_launcher) NUNCA apareçam como jogos fantasmas!
         const fs::path commonDir = steamapps / L"common";
         if (fs::exists(commonDir, ec)) {
             for (const auto& sub : fs::directory_iterator(commonDir, fs::directory_options::skip_permission_denied, ec)) {
@@ -1234,9 +1234,9 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         }
     }
 
-    // 2. Auto-discover external & downloaded non-Steam games (Epic, GOG, Ubisoft, Xbox/Game Pass, Games/Jogos, standalone folders)
+    // 2. Descobre automaticamente jogos externos e baixados fora da Steam (Epic, GOG, Ubisoft, Xbox/Game Pass, Games/Jogos, pastas avulsas)
     if (settings.autoScanExternalGames) {
-        // 2a. Epic Games Store manifests (%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item)
+        // 2a. Manifestos da Epic Games Store (%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item)
         const fs::path epicManifests = L"C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests";
         if (fs::is_directory(epicManifests, ec)) {
             for (const auto& ent : fs::directory_iterator(epicManifests, fs::directory_options::skip_permission_denied, ec)) {
@@ -1257,7 +1257,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
 
-        // 2b. GOG Galaxy Registry (HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\*)
+        // 2b. Registro do GOG Galaxy (HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\*)
         {
             HKEY hGog = nullptr;
             if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\GOG.com\\Games", 0, KEY_READ, &hGog) == ERROR_SUCCESS) {
@@ -1281,7 +1281,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
 
-        // 2c. Ubisoft Connect Registry (HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\*)
+        // 2c. Registro do Ubisoft Connect (HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\*)
         {
             HKEY hUbi = nullptr;
             if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher\\Installs", 0, KEY_READ, &hUbi) == ERROR_SUCCESS) {
@@ -1303,7 +1303,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
 
-        // 2d. Standard external game library containers across all fixed drives + User Profile
+        // 2d. Pastas padrão de bibliotecas externas de jogos em todas as unidades fixas + perfil do usuário
         wchar_t sysDrive = L'C';
         const auto fixedDrives = discover_fixed_drives(sysDrive);
         std::vector<fs::path> containerDirs;
@@ -1339,8 +1339,8 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
 
-        // 2e. Smart fingerprinted 1st-level scan on non-system drives (e.g., D:\DB Sparking, D:\Black Ops 2)
-        //     and standalone game folders on Desktop (e.g., Desktop\Card Wars, Desktop\Black Ops 2)
+        // 2e. Busca inteligente de 1º nível com assinatura em unidades que não são do sistema (ex.: D:\DB Sparking, D:\Black Ops 2)
+        //     e pastas de jogos avulsas na Área de Trabalho (ex.: Desktop\Card Wars, Desktop\Black Ops 2)
         auto scan_fingerprinted_root = [&](const fs::path& rootDir) {
             if (!fs::is_directory(rootDir, ec)) return;
             for (const auto& sub : fs::directory_iterator(rootDir, fs::directory_options::skip_permission_denied, ec)) {
@@ -1356,7 +1356,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         for (const auto& drv : fixedDrives) {
             const std::wstring ds = drv.wstring();
             if (!ds.empty() && static_cast<wchar_t>(std::towupper(ds[0])) == sysDrive) continue;
-            // Never treat a portable RetroBat drive's own internal folders as standalone PC games
+            // Nunca trata as pastas internas de uma unidade portátil do RetroBat como jogos de PC avulsos
             if (fs::exists(drv / L"RetroBat.exe", ec) ||
                 fs::exists(drv / L"emulationstation" / L"emulationstation.exe", ec)) {
                 continue;
@@ -1368,7 +1368,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         }
     }
 
-    // 3. Custom user folders (+ Pasta: supports selecting EITHER a parent library folder OR a single game folder directly!)
+    // 3. Pastas personalizadas do usuário (+ Pasta: aceita selecionar UMA pasta-mãe de biblioteca OU uma única pasta de jogo direto!)
     for (const auto& folder : settings.customScanFolders) {
         if (!fs::is_directory(folder, ec)) continue;
         bool hasDirectExe = false;
@@ -1392,7 +1392,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         }
     }
 
-    // 4. Manually added executables (any Windows game)
+    // 4. Executáveis adicionados manualmente (qualquer jogo de Windows)
     for (const auto& exe : settings.manualExecutables) {
         if (!fs::is_regular_file(exe, ec)) continue;
         const std::string exeKey = normalize_path_key(exe);

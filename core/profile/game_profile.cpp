@@ -315,7 +315,7 @@ std::vector<GameProfile> ProfileManager::load_all_profiles(const std::vector<fs:
             if (load_profile_file(entry.path(), prof, &err)) {
                 auto it = indexById.find(prof.id);
                 if (it != indexById.end()) {
-                    // Later dirs (e.g., user AppData profiles) override bundled profiles
+                    // Diretórios posteriores (ex.: perfis do usuário em AppData) sobrescrevem os perfis embutidos
                     result[it->second] = std::move(prof);
                 } else {
                     indexById[prof.id] = result.size();
@@ -354,7 +354,7 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
             "-WinY={Y}"
         };
     } else if (p.engine == "source" || p.engine == "source2") {
-        // Valve Source / Source 2 universal LAN split-screen: unique +clientport + ForceBindIP loopback IP
+        // Tela dividida LAN universal do Valve Source / Source 2: +clientport único + IP de loopback via ForceBindIP
         p.launchArgs = {
             "-windowed",
             "-noborder",
@@ -371,11 +371,11 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
             "--resolution", "{WIDTH}x{HEIGHT}",
             "--position", "{X},{Y}"
         };
-        // Godot ENet/WebSocket/SteamMultiplayerPeer handle multiple local ports natively; forcing 127.0.0.1 breaks LAN/Internet!
+        // ENet/WebSocket/SteamMultiplayerPeer do Godot lidam nativamente com várias portas locais; forçar 127.0.0.1 quebra LAN/Internet!
         p.hooks.enableVirtualLoopbackIp = false;
     }
 
-    // Classic LAN titles (Call of Duty Black Ops 1/2/MW, Plutonium, etc.) benefit from unique 127.0.0.1..4 per player
+    // Títulos LAN clássicos (Call of Duty Black Ops 1/2/MW, Plutonium etc.) se beneficiam de 127.0.0.1..4 único por jogador
     const std::string exeLow = to_lower_ascii(p.executableName);
     if (exeLow == "t6mp.exe" || exeLow == "t6zm.exe" || exeLow == "t6sp.exe" ||
         exeLow == "t5mp.exe" || exeLow == "iw4mp.exe" || exeLow == "iw5mp.exe" ||
@@ -388,9 +388,9 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
         p.steamEmu.mode                  = "coldclient";
         p.steamEmu.allowExternalInternet = true;
         if (game.hasSteamStubDrm && !game.hasOnlineFix) {
-            // Valve SteamStub (.bind) rejects ColdClient / relocated workspaces with Application load error 3:0000065432.
-            // Default to native in-place Steam mode so real Steam authenticates legitimately while SplitForge isolates
-            // saves, inputs, mutexes, audio, focus, and split-screen windows.
+            // O Valve SteamStub (.bind) rejeita ColdClient / workspaces realocados com Application load error 3:0000065432.
+            // Por padrão usa o modo Steam nativo no próprio local, para o Steam real autenticar legitimamente enquanto o SplitForge isola
+            // saves, entradas, mutexes, áudio, foco e janelas de tela dividida.
             p.steamEmu.enabled            = false;
             p.steamEmu.requireSteamClosed = false;
             p.workspace.launchInPlace     = true;
@@ -402,7 +402,7 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
         p.workspace.launchInPlace = true;
     }
     if (game.hasPhotonSdk) {
-        // Automatically enable our embedded Photon Realtime/PUN2/Voice server for ANY Photon game (fixes ReturnCode 32755!)
+        // Ativa automaticamente nosso servidor Photon Realtime/PUN2/Voice embutido para QUALQUER jogo Photon (resolve o ReturnCode 32755!)
         p.steamEmu.enableLocalPhotonServer = true;
     }
     return p;

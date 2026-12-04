@@ -15,7 +15,7 @@ struct VdfNode {
     const VdfNode*             find_child_ci(std::string_view key) const;
 };
 
-// Parses Valve KeyValues (libraryfolders.vdf, appmanifest_*.acf) into a structured tree.
+// Lê KeyValues da Valve (libraryfolders.vdf, appmanifest_*.acf) e monta uma árvore estruturada.
 bool parse_vdf(std::string_view text, VdfNode& outRoot, std::string* outError = nullptr);
 
 }  // namespace sf

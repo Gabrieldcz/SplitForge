@@ -14,24 +14,24 @@
 namespace sf {
 
 struct PatchOperation {
-    // For JSON dot-path upsert
+    // Para upsert JSON por dot-path
     std::string    path;
     nlohmann::json value;
 
-    // For JSON array-of-objects match & upsert (e.g. SonsGameSettings.cfg _settings[Name=...])
+    // Para match e upsert em array de objetos JSON (ex.: SonsGameSettings.cfg _settings[Name=...])
     std::string    arrayPath;
     std::string    matchKey;
     std::string    matchValue;
-    nlohmann::json setFields;  // JSON object of fields to set/create on matched item
+    nlohmann::json setFields;  // Objeto JSON com os campos a definir/criar no item encontrado
 
-    // For INI
+    // Para INI
     std::string    section;
     std::string    key;
     std::string    iniValue;
 
-    // For HKCU Registry
+    // Para o registro HKCU
     std::string    regValueName;
-    std::string    regValueType;  // "dword" or "sz"
+    std::string    regValueType;  // "dword" ou "sz"
     std::string    regValue;
 };
 
@@ -39,13 +39,13 @@ struct ConfigPatchRule {
     std::string                 type;   // "json", "ini", "registry"
     std::string                 scope;  // "instance_file", "redirect_local_low", "redirect_app_data",
                                         // "redirect_local_app_data", "redirect_documents", "host_file", "hkcu"
-    std::string                 target; // Relative path or HKCU subkey
+    std::string                 target; // Caminho relativo ou subchave HKCU
     std::vector<PatchOperation> operations;
 };
 
 struct SeedFileRule {
     std::string scope;        // "redirect_local_low", "redirect_app_data", "redirect_local_app_data", "redirect_documents"
-    std::string relativePath; // e.g., "Endnight/SonsOfTheForest/SonsGameSettings.cfg"
+    std::string relativePath; // ex.: "Endnight/SonsOfTheForest/SonsGameSettings.cfg"
 };
 
 struct ProfileHooks {
@@ -62,21 +62,21 @@ struct ProfileHooks {
     bool enableGameRegIsolate        = true;
     bool enableDxgiNoFullscreen      = true;
     bool enableLanSocketBridge       = true;
-    bool enableVirtualLoopbackIp     = false;  // Native ForceBindIP: unique 127.0.0.1..4 per player
-    bool enableIdentityIsolate       = true;   // Unique GetUserName / GetComputerName / gethostname per player
+    bool enableVirtualLoopbackIp     = false;  // ForceBindIP nativo: 127.0.0.1..4 único por jogador
+    bool enableIdentityIsolate       = true;   // GetUserName / GetComputerName / gethostname únicos por jogador
     bool stripBorders                = true;
     bool windowGuardian              = true;
 };
 
 struct ProfileSteamEmu {
     bool                     enabled                 = false;
-    std::string              mode                    = "coldclient";  // "coldclient" or "replace_api"
-    bool                     allowExternalInternet   = true;          // disable_lan_only=1 (prevents blocking Photon/EOS/Tailscale/Radmin/WAN!)
-    bool                     enableLocalPhotonServer = false;         // Embedded UDP 5058/5055/5056 Photon server + in-process DNS redirect (fixes error 32755!)
+    std::string              mode                    = "coldclient";  // "coldclient" ou "replace_api"
+    bool                     allowExternalInternet   = true;          // disable_lan_only=1 (evita bloquear Photon/EOS/Tailscale/Radmin/WAN!)
+    bool                     enableLocalPhotonServer = false;         // Servidor Photon UDP 5058/5055/5056 embutido + redirecionamento de DNS dentro do processo (resolve o erro 32755!)
     bool                     requireSteamClosed      = false;
-    std::string              steamApiRelPath;   // e.g. "SonsOfTheForest_Data/Plugins/x86_64/steam_api64.dll"
+    std::string              steamApiRelPath;   // ex.: "SonsOfTheForest_Data/Plugins/x86_64/steam_api64.dll"
     uint64_t                 baseSteamId           = 76561197960287930ULL;
-    uint16_t                 listenPortBase        = 47584;  // Shared LAN discovery UDP port across all local & remote instances
+    uint16_t                 listenPortBase        = 47584;  // Porta UDP de descoberta LAN compartilhada entre todas as instâncias locais e remotas
     std::vector<std::string> customBroadcasts      = {"127.0.0.1"};
     bool                     offline               = false;
 };
@@ -86,7 +86,7 @@ struct ProfileWorkspace {
     std::vector<std::string> copyDirs;
     std::vector<std::string> excludeNames;
     bool                     excludeOnlineFix = false;
-    bool                     launchInPlace    = false;  // Run from real install dir (avoids SteamStub 3:0000065432 while isolating saves & hooks)
+    bool                     launchInPlace    = false;  // Roda a partir da pasta real de instalação (evita o SteamStub 3:0000065432 e ainda isola saves e hooks)
 };
 
 struct GameProfile {
@@ -94,10 +94,10 @@ struct GameProfile {
     std::string                  id;
     std::string                  name;
     uint32_t                     steamAppId = 0;
-    std::string                  executableName;   // Filename match (e.g. "SonsOfTheForest.exe")
+    std::string                  executableName;   // Casamento por nome de arquivo (ex.: "SonsOfTheForest.exe")
     std::string                  engine = "generic";
     std::vector<std::string>     launchArgs;
-    int                          launchDelayMs = 0;  // 0 = simultaneous launch across all split-screen instances
+    int                          launchDelayMs = 0;  // 0 = lançamento simultâneo em todas as instâncias de tela dividida
     bool                         checkFirewall = true;
 
     ProfileHooks                 hooks;
@@ -106,7 +106,7 @@ struct GameProfile {
     std::vector<SeedFileRule>    seedFiles;
     std::vector<ConfigPatchRule> configPatches;
 
-    std::filesystem::path        sourcePath;  // Where this profile JSON was loaded from
+    std::filesystem::path        sourcePath;  // De onde este JSON de perfil foi carregado
 };
 
 struct TemplateVars {
@@ -114,7 +114,7 @@ struct TemplateVars {
     int32_t     height      = 720;
     int32_t     x           = 0;
     int32_t     y           = 0;
-    int32_t     playerIndex = 0;  // 0-based
+    int32_t     playerIndex = 0;  // começa em 0
     std::string playerName  = "Player1";
     uint64_t    steamId     = 76561197960287930ULL;
     std::string instanceDir;

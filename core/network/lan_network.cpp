@@ -106,7 +106,7 @@ std::vector<NetworkAdapterInfo> LanNetwork::enumerate_ipv4_adapters() {
         const std::string desc     = aa->Description ? wide_to_utf8(aa->Description) : "";
         const std::string lowerAll = to_lower_ascii(friendly + " " + desc);
 
-        // Skip WSL / Hyper-V internal virtual switches that aren't user LAN/VPN adapters
+        // Ignora switches virtuais internos do WSL / Hyper-V que não são adaptadores de LAN/VPN do usuário
         if (lowerAll.find("vethernet (wsl") != std::string::npos ||
             lowerAll.find("vethernet (default switch") != std::string::npos) {
             continue;
@@ -130,7 +130,7 @@ std::vector<NetworkAdapterInfo> LanNetwork::enumerate_ipv4_adapters() {
         }
     }
 
-    // Put Virtual LANs (Tailscale / Radmin / ZeroTier) first since they are best for cross-state play
+    // Coloca as LANs virtuais (Tailscale / Radmin / ZeroTier) primeiro, pois são as melhores para jogar entre estados
     std::stable_sort(out.begin(), out.end(), [](const NetworkAdapterInfo& a, const NetworkAdapterInfo& b) {
         return a.isVirtualLan && !b.isVirtualLan;
     });
@@ -201,7 +201,7 @@ std::vector<std::string> LanNetwork::build_broadcast_targets(
         if (seen.insert(entry).second) out.push_back(entry);
     };
 
-    // Always include loopback first so local split-screen instances discover each other instantaneously
+    // Sempre inclui o loopback primeiro para as instâncias locais de tela dividida se descobrirem na hora
     push("127.0.0.1");
 
     for (const auto& ip : profileBroadcasts) push(ip);

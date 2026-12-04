@@ -33,7 +33,7 @@ std::wstring quote_arg(const std::wstring& arg) {
     return out;
 }
 
-// Builds a per-child-process Unicode environment block (never modifies global Windows env vars!)
+// Monta um bloco de ambiente Unicode por processo filho (nunca altera variáveis de ambiente globais do Windows!)
 std::vector<wchar_t> build_child_environment_block(const std::map<std::wstring, std::wstring>& overrides) {
     struct CiLess {
         bool operator()(const std::wstring& a, const std::wstring& b) const {
@@ -66,7 +66,7 @@ std::vector<wchar_t> build_child_environment_block(const std::map<std::wstring, 
         block.insert(block.end(), v.begin(), v.end());
         block.push_back(L'\0');
     }
-    block.push_back(L'\0');  // Double-NUL terminator required by CreateProcessW
+    block.push_back(L'\0');  // Terminador duplo NUL exigido pelo CreateProcessW
     return block;
 }
 
@@ -157,7 +157,7 @@ bool SessionManager::start_session(const GameEntry& game,
     backdropShown_ = false;
     backdropMonitors_.clear();
 
-    // Collect deduplicated monitor full rects overlapped by the players' slots (for pure-black session backdrop)
+    // Junta os retângulos completos, sem duplicatas, dos monitores cobertos pelos slots dos jogadores (para o fundo preto da sessão)
     {
         const auto allMons = WindowManager::enumerate_monitors();
         for (const auto& mon : allMons) {
@@ -201,7 +201,7 @@ bool SessionManager::start_session(const GameEntry& game,
     const PeArch targetArch = detect_pe_arch(game.executablePath);
     const bool canInject64  = (targetArch == PeArch::X64) && fs::exists(hookDllPath);
 
-    // Merge SplitForge DirectNet virtual peers (127.10.0.X) automatically when DirectNet is running (zero Radmin/ZeroTier!)
+    // Mescla automaticamente os pares virtuais do DirectNet do SplitForge (127.10.0.X) quando o DirectNet está rodando (sem Radmin/ZeroTier!)
     AppSettings effectiveSettings = settings;
     uint16_t directCtrlPort = 0;
     bool directGuestActive  = false;
@@ -222,7 +222,7 @@ bool SessionManager::start_session(const GameEntry& game,
                 ", ctrlRpcPort=" + std::to_string(directCtrlPort) + ").");
     }
 
-    // Start embedded Photon Realtime/PUN2/Voice server on Host PC, or route Guest PC to Host's DirectNet/VPN IP!
+    // Inicia o servidor Photon Realtime/PUN2/Voice embutido no PC Host, ou direciona o PC Convidado para o IP DirectNet/VPN do Host!
     std::string photonTargetIp;
     if (profile.steamEmu.enableLocalPhotonServer) {
         if (directGuestActive) {
@@ -254,7 +254,7 @@ bool SessionManager::start_session(const GameEntry& game,
     const bool doSimultaneous = settings.simultaneousLaunch || (profile.launchDelayMs <= 0);
     const std::wstring profileIdW = sanitize_profile_id_w(profile.id.empty() ? game.id : profile.id);
 
-    // Phase 0: Deterministically pre-assign unique HID controllers across players (zero lock contention)
+    // Fase 0: pré-atribui de forma determinística controles HID únicos entre os jogadores (sem disputa de lock)
     struct PreparedSlot {
         PlayerSlotConfig     slot;
         uint64_t             steamId = 0;
@@ -302,7 +302,7 @@ bool SessionManager::start_session(const GameEntry& game,
                         }
                     }
                 } else {
-                    // HID/DirectInput-only slot (P5..P12): prefer non-XInput HID/DInput gamepads first
+                    // Slot só HID/DirectInput (P5..P12): prefere primeiro gamepads HID/DInput que não sejam XInput
                     for (const auto& gp : allConnectedGamepads) {
                         const std::wstring gpLow = to_lower_wide(gp.devicePath);
                         if (claimedHidPaths.count(gpLow) == 0 && gp.igIndex < 0) {
@@ -336,7 +336,7 @@ bool SessionManager::start_session(const GameEntry& game,
         }
     }
 
-    // Phase 1: Prepare ALL players' NTFS workspaces, ColdClient/SteamEmu, and config patches in PARALLEL!
+    // Fase 1: prepara EM PARALELO os workspaces NTFS, ColdClient/SteamEmu e patches de config de TODOS os jogadores!
     report("Preparando " + std::to_string(players.size()) + " instancias em paralelo (NTFS + Steam LAN)...", 0.15f);
 
     auto prepare_one = [&](PreparedSlot& ps) {
@@ -397,7 +397,7 @@ bool SessionManager::start_session(const GameEntry& game,
             ps.childEnvBlock = build_child_environment_block(envOverrides);
             ps.createFlags  |= CREATE_UNICODE_ENVIRONMENT;
         } else if (ps.workspace.inPlace && game.steamAppId != 0) {
-            // Documented Steamworks AppID env vars for real Steam client (no ColdClient HKCU hijack)
+            // Variáveis de ambiente de AppID documentadas do Steamworks para o cliente Steam real (sem sequestro de HKCU do ColdClient)
             const std::wstring appIdW = std::to_wstring(game.steamAppId);
             std::map<std::wstring, std::wstring> envOverrides{
                 {L"SteamAppId",  appIdW},
@@ -431,7 +431,7 @@ bool SessionManager::start_session(const GameEntry& game,
         if (!ps.ok) {
             Logger::instance().error("Session", ps.err);
             if (outErr) *outErr = ps.err;
-            // Register any partially built workspaces so stop_session cleans them up cleanly
+            // Registra os workspaces montados parcialmente para que o stop_session os limpe direito
             for (auto& anyPs : prepared) {
                 if (!anyPs.workspace.rootDir.empty()) {
                     ActiveInstance tmp;
@@ -445,7 +445,7 @@ bool SessionManager::start_session(const GameEntry& game,
         }
     }
 
-    // Phase 2: Create all processes SUSPENDED + Shared Memory (IPC v7) + inject hooks
+    // Fase 2: cria todos os processos SUSPENSOS + memória compartilhada (IPC v7) + injeta os hooks
     report("Injetando hooks nas " + std::to_string(players.size()) + " instancias...", 0.65f);
     std::vector<HANDLE> suspendedThreads;
     suspendedThreads.reserve(prepared.size());
@@ -499,7 +499,7 @@ bool SessionManager::start_session(const GameEntry& game,
         inst.hProcess = pi.hProcess;
         inst.alive    = true;
 
-        // Shared Memory HookConfig (IPC v7) BEFORE injecting DLL
+        // HookConfig em memória compartilhada (IPC v7) ANTES de injetar a DLL
         const std::wstring shmName = make_shared_mem_name(inst.pid);
         inst.hSharedMem = CreateFileMappingW(
             INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(HookConfig), shmName.c_str());
@@ -614,8 +614,8 @@ bool SessionManager::start_session(const GameEntry& game,
         }
     }
 
-    // Phase 3: Simultaneous burst release of ALL split-screen instances (tiny 80ms stagger eliminates microsecond
-    // D3D shader cache / gbe_fork UDP port-step bind races while staying visually simultaneous)!
+    // Fase 3: libera ao mesmo tempo TODAS as instâncias de tela dividida (um intervalo mínimo de 80ms elimina disputas de microssegundos
+    // no cache de shaders do D3D / bind de porta UDP escalonada do gbe_fork, continuando visualmente simultâneo)!
     if (doSimultaneous && !suspendedThreads.empty()) {
         report("Abrindo todas as " + std::to_string(suspendedThreads.size()) + " telas simultaneamente...", 0.94f);
         const uint64_t tResume = GetTickCount64();
@@ -716,7 +716,7 @@ void SessionManager::tick() {
         const bool inStartupBurst = (tickNow - sessionStartTick_ < 12000ULL);
         const bool haveLiveVisibleHwnd = (inst.hwnd && IsWindow(inst.hwnd) && IsWindowVisible(inst.hwnd));
         HWND candidate = inst.hwnd;
-        // Fast probe during first 12s (when games swap splash/GLFW/Unity windows), low-frequency after settled!
+        // Sondagem rápida nos primeiros 12s (quando os jogos trocam janelas de splash/GLFW/Unity), em baixa frequência depois de estabilizar!
         const uint64_t probeInterval = inStartupBurst ? 500ULL : 3500ULL;
         if (!haveLiveVisibleHwnd || (tickNow - inst.lastWindowProbeTick >= probeInterval)) {
             inst.lastWindowProbeTick = tickNow;
@@ -888,7 +888,7 @@ void SessionManager::toggle_kbm_unlock() {
         }
     }
     if (kbmUnlocked_) {
-        ClipCursor(nullptr);  // Release any active cursor clip so mouse moves freely between split screens
+        ClipCursor(nullptr);  // Solta qualquer clip de cursor ativo para o mouse andar livre entre as telas divididas
     }
     Logger::instance().info(
         "Input",

@@ -50,7 +50,7 @@ TlsSlot               g_lanTls{};
 std::atomic<int>      g_lanLogCount{0};
 std::atomic<uint32_t> g_rpcSeq{1};
 
-// Checks if ipNet is inside SplitForge DirectNet's virtual peer subnet 127.10.0.1..127.10.0.31
+// Verifica se ipNet está dentro da sub-rede virtual de pares do SplitForge DirectNet 127.10.0.1..127.10.0.31
 uint8_t extract_direct_virtual_slot(uint32_t ipNet) {
     const uint8_t b0 = static_cast<uint8_t>(ipNet & 0xFFu);
     const uint8_t b1 = static_cast<uint8_t>((ipNet >> 8) & 0xFFu);
@@ -79,7 +79,7 @@ bool query_direct_tcp_relay_port(uint8_t targetSlot, uint16_t targetPortHost, ui
 
     const uint32_t reqId = g_rpcSeq.fetch_add(1);
     uint8_t req[12]{};
-    // Magic "SFCP" = 0x53464350 big-endian
+    // Mágico "SFCP" = 0x53464350 big-endian
     req[0] = 0x53; req[1] = 0x46; req[2] = 0x43; req[3] = 0x50;
     req[4] = 1;  // op = TCP_MAP
     req[5] = targetSlot;
@@ -151,10 +151,10 @@ bool is_lan_broadcast_or_multicast_ipv4(uint32_t ipNet) {
                         ((ipNet & 0x0000FF00u) << 8)  |
                         ((ipNet & 0x00FF0000u) >> 8)  |
                         ((ipNet & 0xFF000000u) >> 24);
-    if (ip == 0xFFFFFFFFu) return true;                       // 255.255.255.255 global LAN broadcast
-    if ((ip & 0xF0000000u) == 0xE0000000u) return true;       // 224.0.0.0/4 LAN multicast (Unreal Beacon / mDNS / Unity)
+    if (ip == 0xFFFFFFFFu) return true;                       // 255.255.255.255 broadcast global da LAN
+    if ((ip & 0xF0000000u) == 0xE0000000u) return true;       // 224.0.0.0/4 multicast da LAN (Unreal Beacon / mDNS / Unity)
     if ((ip & 0xFFu) == 0xFFu) {
-        // Directed private/VPN subnet broadcasts: 10.x.x.255, 172.16-31.x.255, 192.168.x.255, 26.x.x.255 (Radmin), 100.64-127.x.255 (Tailscale)
+        // Broadcasts direcionados a sub-redes privadas/VPN: 10.x.x.255, 172.16-31.x.255, 192.168.x.255, 26.x.x.255 (Radmin), 100.64-127.x.255 (Tailscale)
         const uint32_t b0 = (ip >> 24) & 0xFFu;
         const uint32_t b1 = (ip >> 16) & 0xFFu;
         if (b0 == 10u || b0 == 26u || b0 == 25u) return true;
@@ -166,10 +166,10 @@ bool is_lan_broadcast_or_multicast_ipv4(uint32_t ipNet) {
 }
 
 bool is_steam_emu_port(uint16_t portHost) {
-    // gbe_fork / Goldberg Steam emulator intentionally binds UDP+TCP WITHOUT SO_REUSEADDR starting at listen_port
-    // and relies on WSAEADDRINUSE (10048) to step each instance/SteamGameServer onto its own exclusive port
-    // (47584, 47585, 47586, ...). Forcing SO_REUSEADDR on these ports stacks P1+P2+GameServer on 47584 and breaks
-    // ISteamNetworking UDP P2P delivery (e.g. Sons Of The Forest Photon Bolt ConnectAttempt infinite loop)!
+    // O emulador Steam gbe_fork / Goldberg faz bind de UDP+TCP de propósito SEM SO_REUSEADDR a partir de listen_port
+    // e depende do WSAEADDRINUSE (10048) para mover cada instância/SteamGameServer para sua própria porta exclusiva
+    // (47584, 47585, 47586, ...). Forçar SO_REUSEADDR nessas portas empilha P1+P2+GameServer na 47584 e quebra
+    // a entrega P2P por UDP do ISteamNetworking (ex.: loop infinito do ConnectAttempt do Photon Bolt no Sons Of The Forest)!
     if (portHost >= 47584u && portHost <= 47615u) return true;
     const uint16_t cfgBase = state().cfg.steamListenPort;
     if (cfgBase != 0 && portHost >= cfgBase && portHost <= static_cast<uint16_t>(std::min<uint32_t>(65535u, cfgBase + 31u))) {
@@ -185,17 +185,17 @@ bool is_shared_steam_or_photon_port(uint16_t portHost) {
            (portHost >= 27000u && portHost <= 27002u);
 }
 
-// System/OS infrastructure ports and well-known unicast game server/client port-stepping ranges
-// where forcing SO_REUSEADDR would break OS services or cause P1+P2 unicast UDP packet stealing
+// Portas de infraestrutura do sistema/SO e faixas conhecidas de portas sequenciais unicast de servidor/cliente de jogo
+// em que forçar SO_REUSEADDR quebraria serviços do SO ou faria P1+P2 roubarem pacotes UDP unicast um do outro
 bool is_system_or_exclusive_udp_port(uint16_t portHost) {
     if (portHost < 1024u) return true;
     if (portHost == 1900u || portHost == 3478u || portHost == 5353u || portHost == 5355u || portHost == 19302u) {
         return true;  // SSDP/UPnP, STUN, mDNS, LLMNR
     }
-    if (portHost >= 2456u && portHost <= 2458u) return true;    // Valheim server/P2P
-    if (portHost >= 7777u && portHost <= 7787u) return true;    // Unreal Engine game port (LAN Beacon uses 14001/15000)
+    if (portHost >= 2456u && portHost <= 2458u) return true;    // Servidor/P2P do Valheim
+    if (portHost >= 7777u && portHost <= 7787u) return true;    // Porta de jogo da Unreal Engine (o LAN Beacon usa 14001/15000)
     if (portHost == 8766u || portHost == 9700u) return true;    // SOTF / Bolt / Steam Query
-    if (portHost >= 27005u && portHost <= 27050u) return true;  // Source/Valve +clientport & game server/query
+    if (portHost >= 27005u && portHost <= 27050u) return true;  // Source/Valve +clientport e servidor/consulta de jogo
     return false;
 }
 
@@ -232,26 +232,26 @@ void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const s
     const bool isSteamPort  = is_steam_emu_port(portHost);
     const uint32_t peerCount = std::min<uint32_t>(cfg.lanRelayPeerCount, static_cast<uint32_t>(sf::kMaxLanRelayPeers));
 
-    // gbe_fork already dispatches local discovery across custom_broadcasts.txt (127.0.0.1) and its port range;
-    // only mirror Steam-emu broadcasts to remote VPN / DirectNet peers (avoid duplicate 127.0.0.1 discovery churn).
+    // O gbe_fork já faz a descoberta local por custom_broadcasts.txt (127.0.0.1) e pela sua faixa de portas;
+    // só espelha broadcasts do emulador Steam para pares remotos de VPN / DirectNet (evita descoberta duplicada em 127.0.0.1).
     if (isSteamPort && peerCount == 0) {
         if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedWsaErr);
         return;
     }
 
-    // 1. For direct-LAN games (non-Steam-emu ports), mirror to 127.0.0.1:<port> (and 127.0.0.2..N under VirtualLoopbackIp)
+    // 1. Para jogos de LAN direta (portas fora do emulador Steam), espelha para 127.0.0.1:<port> (e 127.0.0.2..N com VirtualLoopbackIp)
     if (!isSteamPort) {
         const uint32_t maxLocalSlots = has_flag(sf::HookFlag_VirtualLoopbackIp)
                                            ? std::clamp<uint32_t>(cfg.playerCount, 1u, 16u)
                                            : 1u;
         for (uint32_t slot = 1u; slot <= maxLocalSlots; ++slot) {
             sockaddr_in localDst = origDst;
-            localDst.sin_addr.s_addr = (slot << 24) | 0x0000007Fu;  // 127.0.0.<slot> in network byte order (x64 LE)
+            localDst.sin_addr.s_addr = (slot << 24) | 0x0000007Fu;  // 127.0.0.<slot> na ordem de bytes de rede (x64 LE)
             g_origSendTo(s, buf, len, flags, reinterpret_cast<const sockaddr*>(&localDst), sizeof(localDst));
         }
     }
 
-    // 2. Mirror to every configured Remote Friend VPN/DirectNet IP so friends in other states see the Host's LAN lobby!
+    // 2. Espelha para cada IP de VPN/DirectNet de amigo remoto configurado, para amigos em outros estados verem o lobby LAN do host!
     for (uint32_t i = 0; i < peerCount; ++i) {
         const uint32_t peerIpNet = cfg.lanRelayPeerIpsNet[i];
         if (peerIpNet == 0 || peerIpNet == 0x0100007Fu || peerIpNet == origDst.sin_addr.s_addr) continue;
@@ -271,8 +271,8 @@ void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const s
     if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedWsaErr);
 }
 
-// Ensures an unbound client socket targeting 127.0.0.1 binds its source IP to this player's unique loopback
-// address (127.0.0.2 / 127.0.0.3 / 127.0.0.4) so Host servers never kick P2+ as a duplicate 127.0.0.1 client!
+// Garante que um socket cliente sem bind mirando 127.0.0.1 associe seu IP de origem ao loopback exclusivo deste jogador
+// (127.0.0.2 / 127.0.0.3 / 127.0.0.4) para que servidores host nunca expulsem o P2+ como cliente 127.0.0.1 duplicado!
 void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstLen) {
     if (!is_active() || !has_flag(sf::HookFlag_VirtualLoopbackIp) || !g_origBind || !g_fnGetSockName) return;
     const uint32_t vip = state().cfg.virtualLoopbackIpNet;
@@ -280,7 +280,7 @@ void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstL
     if (!dst || dstLen < static_cast<int>(sizeof(sockaddr_in)) || dst->sa_family != AF_INET) return;
 
     const auto* sinDst = reinterpret_cast<const sockaddr_in*>(dst);
-    // Only bind unique loopback source when talking to local Host (127.0.0.1..127.0.0.31), never external WAN/DirectNet 127.10.x.x
+    // Só faz bind do loopback de origem exclusivo ao falar com o host local (127.0.0.1..127.0.0.31), nunca com WAN externa/DirectNet 127.10.x.x
     const uint8_t b0 = static_cast<uint8_t>(sinDst->sin_addr.s_addr & 0xFFu);
     const uint8_t b1 = static_cast<uint8_t>((sinDst->sin_addr.s_addr >> 8) & 0xFFu);
     if (b0 != 127u || b1 != 0u) return;
@@ -309,8 +309,8 @@ int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
         const bool isOsCaller   = is_caller_os_or_driver_module();
         const bool isSteamEmu   = is_caller_steam_emu_module(__builtin_return_address(0));
 
-        // Only inject SO_REUSEADDR on wildcard (INADDR_ANY) non-exclusive game LAN discovery UDP sockets;
-        // never touch OS/driver sockets, Steam-emu/Photon sockets, explicit unicast binds, or port-stepping server ports!
+        // Só injeta SO_REUSEADDR em sockets UDP de descoberta LAN de jogo, curinga (INADDR_ANY) e não exclusivos;
+        // nunca mexe em sockets do SO/driver, do emulador Steam/Photon, binds unicast explícitos ou portas sequenciais de servidor!
         if (has_flag(sf::HookFlag_LanSocketBridge) && sin->sin_port != 0 &&
             sin->sin_addr.s_addr == INADDR_ANY &&
             !isOsCaller && !isSteamEmu &&
@@ -332,8 +332,8 @@ int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
             }
         }
 
-        // Native ForceBindIP: rewrite INADDR_ANY / 127.0.0.1 to this player's dedicated 127.0.0.(P+1) address
-        // (never rewrite OS/driver, Steam-emu, or Photon sockets so external LAN/DirectNet discovery keeps working!)
+        // ForceBindIP nativo: reescreve INADDR_ANY / 127.0.0.1 para o endereço dedicado 127.0.0.(P+1) deste jogador
+        // (nunca reescreve sockets do SO/driver, do emulador Steam ou do Photon, para a descoberta externa por LAN/DirectNet continuar funcionando!)
         if (has_flag(sf::HookFlag_VirtualLoopbackIp) && !isOsCaller && !isSteamEmu) {
             const uint32_t vip = state().cfg.virtualLoopbackIpNet;
             const bool isAnyOrLoop1 = (sin->sin_addr.s_addr == 0 || sin->sin_addr.s_addr == 0x0100007Fu);

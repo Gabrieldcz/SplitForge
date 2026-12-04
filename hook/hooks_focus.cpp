@@ -84,7 +84,7 @@ sf::SharedRect current_target_rect() {
     return sf::read_live_target_rect(st.sharedCfg, st.cfg.targetRect);
 }
 
-// WndProc subclass state (intercepts SENT WM_ACTIVATE / WM_ACTIVATEAPP / WM_KILLFOCUS directly!)
+// Estado do subclass de WndProc (intercepta direto WM_ACTIVATE / WM_ACTIVATEAPP / WM_KILLFOCUS ENVIADOS!)
 CRITICAL_SECTION g_wpLock{};
 bool             g_wpLockInit     = false;
 HWND             g_subclassedHwnd = nullptr;
@@ -122,7 +122,7 @@ LRESULT CALLBACK SplitForge_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case WM_NCACTIVATE:
                     if (wParam == FALSE) {
                         if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->wndProcFocusBlocks);
-                        return TRUE;  // Keep active frame state without notifying deactivation
+                        return TRUE;  // Mantém o estado de quadro ativo sem notificar a desativação
                     }
                     break;
                 default:
@@ -145,7 +145,7 @@ LRESULT CALLBACK SplitForge_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     const LRESULT res = nextProc ? CallWindowProcW(nextProc, hwnd, msg, wParam, lParam)
                                  : DefWindowProcW(hwnd, msg, wParam, lParam);
 
-    // Post-enforce split-screen bounds AFTER game WndProc (overrides GLFW/SDL/Unity aspect/size locks cleanly!)
+    // Reaplica os limites da tela dividida DEPOIS do WndProc do jogo (sobrepõe travas de proporção/tamanho do GLFW/SDL/Unity sem problema!)
     if (is_active() && has_flag(sf::HookFlag_WindowClamp) && !is_minimized_live() &&
         hwnd && hwnd == state().mainHwnd.load(std::memory_order_acquire)) {
         const sf::SharedRect tr = current_target_rect();
@@ -190,7 +190,7 @@ void install_wndproc_subclass(HWND hwnd) {
 
     auto setWndLong = g_origSetWindowLongPtrW ? g_origSetWindowLongPtrW : &SetWindowLongPtrW;
 
-    // Restore old subclassed window if upgrading to a newer/larger main HWND (e.g., Unity splash -> main)
+    // Restaura a janela com subclass antiga se estiver trocando para um HWND principal mais novo/maior (ex.: splash do Unity -> principal)
     if (g_subclassedHwnd && IsWindow(g_subclassedHwnd) && g_origWndProc) {
         setWndLong(g_subclassedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
     }
@@ -489,7 +489,7 @@ LONG WINAPI Detour_ChangeDisplaySettingsExA(LPCSTR lpszDeviceName, DEVMODEA* lpD
                : DISP_CHANGE_SUCCESSFUL;
 }
 
-// --- Virtual Display / Monitor Spoofing (makes EVERY game treat its split slot as its own native monitor!) ---
+// --- Display virtual / falsificação de monitor (faz TODO jogo tratar sua fatia da tela como seu próprio monitor nativo!) ---
 
 bool rect_overlaps_target(const RECT& r, const sf::SharedRect& tr) {
     const LONG trR = tr.x + tr.width;
@@ -611,7 +611,7 @@ BOOL WINAPI Detour_EnumDisplaySettingsExW(LPCWSTR lpszDeviceName, DWORD iModeNum
         return ok;
     }
     if (iModeNum == 0) {
-        // Expose our exact split-screen resolution as mode #0 so Screen.resolutions ALWAYS includes it!
+        // Expõe nossa resolução exata da tela dividida como modo #0 para que Screen.resolutions SEMPRE a inclua!
         if (g_origEnumDisplaySettingsExW(lpszDeviceName, ENUM_CURRENT_SETTINGS, lpDevMode, dwFlags)) {
             apply_virtual_devmode(lpDevMode, tr);
             return TRUE;

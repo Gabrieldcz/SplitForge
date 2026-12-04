@@ -17,7 +17,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Documented Windows REPARSE_DATA_BUFFER layout for IO_REPARSE_TAG_MOUNT_POINT
+// Layout documentado do REPARSE_DATA_BUFFER do Windows para IO_REPARSE_TAG_MOUNT_POINT
 struct MountPointReparseHeader {
     ULONG  ReparseTag;
     USHORT ReparseDataLength;
@@ -58,8 +58,8 @@ bool has_any_excluded_direct_child(const fs::path& dir, const std::set<std::stri
 }
 
 bool is_auto_copy_mutable_file(const fs::path& srcFile, const std::string& nameLower, const std::string& relLower) {
-    // Only auto-copy small config/log/state files at shallow depth (root / exe folder / 1-level config folders)
-    // so multi-instance games NEVER hit ERROR_SHARING_VIOLATION or corrupt the original game install directory!
+    // Só copia automaticamente arquivos pequenos de config/log/estado em pouca profundidade (raiz / pasta do exe / pastas de config de 1 nível)
+    // para que jogos multi-instância NUNCA batam em ERROR_SHARING_VIOLATION nem corrompam o diretório de instalação original do jogo!
     const size_t slashes = static_cast<size_t>(std::count(relLower.begin(), relLower.end(), '/'));
     if (slashes > 3) return false;
 
@@ -93,8 +93,8 @@ bool needs_real_dir_for_rel(const fs::path& srcSubDir,
     for (const auto& rd : realDirAncestors) {
         if (rd == relLower || (!rd.empty() && rd.rfind(prefix, 0) == 0)) return true;
     }
-    // Only avoid a junction if this folder ACTUALLY contains an excluded file/folder directly inside it!
-    // Keeps heavy asset folders (Content/, Game_Data/, Paks/) as instant O(1) NTFS junctions even on Steam LAN games!
+    // Só evita a junction se esta pasta REALMENTE contém um arquivo/pasta excluído diretamente dentro dela!
+    // Mantém pastas pesadas de assets (Content/, Game_Data/, Paks/) como junctions NTFS instantâneas O(1) mesmo em jogos Steam LAN!
     if (has_any_excluded_direct_child(srcSubDir, excludeNames)) {
         return true;
     }
@@ -134,7 +134,7 @@ bool mirror_directory_recursive(const fs::path& srcDir,
                     ++stats.junctionsCreated;
                     continue;
                 }
-                // Fallback to real directory recursion if junction creation fails
+                // Volta para recursão de diretório real se a criação da junction falhar
                 Logger::instance().warn("Workspace", "Junction fallback to recursion for " + relLower);
             }
             if (!mirror_directory_recursive(entry.path(), dstItem, relLower, sameVol,
@@ -150,7 +150,7 @@ bool mirror_directory_recursive(const fs::path& srcDir,
                     continue;
                 }
             }
-            // Copy mutable files or cross-volume fallback
+            // Copia arquivos mutáveis ou como alternativa entre volumes diferentes
             fs::copy_file(entry.path(), dstItem, fs::copy_options::overwrite_existing, ec);
             if (ec) {
                 if (outErr) *outErr = "Failed copying file " + relLower + ": " + ec.message();
@@ -219,7 +219,7 @@ bool WorkspaceBuilder::create_directory_junction(const fs::path& linkPath,
 
     const USHORT subBytes   = static_cast<USHORT>(substituteName.size() * sizeof(wchar_t));
     const USHORT printBytes = static_cast<USHORT>(printName.size() * sizeof(wchar_t));
-    // Data after ReparseDataLength field: 4 USHORTs (8 bytes) + sub + NUL + print + NUL
+    // Dados após o campo ReparseDataLength: 4 USHORTs (8 bytes) + sub + NUL + print + NUL
     const USHORT dataLen    = static_cast<USHORT>(8 + subBytes + sizeof(wchar_t) + printBytes + sizeof(wchar_t));
     const size_t totalBytes = 8 + dataLen;
 
@@ -257,10 +257,10 @@ bool WorkspaceBuilder::create_directory_junction(const fs::path& linkPath,
 bool WorkspaceBuilder::safe_remove_tree(const fs::path& rootPath, std::string* outErr) {
     const DWORD attrs = GetFileAttributesW(rootPath.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
-        return true;  // Already gone
+        return true;  // Já não existe
     }
 
-    // CRITICAL: NEVER recurse into a reparse point (junction/symlink) — unlink it directly!
+    // CRÍTICO: NUNCA descer recursivamente num ponto de reparse (junction/symlink) — desvincula direto!
     if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             if (!RemoveDirectoryW(rootPath.c_str())) {
@@ -286,7 +286,7 @@ bool WorkspaceBuilder::safe_remove_tree(const fs::path& rootPath, std::string* o
         return true;
     }
 
-    // Real directory: iterate with Win32 FindFirstFileW to safely handle every child
+    // Diretório real: itera com FindFirstFileW do Win32 para tratar cada filho com segurança
     const std::wstring pattern = (rootPath / L"*").wstring();
     WIN32_FIND_DATAW fd{};
     HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
@@ -336,9 +336,9 @@ bool WorkspaceBuilder::build_instance_workspace(const fs::path& gameInstallDir,
     fs::create_directories(outWs.localAppDataLowDir, ec);
     fs::create_directories(outWs.documentsDir, ec);
 
-    // In-place launch mode (used automatically for Valve SteamStub .bind binaries when Steam LAN emulator is OFF):
-    // Keeps executable inside the real Steam library path so SteamStub passes cleanly while still isolating per-player
-    // saves/AppData/Documents under _profile\. NEVER touches or deletes the real game directory.
+    // Modo de execução no próprio local (usado automaticamente para binários Valve SteamStub .bind quando o emulador Steam LAN está DESLIGADO):
+    // Mantém o executável dentro do caminho real da biblioteca Steam para o SteamStub passar sem problema, isolando ainda por jogador
+    // saves/AppData/Documents em _profile\. NUNCA mexe nem apaga o diretório real do jogo.
     if (profile.workspace.launchInPlace && !profile.steamEmu.enabled) {
         outWs.inPlace        = true;
         outWs.gameLinkDir    = gameInstallDir;
@@ -350,7 +350,7 @@ bool WorkspaceBuilder::build_instance_workspace(const fs::path& gameInstallDir,
         return true;
     }
 
-    // Clean only the ephemeral game link directory (keep _profile saves intact!)
+    // Limpa só o diretório efêmero de link do jogo (mantém os saves de _profile intactos!)
     if (!safe_remove_tree(outWs.gameLinkDir, outErr)) {
         return false;
     }
@@ -365,8 +365,8 @@ bool WorkspaceBuilder::build_instance_workspace(const fs::path& gameInstallDir,
     std::set<std::string> copyDirs;
     for (const auto& d : profile.workspace.copyDirs) copyDirs.insert(norm_rel_lower(d));
 
-    // Keep executable's parent directory and steam_api64.dll's parent directory as real directories
-    // (never shared junctions) so steam_appid.txt and mutable sidecar files NEVER write into the real game install dir!
+    // Mantém o diretório pai do executável e o do steam_api64.dll como diretórios reais
+    // (nunca junctions compartilhadas) para que steam_appid.txt e arquivos auxiliares mutáveis NUNCA sejam gravados no diretório real de instalação do jogo!
     std::set<std::string> realDirAncestors;
     {
         const fs::path relExeForDirs = fs::relative(gameExePath, gameInstallDir, ec);
@@ -435,7 +435,7 @@ bool WorkspaceBuilder::cleanup_workspace(const InstanceWorkspace& ws,
                                          std::string* outErr) {
     if (ws.rootDir.empty()) return true;
     bool ok = true;
-    // CRITICAL SAFETY GUARD: in-place mode points gameLinkDir at the real game install dir — NEVER delete it!
+    // PROTEÇÃO CRÍTICA: no modo no próprio local, gameLinkDir aponta para o diretório real de instalação do jogo — NUNCA apague!
     if (!ws.inPlace && !ws.gameLinkDir.empty()) {
         std::error_code ec;
         const std::wstring rootLow = to_lower_wide(fs::weakly_canonical(ws.rootDir, ec).wstring());

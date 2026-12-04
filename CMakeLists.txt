@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Ensure older third-party CMakeLists (e.g., MinHook) configure cleanly on CMake 4.x
+# Garante que CMakeLists antigos de terceiros (ex.: MinHook) configurem sem erros no CMake 4.x
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 include(FetchContent)
@@ -21,7 +21,7 @@ set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_Install OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(nlohmann_json)
 
-# 2. MinHook v1.3.4 (compile the 4 C sources directly for clean static linkage on MinGW & MSVC)
+# 2. MinHook v1.3.4 (compila os 4 fontes C diretamente para uma ligação estática limpa no MinGW e no MSVC)
 FetchContent_Declare(
     minhook_src
     GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
@@ -42,7 +42,7 @@ add_library(splitforge_minhook STATIC
 target_include_directories(splitforge_minhook PUBLIC ${minhook_src_SOURCE_DIR}/include)
 target_compile_definitions(splitforge_minhook PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
-# 3. Dear ImGui v1.91.9b (Win32 + D3D11 backends)
+# 3. Dear ImGui v1.91.9b (backends Win32 + D3D11)
 FetchContent_Declare(
     imgui_src
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -65,7 +65,7 @@ target_include_directories(splitforge_imgui PUBLIC
 )
 target_compile_definitions(splitforge_imgui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
-# Common Windows compile definitions & static runtime flags for standalone MinGW builds
+# Definições de compilação comuns do Windows e flags de runtime estático para builds MinGW independentes
 set(SF_COMMON_DEFS
     WIN32_LEAN_AND_MEAN
     NOMINMAX
@@ -85,14 +85,14 @@ if(MINGW)
     )
 endif()
 
-# Shared header-only module
+# Módulo compartilhado só de headers
 add_library(splitforge_shared INTERFACE)
 target_include_directories(splitforge_shared INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shared
 )
 
-# Core static library
+# Biblioteca estática do núcleo
 add_library(splitforge_core STATIC
     core/diagnostics/logger.cpp
     core/library/vdf_parser.cpp
@@ -147,7 +147,7 @@ else()
     target_compile_options(splitforge_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 
-# Injected native hook DLL (x64)
+# DLL nativa de hook injetada (x64)
 add_library(splitforge_hook64 SHARED
     hook/dllmain.cpp
     hook/crash_handler.cpp
@@ -192,7 +192,7 @@ else()
     target_compile_options(splitforge_hook64 PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 
-# Main desktop application (Win32 + D3D11 + Dear ImGui + embedded icon resource)
+# Aplicativo desktop principal (Win32 + D3D11 + Dear ImGui + ícone embutido como recurso)
 add_executable(SplitForge WIN32
     ui/main.cpp
     ui/app_ui.cpp
@@ -222,7 +222,7 @@ else()
     target_compile_options(SplitForge PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 
-# Copy declarative profiles, brand assets, and portable runtime next to the built binaries
+# Copia os perfis declarativos, os arquivos da marca e o runtime portátil para junto dos binários gerados
 add_custom_command(TARGET SplitForge POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/profiles
@@ -236,7 +236,7 @@ add_custom_command(TARGET SplitForge POST_BUILD
     COMMENT "Copying declarative game profiles, brand assets, and portable runtime to output directory"
 )
 
-# Isolated dummy target executable for live injection & hook verification test
+# Executável-alvo fictício isolado para o teste de injeção ao vivo e verificação dos hooks
 add_executable(splitforge_dummy_target
     tests/dummy_target.cpp
 )
@@ -255,7 +255,7 @@ if(MINGW)
     target_link_options(splitforge_dummy_target PRIVATE -municode ${SF_COMMON_LINK_OPTIONS})
 endif()
 
-# Unit & integration test suite
+# Suíte de testes unitários e de integração
 add_executable(splitforge_tests
     tests/test_main.cpp
 )

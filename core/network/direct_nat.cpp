@@ -101,7 +101,7 @@ bool parse_stun_response(const uint8_t* buf, int len, const uint8_t txId[12],
                 if (isXor) {
                     port ^= static_cast<uint16_t>(kStunMagicCookie >> 16);
                     for (int i = 0; i < 16; ++i) {
-                        addrBytes[i] ^= buf[4 + i];  // cookie (4B) + transaction ID (12B)
+                        addrBytes[i] ^= buf[4 + i];  // cookie (4B) + ID da transação (12B)
                     }
                 }
                 in6_addr in6{};
@@ -287,7 +287,7 @@ std::string DirectNat::detect_global_ipv6() {
         sockaddr_in6 local{};
         int len = sizeof(local);
         if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
-            // Global unicast IPv6 starts with 2000::/3 (first byte 0x20..0x3F)
+            // IPv6 unicast global começa com 2000::/3 (primeiro byte 0x20..0x3F)
             const uint8_t b0 = local.sin6_addr.s6_addr[0];
             if ((b0 & 0xE0u) == 0x20u) {
                 char buf[INET6_ADDRSTRLEN]{};
@@ -513,13 +513,13 @@ bool DirectNat::upnp_discover_and_map(const std::string& localLanIpv4,
     }
     if (!outInfo.found) return false;
 
-    // 1. Read external IP reported by router (reveals CGNAT 100.64.0.0/10 immediately!)
+    // 1. Lê o IP externo informado pelo roteador (revela CGNAT 100.64.0.0/10 na hora!)
     std::string extResp;
     if (send_upnp_soap(outInfo, "GetExternalIPAddress", "", extResp)) {
         outInfo.externalIp = extract_xml_tag(extResp, "NewExternalIPAddress", 0);
     }
 
-    // 2. Optionally add UDP port mapping on the router
+    // 2. Opcionalmente adiciona um mapeamento de porta UDP no roteador
     if (createMapping && !localLanIpv4.empty() && internalUdpPort != 0 && externalUdpPort != 0) {
         const std::string body =
             "<NewRemoteHost></NewRemoteHost>"
@@ -557,7 +557,7 @@ NatProbeResult DirectNat::probe_network(SOCKET boundUdp6, uint16_t localV6Port,
     NatProbeResult r;
     r.localLanIpv4 = detect_primary_lan_ipv4();
 
-    // 1. IPv6 Direct Global + STUN probe (bypasses ISP IPv4 CGNAT completely!)
+    // 1. IPv6 global direto + sondagem STUN (contorna totalmente o CGNAT IPv4 do provedor!)
     SOCKET s6 = boundUdp6;
     bool own6 = false;
     if (s6 == INVALID_SOCKET) {
@@ -600,7 +600,7 @@ NatProbeResult DirectNat::probe_network(SOCKET boundUdp6, uint16_t localV6Port,
         if (own6) closesocket(s6);
     }
 
-    // 2. IPv4 STUN probe across multiple ports (443, 3478, 19302) to handle ISP port filters & detect Cone vs Symmetric
+    // 2. Sondagem STUN IPv4 em várias portas (443, 3478, 19302) para lidar com filtros de porta do provedor e detectar NAT Cone vs. Simétrico
     SOCKET s4 = boundUdp4;
     bool own4 = false;
     if (s4 == INVALID_SOCKET) {
@@ -649,7 +649,7 @@ NatProbeResult DirectNat::probe_network(SOCKET boundUdp6, uint16_t localV6Port,
         if (own4) closesocket(s4);
     }
 
-    // 3. UPnP IGD router discovery + optional automatic UDP port mapping
+    // 3. Descoberta de roteador UPnP IGD + mapeamento automático opcional de porta UDP
     const uint16_t mapPort = localV4Port ? localV4Port : 47590;
     upnp_discover_and_map(r.localLanIpv4, mapPort, mapPort, r.upnp, tryUpnpMap);
     if (r.upnp.found && !r.upnp.externalIp.empty()) {
@@ -661,7 +661,7 @@ NatProbeResult DirectNat::probe_network(SOCKET boundUdp6, uint16_t localV6Port,
         }
     }
 
-    // Build clear Portuguese status summary
+    // Monta um resumo de status claro em português
     if (r.hasPublicIpv6 && r.routerBehindCgnat) {
         r.summary = "IPv6 Publico Direto pronto (ignora o CGNAT IPv4 da operadora) + STUN IPv4";
     } else if (r.hasPublicIpv6 && r.upnp.mapped) {

@@ -172,7 +172,7 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
     PreflightReport rep;
     std::error_code ec;
 
-    // 1. Target executable existence & architecture
+    // 1. Existência e arquitetura do executável alvo
     if (game.executablePath.empty() || !fs::exists(game.executablePath, ec)) {
         rep.items.push_back({CheckSeverity::Blocker, "Game Executable", "Executable not found on disk."});
     } else {
@@ -187,14 +187,14 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         }
     }
 
-    // 2. Hook DLL availability
+    // 2. Disponibilidade da DLL de hook
     if (!fs::exists(hookDllPath, ec)) {
         rep.items.push_back({CheckSeverity::Blocker, "Hook DLL", "Missing splitforge_hook64.dll next to SplitForge.exe."});
     } else {
         rep.items.push_back({CheckSeverity::Ok, "Hook DLL", "splitforge_hook64.dll ready."});
     }
 
-    // 3. Steam running check (only when profile requires Steam closed)
+    // 3. Verifica se a Steam está aberta (só quando o perfil exige a Steam fechada)
     if (profile.steamEmu.enabled && profile.steamEmu.requireSteamClosed) {
         if (is_process_running_by_name(L"steam.exe")) {
             rep.items.push_back({CheckSeverity::Warning, "Steam Running",
@@ -204,7 +204,7 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         }
     }
 
-    // 3b. Valve SteamStub (.bind) DRM check (explains & prevents Steam Error: Application load error 3:0000065432)
+    // 3b. Verificação do DRM Valve SteamStub (.bind) (explica e evita o erro da Steam: Application load error 3:0000065432)
     if (game.hasSteamStubDrm && !game.hasOnlineFix) {
         if (profile.steamEmu.enabled) {
             rep.items.push_back({CheckSeverity::Warning, "SteamStub DRM (.bind) Detectado",
@@ -222,7 +222,7 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         }
     }
 
-    // 4. Steam LAN Emulator validation (ColdClient gbe_fork vs classic replace_api)
+    // 4. Validação do emulador LAN da Steam (ColdClient gbe_fork vs. replace_api clássico)
     if (profile.steamEmu.enabled) {
         const bool useColdClient = (to_lower_ascii(profile.steamEmu.mode) != "replace_api");
         if (useColdClient) {
@@ -247,7 +247,7 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         }
     }
 
-    // 5. Embedded Photon Server + Cloud SDK / OnlineFix guidance + Remote Friends status
+    // 5. Servidor Photon embutido + orientação sobre Cloud SDK / OnlineFix + status dos Amigos Remotos
     if (profile.steamEmu.enableLocalPhotonServer) {
         const bool isGuest = (settings.steamAccountOffset > 0 && !settings.remotePeerIps.empty());
         if (isGuest) {
@@ -279,12 +279,12 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
                 std::to_string(profile.steamEmu.listenPortBase) + ")."});
     }
 
-    // 6. Optional Read-only Firewall check (skipped during rapid UI selection to keep UI instant)
+    // 6. Verificação opcional do Firewall, somente leitura (pulada durante a seleção rápida na UI para manter a UI instantânea)
     if (includeSlowFirewallCheck && profile.checkFirewall && !game.executablePath.empty()) {
         rep.items.push_back(check_firewall_for_exe(game.executablePath));
     }
 
-    // 6. Player count sanity (up to 6 players per monitor, up to kMaxTotalPlayers across multi-monitor setups)
+    // 6. Conferência do número de jogadores (até 6 jogadores por monitor, até kMaxTotalPlayers em configurações com vários monitores)
     if (playerCount < 1 || playerCount > kMaxTotalPlayers) {
         rep.items.push_back({CheckSeverity::Blocker, "Player Count",
                              "Selecione entre 1 e " + std::to_string(kMaxTotalPlayers) + " jogadores (ate 6 por monitor)."});

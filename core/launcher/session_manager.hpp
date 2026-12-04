@@ -21,17 +21,17 @@ namespace sf {
 
 struct PlayerSlotConfig {
     int          playerIndex    = 0;
-    int          monitorIndex   = 0;   // Target physical monitor (0-based, up to 6 players per monitor)
+    int          monitorIndex   = 0;   // Monitor físico alvo (base 0, até 6 jogadores por monitor)
     std::string  nickname       = "Player1";
-    int          xinputSlot     = 0;   // 0..3 XInput, -1 KBM only, -2 HID/DirectInput-only gamepad (P5..P12)
-    std::wstring hidDevicePath;        // Exact lowercase RIDI_DEVICENAME of assigned physical gamepad
+    int          xinputSlot     = 0;   // 0..3 XInput, -1 só teclado e mouse, -2 gamepad só HID/DirectInput (P5..P12)
+    std::wstring hidDevicePath;        // RIDI_DEVICENAME exato, em minúsculas, do gamepad físico atribuído
     uint16_t     hidVid         = 0;
     uint16_t     hidPid         = 0;
     std::string  hidProductName;
-    std::wstring audioDeviceId;        // Empty = Windows System Default
-    SharedRect   targetRect{};         // Active display rect (aspect-fitted or full slot)
-    SharedRect   fullSlotRect{};       // Uncropped raw split slot (for live Ctrl+M toggle)
-    SharedRect   safeMenuRect{};       // 16:9 menu-safe rect inside fullSlotRect (for live Ctrl+M toggle)
+    std::wstring audioDeviceId;        // Vazio = padrão do sistema Windows
+    SharedRect   targetRect{};         // Retângulo de exibição ativo (ajustado à proporção ou slot inteiro)
+    SharedRect   fullSlotRect{};       // Slot dividido bruto, sem corte (para alternar ao vivo com Ctrl+M)
+    SharedRect   safeMenuRect{};       // Retângulo 16:9 seguro para menus dentro de fullSlotRect (para alternar ao vivo com Ctrl+M)
 };
 
 struct ActiveInstance {
@@ -102,8 +102,8 @@ public:
                        std::string* outErr = nullptr,
                        const ProgressCallback& progressCb = {});
 
-    // Thread-safe split: start_session/stop_session may run on a worker thread,
-    // while attach/detach_ui_thread_hooks run on the Win32 UI message-loop thread!
+    // Divisão thread-safe: start_session/stop_session podem rodar numa thread de trabalho,
+    // enquanto attach/detach_ui_thread_hooks rodam na thread do loop de mensagens Win32 da UI!
     void attach_ui_thread_hooks(HWND hostHwnd, const AppSettings& settings);
     void detach_ui_thread_hooks(HWND hostHwnd);
 

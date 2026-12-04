@@ -21,7 +21,7 @@ bool starts_with_ci(std::wstring_view str, std::wstring_view prefix) {
 bool should_skip_sync_name(std::wstring_view rawName) {
     if (rawName.empty()) return true;
 
-    // Strip Local\ or Global\ prefix when checking OS/driver allowlist
+    // Remove o prefixo Local\ ou Global\ ao conferir a lista de permissões de SO/driver
     std::wstring_view body = rawName;
     if (starts_with_ci(body, L"local\\")) {
         body.remove_prefix(6);
@@ -30,13 +30,13 @@ bool should_skip_sync_name(std::wstring_view rawName) {
     }
     if (body.empty()) return true;
 
-    // Idempotency guard: already isolated by SplitForge
+    // Proteção de idempotência: já isolado pelo SplitForge
     if (body.find(L"_SF_P") != std::wstring_view::npos ||
         body.find(L"_sf_p") != std::wstring_view::npos) {
         return true;
     }
 
-    // Strict allowlist of OS, CRT, GPU driver, audio, DirectX, COM, and SplitForge/Steam IPC names
+    // Lista de permissões estrita de nomes de SO, CRT, driver de GPU, áudio, DirectX, COM e IPC do SplitForge/Steam
     static constexpr std::wstring_view kSkipPrefixes[] = {
         L"splitforge_",
         L"sm0:",
@@ -135,7 +135,7 @@ bool should_skip_sync_name(std::wstring_view rawName) {
         }
     }
 
-    // Already PID-scoped sync objects (e.g. CrashHandler_<PID>, EngineIPC_<PID>) never collide across instances
+    // Objetos de sincronização já com escopo de PID (ex.: CrashHandler_<PID>, EngineIPC_<PID>) nunca colidem entre instâncias
     const std::wstring pidSuffix = L"_" + std::to_wstring(GetCurrentProcessId());
     if (body.size() > pidSuffix.size() &&
         body.compare(body.size() - pidSuffix.size(), pidSuffix.size(), pidSuffix) == 0) {
@@ -147,7 +147,7 @@ bool should_skip_sync_name(std::wstring_view rawName) {
 
 std::wstring build_isolated_sync_name(LPCWSTR lpName) {
     if (!lpName || lpName[0] == L'\0') return {};
-    // CRITICAL: NEVER rename Windows OS / GPU / Audio / COM driver internal kernel sync objects!
+    // CRÍTICO: NUNCA renomear objetos de sincronização internos de kernel do SO Windows / GPU / áudio / drivers COM!
     if (is_caller_os_or_driver_module()) return {};
     const std::wstring_view view(lpName);
     if (should_skip_sync_name(view)) return {};
@@ -337,7 +337,7 @@ bool install_mutex_isolation_hooks() {
         }
     };
 
-    // Windows 10/11 *A variants forward through kernelbase *ExW, so hooking *ExW + *W covers ANSI and Unicode cleanly
+    // No Windows 10/11 as variantes *A encaminham para *ExW do kernelbase, então o hook em *ExW + *W cobre ANSI e Unicode sem problema
     try_hook("CreateMutexExW",     reinterpret_cast<void*>(&Detour_CreateMutexExW),     reinterpret_cast<void**>(&g_origCreateMutexExW));
     try_hook("CreateMutexW",       reinterpret_cast<void*>(&Detour_CreateMutexW),       reinterpret_cast<void**>(&g_origCreateMutexW));
     try_hook("OpenMutexW",         reinterpret_cast<void*>(&Detour_OpenMutexW),         reinterpret_cast<void**>(&g_origOpenMutexW));

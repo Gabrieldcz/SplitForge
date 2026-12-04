@@ -10,32 +10,32 @@
 namespace sf {
 
 enum class LayoutPreset : int {
-    TwoHorizontal         = 0,  // Side by side (L / R)
-    TwoVertical           = 1,  // Top / Bottom
-    ThreeTopWide          = 2,  // Top wide, bottom 2 split
-    ThreeLeftWide         = 3,  // Left tall, right 2 stacked
-    FourGrid              = 4,  // 2x2 grid
-    MultiMonitor          = 5,  // Flexible per-player multi-monitor distribution
-    Custom                = 6,  // User-defined rectangles
-    FiveTopTwoBottomThree = 7,  // 5P: 2 top + 3 bottom
-    SixGrid3x2            = 8,  // 6P: 3 columns x 2 rows
-    SixGrid2x3            = 9,  // 6P: 2 columns x 3 rows
+    TwoHorizontal         = 0,  // Lado a lado (E / D)
+    TwoVertical           = 1,  // Em cima / embaixo
+    ThreeTopWide          = 2,  // Larga em cima, 2 divididas embaixo
+    ThreeLeftWide         = 3,  // Alta à esquerda, 2 empilhadas à direita
+    FourGrid              = 4,  // Grade 2x2
+    MultiMonitor          = 5,  // Distribuição flexível por jogador entre vários monitores
+    Custom                = 6,  // Retângulos definidos pelo usuário
+    FiveTopTwoBottomThree = 7,  // 5P: 2 em cima + 3 embaixo
+    SixGrid3x2            = 8,  // 6P: 3 colunas x 2 linhas
+    SixGrid2x3            = 9,  // 6P: 2 colunas x 3 linhas
 };
 
-// Per-monitor split layout used for 1..6 players assigned to a single physical display.
+// Layout de divisão por monitor usado para 1..6 jogadores atribuídos a um único monitor físico.
 enum class MonitorSplitLayout : int {
-    Auto                  = 0,   // Best default for the monitor's assigned player count (1..6)
-    Horizontal            = 1,   // N vertical columns side-by-side (2P, 3P, 4P)
-    Vertical              = 2,   // N horizontal rows stacked (2P, 3P)
-    ThreeTopWide          = 3,   // 3P: 1 wide top + 2 bottom
-    ThreeLeftWide         = 4,   // 3P: 1 tall left + 2 right stacked
-    FourGrid              = 5,   // 4P: 2x2 grid
-    FourTopOneBottomThree = 6,   // 4P: 1 wide top + 3 bottom
-    FiveTopTwoBottomThree = 7,   // 5P: 2 top + 3 bottom
-    FiveTopThreeBottomTwo = 8,   // 5P: 3 top + 2 bottom
-    FiveLeftOneRightGrid  = 9,   // 5P: 1 tall left + 2x2 grid right
-    SixGrid3x2            = 10,  // 6P: 3 columns x 2 rows
-    SixGrid2x3            = 11,  // 6P: 2 columns x 3 rows
+    Auto                  = 0,   // Melhor padrão para a quantidade de jogadores atribuída ao monitor (1..6)
+    Horizontal            = 1,   // N colunas verticais lado a lado (2P, 3P, 4P)
+    Vertical              = 2,   // N linhas horizontais empilhadas (2P, 3P)
+    ThreeTopWide          = 3,   // 3P: 1 larga em cima + 2 embaixo
+    ThreeLeftWide         = 4,   // 3P: 1 alta à esquerda + 2 empilhadas à direita
+    FourGrid              = 5,   // 4P: grade 2x2
+    FourTopOneBottomThree = 6,   // 4P: 1 larga em cima + 3 embaixo
+    FiveTopTwoBottomThree = 7,   // 5P: 2 em cima + 3 embaixo
+    FiveTopThreeBottomTwo = 8,   // 5P: 3 em cima + 2 embaixo
+    FiveLeftOneRightGrid  = 9,   // 5P: 1 alta à esquerda + grade 2x2 à direita
+    SixGrid3x2            = 10,  // 6P: 3 colunas x 2 linhas
+    SixGrid2x3            = 11,  // 6P: 2 colunas x 3 linhas
 };
 
 inline const char* layout_preset_name(LayoutPreset p) {
@@ -163,11 +163,11 @@ inline std::string compute_aspect_ratio_string(int32_t width, int32_t height) {
 }
 
 enum class AspectFitMode : int {
-    Fit16x9  = 0,  // Native 16:9 centered inside slot (zero menu clipping on every PC game)
-    Fit16x10 = 1,  // Steam Deck 16:10 centered inside slot (taller vertical view, clean UI)
-    Fit21x9  = 2,  // Ultrawide 21:9 centered inside slot (great for 2P Top/Bottom)
-    Fit4x3   = 3,  // Classic 4:3 centered inside slot (max vertical fill while still landscape)
-    FillSlot = 4,  // Raw 100% slot fill (use Ctrl+M live in-game for 16:9 menu mode)
+    Fit16x9  = 0,  // 16:9 nativo centralizado no slot (nenhum menu cortado em qualquer jogo de PC)
+    Fit16x10 = 1,  // 16:10 do Steam Deck centralizado no slot (visão vertical mais alta, interface limpa)
+    Fit21x9  = 2,  // Ultrawide 21:9 centralizado no slot (ótimo para 2P em cima/embaixo)
+    Fit4x3   = 3,  // 4:3 clássico centralizado no slot (máximo preenchimento vertical ainda em paisagem)
+    FillSlot = 4,  // Preenchimento bruto de 100% do slot (use Ctrl+M ao vivo no jogo para o modo de menu 16:9)
 };
 
 inline const char* aspect_fit_mode_name(AspectFitMode m) {
@@ -206,12 +206,12 @@ inline SharedRect fit_rect_to_aspect(const SharedRect& slot, AspectFitMode mode)
     const int64_t rhs = static_cast<int64_t>(slot.height) * num;
 
     if (lhs > rhs) {
-        // Slot is wider than target aspect (e.g. 2560x720 -> 1280x720 for 16:9)
+        // O slot é mais largo que a proporção alvo (ex.: 2560x720 -> 1280x720 para 16:9)
         outH = slot.height;
         outW = static_cast<int32_t>((static_cast<int64_t>(slot.height) * num) / den);
         outW = std::clamp(outW & ~1, std::min<int32_t>(160, slot.width), slot.width);
     } else if (lhs < rhs) {
-        // Slot is taller than target aspect (e.g. 1280x1440 -> 1280x720 for 16:9)
+        // O slot é mais alto que a proporção alvo (ex.: 1280x1440 -> 1280x720 para 16:9)
         outW = slot.width;
         outH = static_cast<int32_t>((static_cast<int64_t>(slot.width) * den) / num);
         outH = std::clamp(outH & ~1, std::min<int32_t>(120, slot.height), slot.height);
@@ -271,7 +271,7 @@ inline void append_regular_grid(const SharedRect& base, int cols, int rows, int 
 
 }  // namespace detail
 
-// Splits a single monitor rectangle cleanly into 1..6 (or N) non-overlapping slots using the chosen layout.
+// Divide um único retângulo de monitor em 1..6 (ou N) slots sem sobreposição, usando o layout escolhido.
 inline std::vector<SharedRect> compute_single_monitor_rects(
     const SharedRect& base,
     int count,
@@ -335,7 +335,7 @@ inline std::vector<SharedRect> compute_single_monitor_rects(
             break;
 
         case MonitorSplitLayout::FiveLeftOneRightGrid: {
-            // 1 tall slot on left (~36% width) + 2x2 grid on right (~64% width)
+            // 1 slot alto à esquerda (~36% da largura) + grade 2x2 à direita (~64% da largura)
             const int32_t leftW  = (base.width - gap) * 36 / 100;
             const int32_t rightW = base.width - gap - leftW;
             out.push_back({base.x, base.y, leftW, base.height});
@@ -376,9 +376,9 @@ inline std::vector<SharedRect> compute_single_monitor_rects(
     return out;
 }
 
-// Multi-monitor flexible split engine:
-// Every player can be assigned to ANY connected monitor, and each monitor independently splits its own
-// assigned players (1..6 players per monitor) using that monitor's chosen MonitorSplitLayout!
+// Motor flexível de divisão em vários monitores:
+// Cada jogador pode ser atribuído a QUALQUER monitor conectado, e cada monitor divide de forma independente os seus próprios
+// jogadores atribuídos (1..6 jogadores por monitor) usando o MonitorSplitLayout escolhido para aquele monitor!
 inline std::vector<SharedRect> compute_multi_monitor_layout(
     const std::vector<int>& playerMonitorIndices,
     const std::vector<MonitorSplitLayout>& perMonitorLayouts,

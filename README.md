@@ -1,30 +1,38 @@
 # SplitForge
 
-Lightweight native Windows 11 (x64) local split-screen orchestrator for **Steam and any non-Steam Windows game**, written in C++20 (Win32 + D3D11 + Dear ImGui + native MinHook runtime DLL).
+Tela dividida local para jogos de PC no **Windows 11 (64 bits)**, tanto da **Steam quanto fora dela**. Cada jogador tem o seu controle, o seu áudio e os seus saves, como se cada um estivesse no próprio PC. Feito em C++20 (Win32 + Direct3D 11 + Dear ImGui + DLL própria com MinHook).
 
-## Architecture Overview
-- **`SplitForge.exe`**: Native Win32 + Direct3D 11 + Dear ImGui host UI (~15–25 MB RAM idle, zero Electron/WebView2, zero global Windows setting changes).
-- **`splitforge_hook64.dll`**: Injected 2-stage x64 runtime DLL (initialized outside Windows OS Loader Lock while the target process main thread is suspended, and never unloaded while hooks are active to prevent `0xC0000005` teardown crashes):
-  - **XInput Isolation**: Hooks `xinput1_4.dll`, `xinput1_3.dll`, `xinput9_1_0.dll` (including ordinal 100 `XInputGetStateEx` and dynamic `LoadLibraryExW` loads) so each player instance sees only its assigned physical controller at index 0.
-  - **Fake Focus & Window Clamp**: Keeps unfocused instances active (`GetForegroundWindow`, `GetActiveWindow`, `GetFocus`, `WM_ACTIVATE`/`WM_KILLFOCUS` filtering), clamps `ClipCursor`, and blocks exclusive fullscreen hijacks.
-  - **Per-Player Save/Config Redirection**: Redirects `SHGetKnownFolderPath` (`LocalAppDataLow`, `LocalAppData`, `RoamingAppData`, `Documents`) and `SHGetFolderPathW/A` into each player's isolated `_profile` directory.
-  - **Per-Instance Audio Output**: Optional WASAPI COM hook (`IMMDeviceEnumerator::GetDefaultAudioEndpoint`) routing each instance to its chosen Windows playback device without changing Windows system defaults.
-  - **Persistent Crash Diagnostics**: `SetUnhandledExceptionFilter` saves stack traces (`StackWalk64`) and `.dmp` minidumps outside ephemeral workspaces in `%LOCALAPPDATA%\SplitForge\logs\`.
-- **Zero-Admin NTFS Isolation**: Uses NTFS Directory Junctions + same-drive Hardlinks (works without Windows Developer Mode or admin rights) and reparse-point-safe cleanup that never deletes inside junctions.
-- **Declarative JSON Profiles**: Stored in `profiles/` and `%LOCALAPPDATA%\SplitForge\profiles\` with real JSON (dot-path and array-of-objects match), INI, and guarded HKCU registry patching backed by a crash-recovery `BackupJournal`.
+## Download
 
-## Build (MinGW-w64 GCC + CMake + Ninja)
+Baixe a versão portátil em **[Releases](../../releases)**, extraia e abra o `SplitForge.exe`.
+
+## Como funciona
+
+- **`SplitForge.exe`**: o programa principal, nativo (Win32 + Direct3D 11 + Dear ImGui). Usa de 15 a 25 MB de RAM parado, não usa Electron/WebView2 e não muda nenhuma configuração global do Windows.
+- **`splitforge_hook64.dll`**: DLL injetada em cada cópia do jogo, iniciada em duas etapas fora do Loader Lock do Windows enquanto a thread principal do jogo está pausada. Ela nunca é descarregada com os hooks ativos, o que evita travamentos `0xC0000005` ao fechar. Faz o seguinte:
+  - **Controle separado por jogador**: intercepta `xinput1_4.dll`, `xinput1_3.dll` e `xinput9_1_0.dll` (inclusive o ordinal 100 `XInputGetStateEx` e carregamentos dinâmicos por `LoadLibraryExW`), e cada cópia do jogo vê só o controle do seu jogador, como se fosse o controle 1.
+  - **Foco falso e janela presa**: mantém ativas as janelas sem foco (`GetForegroundWindow`, `GetActiveWindow`, `GetFocus`, filtra `WM_ACTIVATE`/`WM_KILLFOCUS`), limita o `ClipCursor` e impede que um jogo tome a tela cheia exclusiva.
+  - **Save e configurações por jogador**: redireciona `SHGetKnownFolderPath` (`LocalAppDataLow`, `LocalAppData`, `RoamingAppData`, `Documents`) e `SHGetFolderPathW/A` para a pasta `_profile` de cada jogador.
+  - **Áudio por jogador** (opcional): hook WASAPI COM (`IMMDeviceEnumerator::GetDefaultAudioEndpoint`) que manda o som de cada cópia para o dispositivo de saída escolhido, sem mudar o padrão do Windows.
+  - **Diagnóstico de travamentos**: `SetUnhandledExceptionFilter` grava a pilha de chamadas (`StackWalk64`) e minidumps `.dmp` em `%LOCALAPPDATA%\SplitForge\logs\`.
+- **Isolamento sem administrador**: usa junções de diretório NTFS e hardlinks no mesmo disco. Funciona sem o Modo de Desenvolvedor do Windows e sem direitos de administrador, e a limpeza nunca apaga nada dentro das junções.
+- **Perfis de jogo em JSON**: ficam em `profiles/` e em `%LOCALAPPDATA%\SplitForge\profiles\`. Ajustam arquivos JSON (por caminho com pontos e listas de objetos), INI e o registro (HKCU), sempre com backup (`BackupJournal`) que desfaz tudo mesmo se o programa travar.
+
+## Compilar (MinGW-w64 GCC + CMake + Ninja)
+
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
-## Run Isolated Verification Suite
+## Rodar os testes
+
 ```powershell
 .\build\splitforge_tests.exe
 ```
 
-## Launch App
+## Abrir o programa
+
 ```powershell
 .\build\SplitForge.exe
 ```

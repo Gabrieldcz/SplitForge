@@ -10,7 +10,7 @@ namespace sf::photon {
 
 namespace {
 
-// Arbitrary-precision unsigned integer represented in base 2^32 (little-endian limbs)
+// Inteiro sem sinal de precisão arbitrária representado na base 2^32 (limbs little-endian)
 struct BigUInt {
     std::vector<uint32_t> limbs;
 
@@ -131,7 +131,7 @@ struct BigUInt {
     static BigUInt mod(const BigUInt& a, const BigUInt& m) {
         if (m.is_zero()) return {};
         if (cmp(a, m) < 0) return a;
-        // Fast shift-subtract binary long division (160-bit exponent * 768-bit mod takes < 1.5 ms in Release!)
+        // Divisão longa binária rápida por deslocamento e subtração (expoente de 160 bits * módulo de 768 bits leva < 1,5 ms em Release!)
         BigUInt rem;
         const size_t bits = a.bit_length();
         for (size_t i = bits; i-- > 0;) {
@@ -151,7 +151,7 @@ struct BigUInt {
 }  // namespace
 
 const std::vector<uint8_t>& oakley_prime_768_be() {
-    // Verified directly from Photon3Unity3D.dll (OakleyGroups.OakleyPrime768, 96-byte RFC 2409 Group 1 prime)
+    // Conferido direto no Photon3Unity3D.dll (OakleyGroups.OakleyPrime768, primo de 96 bytes do Grupo 1 da RFC 2409)
     static const std::vector<uint8_t> kPrime = {
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xC9, 0x0F, 0xDA, 0xA2, 0x21, 0x68, 0xC2, 0x34,
         0xC4, 0xC6, 0x62, 0x8B, 0x80, 0xDC, 0x1C, 0xD1, 0x29, 0x02, 0x4E, 0x08, 0x8A, 0x67, 0xCC, 0x74,
@@ -228,7 +228,7 @@ bool aes256_cbc_encrypt(const std::array<uint8_t, 32>& key,
             std::vector<uint8_t> keyObj(objLen);
             if (BCryptGenerateSymmetricKey(hAlg, &hKey, keyObj.data(), objLen,
                                            const_cast<PUCHAR>(key.data()), static_cast<ULONG>(key.size()), 0) == 0) {
-                uint8_t iv[16]{};  // Photon DiffieHellmanCryptoProvider uses 16 zero-byte IV + PKCS7 padding
+                uint8_t iv[16]{};  // O DiffieHellmanCryptoProvider do Photon usa IV de 16 bytes zerados + padding PKCS7
                 ULONG cbCipher = 0;
                 if (BCryptEncrypt(hKey, const_cast<PUCHAR>(plain), static_cast<ULONG>(plainLen),
                                   nullptr, iv, sizeof(iv), nullptr, 0, &cbCipher, BCRYPT_BLOCK_PADDING) == 0) {
@@ -290,10 +290,10 @@ bool aes256_cbc_decrypt(const std::array<uint8_t, 32>& key,
 
 bool PhotonCryptoSession::init_from_client_public_key(const std::vector<uint8_t>& clientPubBe,
                                                       std::vector<uint8_t>& outServerPubBe) {
-    // 160-bit random DH secret (matches DiffieHellmanCryptoProvider.GenerateRandomSecret(160))
+    // Segredo DH aleatório de 160 bits (igual a DiffieHellmanCryptoProvider.GenerateRandomSecret(160))
     std::vector<uint8_t> secret(20, 0);
     if (!random_bytes(secret.data(), secret.size())) return false;
-    secret[0] |= 0x40;  // Ensure non-trivial high bit
+    secret[0] |= 0x40;  // Garante um bit alto não trivial
     return init_deterministic_for_test(secret, clientPubBe, outServerPubBe);
 }
 

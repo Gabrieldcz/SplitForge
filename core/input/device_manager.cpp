@@ -58,7 +58,7 @@ std::string query_hid_friendly_name(const std::wstring& devicePath, uint16_t vid
     trim(prod);
     trim(mfg);
 
-    // Friendly vendor hint fallback for common controllers
+    // Dica amigável de fabricante como alternativa para controles comuns
     if (prod.empty()) {
         if (vid == 0x3537) prod = "GameSir Controller";
         else if (vid == 0x2DC8) prod = "8BitDo Controller";
@@ -74,7 +74,7 @@ std::string query_hid_friendly_name(const std::wstring& devicePath, uint16_t vid
         prod = mfg + " " + prod;
     }
 
-    // Add concise VID tag if helpful
+    // Acrescenta uma tag curta de VID se ajudar
     if (vid == 0x3537 && to_lower_ascii(prod).find("gamesir") == std::string::npos) {
         prod = "GameSir (" + prod + ")";
     } else if (vid == 0x2DC8 && to_lower_ascii(prod).find("8bitdo") == std::string::npos) {
@@ -107,7 +107,7 @@ bool is_hid_gamepad_device(HANDLE hDev, uint16_t& outVid, uint16_t& outPid, std:
         return false;
     }
     if (info.dwType != RIM_TYPEHID) return false;
-    // Generic Desktop (0x01): Joystick (0x04), Gamepad (0x05), Multi-axis Controller (0x08)
+    // Generic Desktop (0x01): Joystick (0x04), Gamepad (0x05), Controle multieixo (0x08)
     if (info.hid.usUsagePage != 0x01 ||
         (info.hid.usUsage != 0x04 && info.hid.usUsage != 0x05 && info.hid.usUsage != 0x08)) {
         return false;
@@ -192,7 +192,7 @@ std::vector<HidGamepadInfo> DeviceManager::enumerate_hid_gamepads() const {
         list.push_back(std::move(gp));
     }
 
-    // Sort deterministically by IG_xx index when available so IG_00 comes before IG_01
+    // Ordena de forma determinística pelo índice IG_xx quando houver, para que IG_00 venha antes de IG_01
     std::stable_sort(list.begin(), list.end(), [](const HidGamepadInfo& a, const HidGamepadInfo& b) {
         const int ia = (a.igIndex >= 0) ? a.igIndex : 99;
         const int ib = (b.igIndex >= 0) ? b.igIndex : 99;

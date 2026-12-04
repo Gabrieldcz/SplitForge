@@ -116,7 +116,7 @@ void TextureManager::enforce_vram_budget() {
             }
         }
 
-        // Keep at least the 2 most recently used large textures (e.g. current game's hero + logo!)
+        // Mantém pelo menos as 2 texturas grandes usadas mais recentemente (ex.: hero + logo do jogo atual!)
         if (unpinnedCount <= 2) break;
         if (unpinnedCount <= kMaxUnpinnedTextures && unpinnedBytes <= kMaxUnpinnedVramBytes) break;
         if (oldestKey.empty()) break;
@@ -142,7 +142,7 @@ LoadedTexture TextureManager::create_d3d_texture_rgba(const uint8_t* rgba, int w
     desc.ArraySize        = 1;
     desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
-    desc.Usage            = D3D11_USAGE_IMMUTABLE;  // Immutable GPU texture uses less driver staging memory
+    desc.Usage            = D3D11_USAGE_IMMUTABLE;  // Textura de GPU imutável usa menos memória de staging do driver
     desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
 
     D3D11_SUBRESOURCE_DATA initData{};
@@ -189,7 +189,7 @@ LoadedTexture TextureManager::get_or_load_image(const fs::path& filePath, int ma
         UINT frameCount = 1;
         if (FAILED(decoder->GetFrameCount(&frameCount)) || frameCount == 0) frameCount = 1;
 
-        // Multi-frame .ico files often place 16x16 at frame 0 and 48x48/256x256 in later frames — pick sharpest!
+        // Arquivos .ico com vários quadros costumam ter 16x16 no quadro 0 e 48x48/256x256 nos seguintes — escolhe o mais nítido!
         UINT bestIndex = 0;
         uint64_t bestArea = 0;
         if (frameCount > 1) {
@@ -252,7 +252,7 @@ LoadedTexture TextureManager::get_or_load_image(const fs::path& filePath, int ma
 
     CacheEntry ce{};
     ce.tex         = result;
-    ce.pinned      = pinInCache || !result.valid();  // Negative entries have 0 VRAM bytes; pin so we don't retry disk
+    ce.pinned      = pinInCache || !result.valid();  // Entradas negativas têm 0 byte de VRAM; fixa para não tentar o disco de novo
     ce.lastUsedSeq = ++lruSeq_;
     ce.vramBytes   = result.valid() ? static_cast<size_t>(result.width) * static_cast<size_t>(result.height) * 4u : 0u;
     cache_[key]    = ce;
@@ -298,7 +298,7 @@ LoadedTexture TextureManager::get_or_load_exe_icon(const fs::path& exePath) {
 
     CacheEntry ce{};
     ce.tex         = result;
-    ce.pinned      = true;  // 32x32 icon = 4 KB VRAM
+    ce.pinned      = true;  // Ícone 32x32 = 4 KB de VRAM
     ce.lastUsedSeq = ++lruSeq_;
     ce.vramBytes   = result.valid() ? static_cast<size_t>(result.width) * static_cast<size_t>(result.height) * 4u : 0u;
     cache_[key]    = ce;

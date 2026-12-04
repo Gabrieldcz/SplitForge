@@ -18,29 +18,29 @@ struct PatchScopeDirs {
 
 class ConfigPatcher {
 public:
-    // Applies structured JSON operations (dot-path upsert & array-of-objects match-upsert)
+    // Aplica operações JSON estruturadas (upsert por dot-path e upsert por correspondência em array de objetos)
     static bool patch_json_file(const std::filesystem::path& filePath,
                                 const std::vector<PatchOperation>& ops,
                                 const TemplateVars& vars,
                                 std::string* outErr = nullptr);
 
-    // Applies INI section/key upsert while preserving comments and formatting
+    // Aplica upsert de seção/chave em INI preservando comentários e formatação
     static bool patch_ini_file(const std::filesystem::path& filePath,
                                const std::vector<PatchOperation>& ops,
                                const TemplateVars& vars,
                                std::string* outErr = nullptr);
 
-    // Applies guarded HKCU registry upsert (always records backup in journal first)
+    // Aplica upsert protegido no registro HKCU (sempre grava o backup no journal antes)
     static bool patch_hkcu_registry(const std::string& subkey,
                                     const std::vector<PatchOperation>& ops,
                                     const TemplateVars& vars,
                                     BackupJournal& journal,
                                     std::string* outErr = nullptr);
 
-    // Seeds isolated per-player profile files from host known folders (read-only copy, only if absent)
+    // Popula os arquivos de perfil isolados de cada jogador a partir das pastas conhecidas do host (cópia somente leitura, só se não existirem)
     static void seed_isolated_files(const GameProfile& profile, const PatchScopeDirs& dirs);
 
-    // Applies all declarative patch rules in a GameProfile for one player instance
+    // Aplica todas as regras declarativas de patch de um GameProfile para a instância de um jogador
     static bool apply_profile_patches(const GameProfile& profile,
                                       const PatchScopeDirs& dirs,
                                       const TemplateVars& vars,

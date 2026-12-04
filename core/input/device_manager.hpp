@@ -13,43 +13,43 @@ struct XInputSlotState {
     int      slot          = 0;
     bool     connected     = false;
     uint16_t buttons       = 0;
-    bool     anyActiveNow  = false;  // True when any button or stick is actively pressed
+    bool     anyActiveNow  = false;  // True quando algum botão ou analógico está sendo pressionado
     uint32_t packetNumber  = 0;
-    float    activityLevel = 0.0f;   // 0..1 visual meter for UI
+    float    activityLevel = 0.0f;   // Medidor visual 0..1 para a UI
 };
 
 struct HidGamepadInfo {
     HANDLE       rawHandle     = nullptr;
-    std::wstring devicePath;      // Normalized lowercase RIDI_DEVICENAME (\\?\hid#vid_...#...)
-    std::string  productName;     // Friendly USB/HID name (e.g. "GameSir ..." or "8BitDo ...")
+    std::wstring devicePath;      // RIDI_DEVICENAME normalizado em minúsculas (\\?\hid#vid_...#...)
+    std::string  productName;     // Nome USB/HID amigável (ex.: "GameSir ..." ou "8BitDo ...")
     uint16_t     vid           = 0;
     uint16_t     pid           = 0;
-    int          igIndex       = -1;  // Parsed IG_00..IG_03 hint if present
+    int          igIndex       = -1;  // Dica IG_00..IG_03 extraída, se existir
     bool         activeNow     = false;
     uint64_t     lastInputTick = 0;
 };
 
 struct AudioOutputDevice {
-    std::wstring endpointId;   // Empty means "Windows System Default"
+    std::wstring endpointId;   // Vazio significa "Padrão do sistema Windows"
     std::string  friendlyName;
     bool         isDefault = false;
 };
 
 class DeviceManager {
 public:
-    // Polls all 4 XInput hardware slots (0..3)
+    // Consulta os 4 slots físicos de XInput (0..3)
     std::array<XInputSlotState, 4> poll_xinput_slots() const;
 
-    // Enumerates all connected RawInput HID gamepads/joysticks with friendly product names & VID/PID
+    // Lista todos os gamepads/joysticks HID RawInput conectados, com nomes amigáveis de produto e VID/PID
     std::vector<HidGamepadInfo> enumerate_hid_gamepads() const;
 
-    // Registers host window for background RawInput HID gamepad events (so Detect captures exact HID handle!)
+    // Registra a janela host para eventos HID RawInput de gamepad em segundo plano (assim o Detectar captura o handle HID exato!)
     static bool register_host_raw_input(HWND hostHwnd);
 
-    // Extracts normalized lowercase devicePath from an incoming WM_INPUT LPARAM (returns empty if not HID gamepad)
+    // Extrai o devicePath normalizado em minúsculas de um LPARAM de WM_INPUT recebido (retorna vazio se não for gamepad HID)
     static std::wstring extract_hid_gamepad_path_from_wm_input(LPARAM lParam);
 
-    // Enumerates active Windows audio render endpoints via WASAPI COM (read-only)
+    // Lista os endpoints de saída de áudio ativos do Windows via WASAPI COM (somente leitura)
     std::vector<AudioOutputDevice> enumerate_audio_outputs() const;
 };
 

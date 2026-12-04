@@ -61,7 +61,7 @@ void record_active_hook_flag(uint32_t flag) {
 
 bool is_ignored_helper_window_class(const wchar_t* cls) {
     if (!cls || cls[0] == L'\0') return false;
-    // Reject GPU driver hidden pbuffers (e.g. NVIDIA NVOpenGLPbuffer), IME, console, tooltip & splash helper windows
+    // Rejeita pbuffers ocultos do driver de GPU (ex.: NVOpenGLPbuffer da NVIDIA), IME, console, tooltip e janelas auxiliares de splash
     return wcsstr(cls, L"NVOpenGLPbuffer") != nullptr ||
            wcsstr(cls, L"Pbuffer") != nullptr ||
            wcsstr(cls, L"NvOpenGL") != nullptr ||
@@ -80,7 +80,7 @@ bool is_ignored_helper_window_class(const wchar_t* cls) {
 
 namespace {
 
-// 0 = game/third-party, 1 = OS/driver, 2 = base Win32 thunk, 3 = shell forwarding thunk
+// 0 = jogo/terceiros, 1 = SO/driver, 2 = thunk base do Win32, 3 = thunk de encaminhamento do shell
 enum ModClass : uint8_t {
     ModClass_Game       = 0,
     ModClass_OsOrDriver = 1,
@@ -89,7 +89,7 @@ enum ModClass : uint8_t {
 };
 
 struct ModCacheSlot {
-    volatile LONG state;  // 0 = empty, 1 = writing, 2 = ready
+    volatile LONG state;  // 0 = vazio, 1 = gravando, 2 = pronto
     HMODULE       mod;
     uint8_t       cls;
 };
@@ -143,7 +143,7 @@ uint8_t classify_module_uncached(HMODULE mod) {
     const wchar_t* base = wcsrchr(path, L'\\');
     base = base ? (base + 1) : path;
 
-    // Pure Win32 / CRT forwarding thunks: walk past these to inspect the REAL caller
+    // Thunks puros de encaminhamento Win32 / CRT: passa por eles para inspecionar o chamador REAL
     if (wcscmp(base, L"kernelbase.dll") == 0 ||
         wcscmp(base, L"kernel32.dll") == 0 ||
         wcscmp(base, L"ntdll.dll") == 0 ||
@@ -203,7 +203,7 @@ uint8_t classify_module_cached(HMODULE mod) {
 bool is_caller_os_or_driver_module(bool skipShellThunks) {
     const DWORD savedErr = GetLastError();
     void* frames[14]{};
-    // Skip only this helper frame; any splitforge_hook64.dll frames are automatically skipped as ModClass_BaseThunk
+    // Pula só este frame auxiliar; quaisquer frames do splitforge_hook64.dll são pulados automaticamente como ModClass_BaseThunk
     const USHORT count = RtlCaptureStackBackTrace(1, 12, frames, nullptr);
     bool result = false;
 
@@ -213,7 +213,7 @@ bool is_caller_os_or_driver_module(bool skipShellThunks) {
         if (!GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 reinterpret_cast<LPCWSTR>(frames[i]), &mod) || !mod) {
-            // Unmapped executable page = JIT code (Mono / .NET / LuaJIT / Java / V8) -> treat as GAME code!
+            // Página executável sem mapeamento = código JIT (Mono / .NET / LuaJIT / Java / V8) -> tratar como código do JOGO!
             result = false;
             break;
         }
@@ -287,10 +287,10 @@ void capture_main_hwnd_if_valid(HWND hwnd) {
         return;
     }
 
-    // Never allow an invisible helper window to steal mainHwnd from an already visible real game window!
+    // Nunca deixa uma janela auxiliar invisível roubar o mainHwnd de uma janela real do jogo já visível!
     if (prevVisible && !candVisible) return;
 
-    // Upgrade if previous HWND is dead, became invisible while candidate is visible, or candidate clearly outranks it
+    // Troca se o HWND anterior morreu, ficou invisível enquanto o candidato está visível, ou se o candidato claramente o supera
     if (prevDead || (!prevVisible && candVisible) || score > prevScore + 200) {
         st.mainHwnd.store(hwnd, std::memory_order_release);
         st.mainHwndScore.store(score, std::memory_order_release);

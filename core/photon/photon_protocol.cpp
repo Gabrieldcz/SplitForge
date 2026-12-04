@@ -18,7 +18,7 @@ bool PhotonValue::equals_key(const PhotonValue& o) const {
             default:                return false;
         }
     }
-    // Numeric key cross-type equality (e.g. Byte 255 vs Int32 255)
+    // Igualdade entre tipos diferentes para chaves numéricas (ex.: Byte 255 vs Int32 255)
     auto is_num = [](ValueKind k) {
         return k == ValueKind::Byte || k == ValueKind::Int16 || k == ValueKind::Int32 || k == ValueKind::Int64;
     };
@@ -274,7 +274,7 @@ struct ByteWriter {
 };
 
 // =========================================================================
-// Protocol 18 (GpBinaryV18) — verified directly from Photon3Unity3D.dll
+// Protocol 18 (GpBinaryV18) — conferido direto no Photon3Unity3D.dll
 // =========================================================================
 namespace p18 {
 
@@ -858,7 +858,7 @@ void write_param_table(ByteWriter& w, const ParamMap& params) {
 }  // namespace p18
 
 // =========================================================================
-// Protocol 16 (GpBinaryV16) — big-endian format for legacy PUN2 / Photon games
+// Protocol 16 (GpBinaryV16) — formato big-endian para jogos PUN2 / Photon antigos
 // =========================================================================
 namespace p16 {
 
@@ -1306,7 +1306,7 @@ bool parse_init_message(const uint8_t* data, size_t len, InitInfo& out) {
     if (!data || len < 4) return false;
     out = InitInfo{};
 
-    // Standard Photon Init: [0xF3, 0x00, protoMajor(1), protoMinor(6|8), sdkId, ver..., appId(32B)]
+    // Init padrão do Photon: [0xF3, 0x00, protoMajor(1), protoMinor(6|8), sdkId, ver..., appId(32B)]
     if (data[0] == 0xF3 && data[1] == 0x00) {
         out.isV3    = false;
         out.version = (data[3] == 6) ? ProtocolVersion::V16 : ProtocolVersion::V18;

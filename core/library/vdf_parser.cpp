@@ -34,7 +34,7 @@ bool tokenize_vdf(std::string_view src, std::vector<Token>& tokens, std::string*
     size_t i = 0;
     const size_t n = src.size();
 
-    // Skip UTF-8 BOM if present
+    // Pula o BOM UTF-8, se houver
     if (n >= 3 && static_cast<unsigned char>(src[0]) == 0xEF &&
         static_cast<unsigned char>(src[1]) == 0xBB &&
         static_cast<unsigned char>(src[2]) == 0xBF) {
@@ -88,7 +88,7 @@ bool tokenize_vdf(std::string_view src, std::vector<Token>& tokens, std::string*
             continue;
         }
 
-        // Unquoted bare token
+        // Token solto sem aspas
         std::string s;
         while (i < n && !std::isspace(static_cast<unsigned char>(src[i])) &&
                src[i] != '{' && src[i] != '}' && src[i] != '"') {

@@ -16,11 +16,11 @@ constexpr size_t   kMaxLanRelayPeers     = 16;
 constexpr int32_t  kMaxPlayersPerMonitor = 6;
 constexpr int32_t  kMaxTotalPlayers      = 12;
 
-// Special values for HookConfig::assignedXInputSlot / PlayerSlotConfig::xinputSlot:
-//   0..3              : Dedicated XInput physical slot + paired HID/DirectInput gamepad
-//   kInputSlotKbm(-1) : Keyboard + Mouse only (hides all XInput, HID, and DirectInput gamepads)
-//   kInputSlotHidOnly(-2) : Dedicated HID/DirectInput gamepad beyond Windows' 4-slot XInput cap
-//                           (players 5..12: XInput slots 0..3 stay hidden, only allowedHidPath/VID/PID pass!)
+// Valores especiais de HookConfig::assignedXInputSlot / PlayerSlotConfig::xinputSlot:
+//   0..3              : Slot físico de XInput dedicado + gamepad HID/DirectInput pareado
+//   kInputSlotKbm(-1) : Só teclado + mouse (esconde todos os gamepads de XInput, HID e DirectInput)
+//   kInputSlotHidOnly(-2) : Gamepad HID/DirectInput dedicado além do limite de 4 slots de XInput do Windows
+//                           (jogadores 5..12: os slots 0..3 de XInput ficam ocultos, só passam allowedHidPath/VID/PID!)
 constexpr int32_t kInputSlotKbm     = -1;
 constexpr int32_t kInputSlotHidOnly = -2;
 
@@ -48,8 +48,8 @@ enum HookFlags : uint32_t {
     HookFlag_GameRegIsolate    = 1u << 15,
     HookFlag_DxgiNoFullscreen  = 1u << 16,
     HookFlag_LanSocketBridge   = 1u << 17,
-    HookFlag_VirtualLoopbackIp = 1u << 18,  // Native ForceBindIP: P1=127.0.0.1, P2=127.0.0.2, P3=127.0.0.3, P4=127.0.0.4
-    HookFlag_IdentityIsolate   = 1u << 19,  // Per-player GetUserNameW/A + GetComputerNameW/A + gethostname
+    HookFlag_VirtualLoopbackIp = 1u << 18,  // ForceBindIP nativo: P1=127.0.0.1, P2=127.0.0.2, P3=127.0.0.3, P4=127.0.0.4
+    HookFlag_IdentityIsolate   = 1u << 19,  // GetUserNameW/A + GetComputerNameW/A + gethostname por jogador
 };
 
 struct SharedRect {
@@ -61,7 +61,7 @@ struct SharedRect {
     bool valid() const { return width > 0 && height > 0; }
 };
 
-// Fixed-layout POD shared across SplitForge.exe and splitforge_hook64.dll via Named Shared Memory.
+// POD de layout fixo compartilhado entre SplitForge.exe e splitforge_hook64.dll via Named Shared Memory.
 struct alignas(8) HookConfig {
     uint32_t magic       = kIpcMagic;
     uint32_t version     = kIpcVersion;
@@ -70,69 +70,69 @@ struct alignas(8) HookConfig {
 
     uint32_t hostPid     = 0;
     uint32_t targetPid   = 0;
-    int32_t  playerIndex = 0;  // 0-based
+    int32_t  playerIndex = 0;  // começa em 0
     int32_t  playerCount = 2;
 
-    // Input isolation (XInput + RawInput HID + DirectInput8 + WinRT WGI block)
-    int32_t  assignedXInputSlot = 0;  // 0..3, or -1 if keyboard/mouse only
+    // Isolamento de entrada (XInput + RawInput HID + DirectInput8 + bloqueio do WinRT WGI)
+    int32_t  assignedXInputSlot = 0;  // 0..3, ou -1 se for só teclado/mouse
     uint32_t stripBorders       = 1;
-    uint32_t coverTaskbar       = 1;  // 1 = HWND_TOPMOST over taskbar during session
+    uint32_t coverTaskbar       = 1;  // 1 = HWND_TOPMOST por cima da barra de tarefas durante a sessão
     uint16_t allowedVid         = 0;
     uint16_t allowedPid         = 0;
     uint32_t blockedHidCount    = 0;
     uint32_t steamAppId         = 0;
 
-    // Lowercase normalized HID device path (RIDI_DEVICENAME) allowed for this instance (empty if KBM/none)
+    // Caminho de dispositivo HID normalizado em minúsculas (RIDI_DEVICENAME) permitido para esta instância (vazio se for teclado e mouse/nenhum)
     wchar_t allowedHidPath[kMaxHidPathBuf]{};
-    // Lowercase normalized HID device paths of ALL OTHER connected gamepads to hide from this instance
+    // Caminhos de dispositivo HID normalizados em minúsculas de TODOS OS OUTROS gamepads conectados, a esconder desta instância
     wchar_t blockedHidPaths[kMaxBlockedHids][kMaxHidPathBuf]{};
 
     SharedRect targetRect{};
 
-    // Redirected known folders (empty = do not redirect that specific folder)
+    // Pastas conhecidas redirecionadas (vazio = não redirecionar aquela pasta)
     wchar_t redirectAppData[kMaxPathBuf]{};
     wchar_t redirectLocalAppData[kMaxPathBuf]{};
     wchar_t redirectLocalAppDataLow[kMaxPathBuf]{};
     wchar_t redirectDocuments[kMaxPathBuf]{};
 
-    // In-process Virtual Steam Registry (ColdClient LAN without ever modifying real HKCU\Software\Valve\Steam!)
+    // Registro virtual do Steam dentro do processo (LAN com ColdClient sem nunca modificar o HKCU\Software\Valve\Steam real!)
     wchar_t steamClientDll64[kMaxPathBuf]{};
     wchar_t steamClientDll32[kMaxPathBuf]{};
     wchar_t steamPathDir[kMaxPathBuf]{};
     wchar_t steamExePath[kMaxPathBuf]{};
 
-    // Optional WASAPI render endpoint ID (empty = keep Windows default)
+    // ID opcional do endpoint de renderização WASAPI (vazio = manter o padrão do Windows)
     wchar_t audioDeviceId[256]{};
 
-    // In-process Photon Cloud DNS redirect target IP ("127.0.0.1" on Host PC, or Host VPN IP on Remote Guest PC)
+    // IP de destino do redirecionamento de DNS do Photon Cloud dentro do processo ("127.0.0.1" no PC host, ou o IP de VPN do host no PC do convidado remoto)
     char     photonTargetIp[64]{};
 
-    // Remote friend IPv4 addresses (network byte order) for native LAN Broadcast Bridge (HookFlag_LanSocketBridge)
+    // Endereços IPv4 dos amigos remotos (ordem de bytes de rede) para a ponte nativa de broadcast LAN (HookFlag_LanSocketBridge)
     uint32_t lanRelayPeerCount = 0;
     uint32_t lanRelayPeerIpsNet[kMaxLanRelayPeers]{};
 
-    // SplitForge DirectNet localhost UDP control port (0 = DirectNet tunnel inactive)
+    // Porta UDP de controle em localhost do SplitForge DirectNet (0 = túnel DirectNet inativo)
     uint16_t directTunnelCtrlPort = 0;
-    // Configured gbe_fork Steam LAN listen_port base (e.g. 47584; sockets in [base..base+31] MUST NOT get forced SO_REUSEADDR!)
+    // Base da listen_port de LAN do Steam configurada no gbe_fork (ex.: 47584; sockets em [base..base+31] NÃO PODEM receber SO_REUSEADDR forçado!)
     uint16_t steamListenPort      = 0;
 
-    // Native per-instance virtual loopback IPv4 (network byte order, e.g. 127.0.0.1..127.0.0.4)
+    // IPv4 de loopback virtual nativo por instância (ordem de bytes de rede, ex.: 127.0.0.1..127.0.0.4)
     uint32_t virtualLoopbackIpNet = 0;
 
-    // Persistent diagnostics folder outside ephemeral workspace
+    // Pasta de diagnóstico persistente, fora do workspace temporário
     wchar_t logDir[kMaxPathBuf]{};
     wchar_t instanceName[64]{};
-    wchar_t gameProfileId[64]{};  // Sanitized short game ID for HKCU\Software\SplitForge\VirtualReg\<id>\P<n>
+    wchar_t gameProfileId[64]{};  // ID curto e higienizado do jogo para HKCU\Software\SplitForge\VirtualReg\<id>\P<n>
 
-    // Live telemetry & handshake updated atomically by the injected DLL and host
-    volatile LONG      rectSeq;               // seqlock for live targetRect updates (Ctrl+M / Ctrl+R)
-    volatile LONG      hookInitDone;          // 0 = pending, 1 = ok, -1 = failed
-    volatile LONG      activeHooksMask;       // bitmask of HookFlags that actually attached
-    volatile LONG      shutdownRequested;     // set to 1 by host during teardown
-    volatile LONG      topmostEnabled;        // dynamically toggleable via Ctrl+T
-    volatile LONG      kbmUnlocked;           // dynamically toggleable via Ctrl+Home (allows typing room codes/chat in clicked window)
-    volatile LONG      minimized;             // dynamically toggleable via Ctrl+Down (pauses WindowClamp & minimizes all screens)
-    volatile LONGLONG  mainHwnd;              // HWND captured inside game process
+    // Telemetria ao vivo e handshake atualizados de forma atômica pela DLL injetada e pelo host
+    volatile LONG      rectSeq;               // seqlock para atualizações ao vivo do targetRect (Ctrl+M / Ctrl+R)
+    volatile LONG      hookInitDone;          // 0 = pendente, 1 = ok, -1 = falhou
+    volatile LONG      activeHooksMask;       // máscara de bits das HookFlags que de fato foram instaladas
+    volatile LONG      shutdownRequested;     // definido como 1 pelo host durante o encerramento
+    volatile LONG      topmostEnabled;        // alternável ao vivo via Ctrl+T
+    volatile LONG      kbmUnlocked;           // alternável ao vivo via Ctrl+Home (permite digitar códigos de sala/chat na janela clicada)
+    volatile LONG      minimized;             // alternável ao vivo via Ctrl+Down (pausa o WindowClamp e minimiza todas as telas)
+    volatile LONGLONG  mainHwnd;              // HWND capturado dentro do processo do jogo
     volatile LONG      xinputCallsCount;
     volatile LONG      rawInputDroppedCount;
     volatile LONG      winrtBlockedCount;
@@ -156,9 +156,9 @@ struct alignas(8) HookConfig {
 
 inline void write_live_target_rect(HookConfig* cfg, const SharedRect& r) {
     if (!cfg) return;
-    InterlockedIncrement(&cfg->rectSeq);  // odd = write in progress
+    InterlockedIncrement(&cfg->rectSeq);  // ímpar = escrita em andamento
     cfg->targetRect = r;
-    InterlockedIncrement(&cfg->rectSeq);  // even = stable
+    InterlockedIncrement(&cfg->rectSeq);  // par = estável
 }
 
 inline SharedRect read_live_target_rect(const HookConfig* sharedCfg, const SharedRect& fallback) {
@@ -177,8 +177,8 @@ inline std::wstring make_shared_mem_name(DWORD pid) {
     return L"Local\\SplitForge_Cfg_" + std::to_wstring(pid);
 }
 
-// Pure XInput slot remapping rule (shared so unit tests validate exact DLL logic):
-// Every game instance sees only index 0, mapped to the player's real physical controller slot.
+// Regra pura de remapeamento de slot de XInput (compartilhada para que os testes unitários validem a lógica exata da DLL):
+// Cada instância do jogo enxerga só o índice 0, mapeado para o slot do controle físico real do jogador.
 inline int32_t remap_xinput_user_index(DWORD requestedIndex, int32_t assignedSlot) {
     if (assignedSlot < 0 || assignedSlot > 3) {
         return -1;

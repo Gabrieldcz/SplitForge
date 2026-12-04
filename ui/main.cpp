@@ -88,7 +88,7 @@ void cleanup_device_d3d() {
     if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
 }
 
-// Hands unused GPU staging memory & RAM pages back to Windows immediately when SplitForge is minimized (weak PCs!)
+// Devolve ao Windows na hora a memória de staging da GPU e as páginas de RAM sem uso quando o SplitForge é minimizado (PCs fracos!)
 void trim_gpu_and_ram_memory() {
     if (g_pd3dDeviceContext) {
         g_pd3dDeviceContext->ClearState();
@@ -104,7 +104,7 @@ void trim_gpu_and_ram_memory() {
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 }
 
-// Restrained authentic desktop launcher theme (Steam Desktop + Playnite + GOG Galaxy neutral graphite + forged copper)
+// Tema de launcher desktop sóbrio e autêntico (grafite neutro do Steam Desktop + Playnite + GOG Galaxy + cobre forjado)
 void apply_launcher_theme() {
     ImGui::StyleColorsDark();
     ImGuiStyle& st        = ImGui::GetStyle();
@@ -136,10 +136,10 @@ void apply_launcher_theme() {
     c[ImGuiCol_FrameBg]              = ImVec4(0.125f, 0.141f, 0.173f, 1.00f);  // #20242C
     c[ImGuiCol_FrameBgHovered]       = ImVec4(0.161f, 0.184f, 0.224f, 1.00f);
     c[ImGuiCol_FrameBgActive]        = ImVec4(0.192f, 0.220f, 0.267f, 1.00f);
-    c[ImGuiCol_CheckMark]            = ImVec4(0.894f, 0.482f, 0.180f, 1.00f);  // Forged Copper #E47B2E
+    c[ImGuiCol_CheckMark]            = ImVec4(0.894f, 0.482f, 0.180f, 1.00f);  // Cobre forjado #E47B2E
     c[ImGuiCol_SliderGrab]           = ImVec4(0.894f, 0.482f, 0.180f, 0.90f);
     c[ImGuiCol_SliderGrabActive]     = ImVec4(0.945f, 0.561f, 0.263f, 1.00f);
-    c[ImGuiCol_Button]               = ImVec4(0.149f, 0.169f, 0.208f, 1.00f);  // Neutral graphite
+    c[ImGuiCol_Button]               = ImVec4(0.149f, 0.169f, 0.208f, 1.00f);  // Grafite neutro
     c[ImGuiCol_ButtonHovered]        = ImVec4(0.200f, 0.227f, 0.278f, 1.00f);
     c[ImGuiCol_ButtonActive]         = ImVec4(0.239f, 0.271f, 0.329f, 1.00f);
     c[ImGuiCol_Header]               = ImVec4(0.169f, 0.196f, 0.243f, 1.00f);
@@ -214,7 +214,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     sf::WindowManager::enable_dpi_awareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    // Parse optional RetroBat CLI integration flags BEFORE creating any window or D3D11 device!
+    // Lê as flags opcionais de integração do RetroBat na CLI ANTES de criar qualquer janela ou dispositivo D3D11!
     sf::RetroBatLaunchRequest retrobatReq{};
     {
         int argc = 0;
@@ -249,7 +249,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 return st;
             };
 
-            // Headless --retrobat-sync <root>: scans connected Windows PC & exits in ~150ms (ZERO window, ZERO GPU!)
+            // --retrobat-sync <root> sem interface: varre o PC Windows conectado e sai em ~150ms (ZERO janela, ZERO GPU!)
             if (!syncRoot.empty()) {
                 sf::Logger::instance().init(sf::Logger::default_app_data_root() / L"logs");
                 const auto st  = load_host_settings();
@@ -258,7 +258,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 return rep.ok ? 0 : 1;
             }
 
-            // Headless --retrobat-install <root>: installs portable runtime, es_systems_splitforge.cfg, scripts, art & syncs!
+            // --retrobat-install <root> sem interface: instala o runtime portátil, es_systems_splitforge.cfg, scripts, arte e sincroniza!
             if (!installRoot.empty()) {
                 sf::Logger::instance().init(sf::Logger::default_app_data_root() / L"logs");
                 wchar_t selfBuf[MAX_PATH * 2]{};
@@ -293,7 +293,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     }
 
-    // Dark background brush matches #111317 so Windows NEVER flashes a white client area on startup!
+    // Pincel de fundo escuro igual a #111317 para o Windows NUNCA piscar uma área cliente branca na inicialização!
     HBRUSH darkBrush = CreateSolidBrush(RGB(17, 19, 23));
     HICON  iconBig   = LoadIconW(hInstance, MAKEINTRESOURCEW(kAppIconResourceId));
     HICON  iconSmall = reinterpret_cast<HICON>(
@@ -311,7 +311,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"SplitForgeMainWindow";
     RegisterClassExW(&wc);
 
-    // Generous, comfortable initial window sizing (~80% of monitor work area, centered)
+    // Tamanho inicial de janela generoso e confortável (~80% da área de trabalho do monitor, centralizada)
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     const int workW = static_cast<int>(workArea.right - workArea.left);
@@ -332,7 +332,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    // Windows 11 dark titlebar + dark caption color matching #111317
+    // Barra de título escura do Windows 11 + cor de legenda escura combinando com #111317
     BOOL darkMode = TRUE;
     DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
     COLORREF captionCol = RGB(22, 25, 31);
@@ -346,7 +346,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 2;
     }
 
-    // Fast read of optional user UI scale preference before building crisp font atlas
+    // Leitura rápida da preferência opcional de escala da UI do usuário antes de montar um atlas de fontes nítido
     int savedUiScalePct = 0;
     {
         sf::GameLibrary quickLib;
@@ -369,7 +369,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (savedUiScalePct >= 90 && savedUiScalePct <= 175) {
         uiScale = std::clamp(dpiScale * (static_cast<float>(savedUiScalePct) / 100.0f), 0.95f, 2.0f);
     } else {
-        // Smart native scaling so 1440p/4K screens at 100% Windows DPI remain large, crisp, and effortless to read
+        // Escala nativa inteligente para telas 1440p/4K com DPI do Windows em 100% continuarem grandes, nítidas e fáceis de ler
         if (workW >= 3400)      uiScale = std::max(dpiScale, 1.45f);
         else if (workW >= 2300) uiScale = std::max(dpiScale, 1.24f);
         else if (workW >= 1850) uiScale = std::max(dpiScale, 1.08f);
@@ -378,11 +378,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     sf::UiFonts fonts{};
     ImFontConfig fontCfg{};
     fontCfg.OversampleH = 2;
-    fontCfg.OversampleV = 1;  // Halves font atlas VRAM & startup raster time on weak GPUs while staying razor sharp
+    fontCfg.OversampleV = 1;  // Reduz pela metade a VRAM do atlas de fontes e o tempo de rasterização na inicialização em GPUs fracas, continuando bem nítido
     fontCfg.PixelSnapH  = true;
     static const ImWchar kPtBrGlyphRanges[] = {
-        0x0020, 0x00FF,  // Basic Latin + Latin-1 Supplement (PT-BR accents)
-        0x2013, 0x2026,  // En/em-dash, bullets, ellipsis
+        0x0020, 0x00FF,  // Latim Básico + Suplemento Latin-1 (acentos do PT-BR)
+        0x2013, 0x2026,  // Travessão meia-risca/risca, marcadores, reticências
         0,
     };
     if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
@@ -399,7 +399,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
-    // Non-blocking fast init (~10 ms): starts cached background library/device scan immediately
+    // Inicialização rápida sem bloqueio (~10 ms): começa na hora a varredura de biblioteca/dispositivos em segundo plano, com cache
     sf::SplitForgeApp app;
     g_app = &app;
     app.init(hwnd, g_pd3dDevice, fonts, uiScale, retrobatReq);
@@ -419,7 +419,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return g_pSwapChain->Present(syncInterval, 0);
     };
 
-    // Present Frame #1 (dark SplitForge loading splash) BEFORE showing window -> ZERO white flash!
+    // Apresenta o Frame #1 (tela de carregamento escura do SplitForge) ANTES de mostrar a janela -> ZERO flash branco!
     render_one_frame(0);
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
@@ -438,7 +438,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         if (done || app.wants_exit()) break;
 
-        // True 0% GPU sleep when minimized or fully occluded (essential for weak PCs while 2-4 games run!)
+        // GPU realmente dormindo em 0% quando minimizado ou totalmente encoberto (essencial em PCs fracos com 2-4 jogos rodando!)
         const bool isMinimized = (IsIconic(hwnd) != FALSE);
         const bool isOccluded  = g_swapChainOccluded &&
                                  (g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED);
@@ -470,10 +470,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             app.poll_background_tasks();
             app.tick_background_session();
             if (app.wants_exit()) break;
-            // Wake instantaneously (<1 ms) on ANY mouse/key/window/hotkey event; periodic refresh ~5 Hz when static
+            // Acorda instantaneamente (<1 ms) com QUALQUER evento de mouse/tecla/janela/hotkey; atualização periódica de ~5 Hz quando parado
             const DWORD wr = MsgWaitForMultipleObjects(0, nullptr, FALSE, 220u, QS_ALLINPUT);
             if (wr == WAIT_OBJECT_0) {
-                continue;  // Process incoming input message immediately before rendering!
+                continue;  // Processa a mensagem de entrada que chegou logo antes de renderizar!
             }
         }
 

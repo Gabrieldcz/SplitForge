@@ -21,7 +21,7 @@ namespace sf::photon {
 
 namespace {
 
-// Verified Photon ENet command types (from Photon3Unity3D.dll NCommand)
+// Tipos de comando ENet do Photon conferidos (do NCommand do Photon3Unity3D.dll)
 constexpr uint8_t kCmdAck                      = 1;
 constexpr uint8_t kCmdConnect                  = 2;
 constexpr uint8_t kCmdVerifyConnect            = 3;
@@ -41,7 +41,7 @@ constexpr uint8_t kFlagUnreliableUnseq         = 2;
 constexpr uint8_t kFlagReliableUnseq           = 3;
 constexpr uint8_t kControlChannel              = 255;
 
-// Verified Photon EgMessageType (from Photon3Unity3D.dll)
+// EgMessageType do Photon conferido (do Photon3Unity3D.dll)
 constexpr uint8_t kMsgInit                     = 0;
 constexpr uint8_t kMsgInitResponse             = 1;
 constexpr uint8_t kMsgOperation                = 2;
@@ -50,7 +50,7 @@ constexpr uint8_t kMsgEvent                    = 4;
 constexpr uint8_t kMsgInternalOpRequest        = 6;
 constexpr uint8_t kMsgInternalOpResponse       = 7;
 
-// Verified Photon LoadBalancing OperationCode (from PhotonRealtime.dll)
+// OperationCode do LoadBalancing do Photon conferido (do PhotonRealtime.dll)
 constexpr uint8_t kOpGetGameList               = 217;
 constexpr uint8_t kOpServerSettings            = 218;
 constexpr uint8_t kOpWebRpc                    = 219;
@@ -70,7 +70,7 @@ constexpr uint8_t kOpSetProperties             = 252;
 constexpr uint8_t kOpRaiseEvent                = 253;
 constexpr uint8_t kOpLeave                     = 254;
 
-// Verified Photon ParameterCode (from PhotonRealtime.dll)
+// ParameterCode do Photon conferido (do PhotonRealtime.dll)
 constexpr uint8_t kParamRoomName               = 255;
 constexpr uint8_t kParamActorNr                = 254;
 constexpr uint8_t kParamTargetActorNr          = 253;
@@ -107,7 +107,7 @@ constexpr uint8_t kParamRegion                 = 210;
 constexpr uint8_t kParamMasterClientId         = 203;
 constexpr uint8_t kParamNickName               = 202;
 
-// Verified Photon EventCode (from PhotonRealtime.dll)
+// EventCode do Photon conferido (do PhotonRealtime.dll)
 constexpr uint8_t kEvJoin                      = 255;
 constexpr uint8_t kEvLeave                     = 254;
 constexpr uint8_t kEvPropertiesChanged         = 253;
@@ -115,7 +115,7 @@ constexpr uint8_t kEvGameList                  = 230;
 constexpr uint8_t kEvGameListUpdate            = 229;
 constexpr uint8_t kEvAppStats                  = 226;
 
-// Verified GamePropertyKey & ActorProperties
+// GamePropertyKey e ActorProperties conferidos
 constexpr uint8_t kGamePropMaxPlayers          = 255;
 constexpr uint8_t kGamePropIsVisible           = 254;
 constexpr uint8_t kGamePropIsOpen              = 253;
@@ -131,7 +131,7 @@ constexpr uint8_t kActorPropPlayerName         = 255;
 constexpr uint8_t kActorPropIsInactive         = 254;
 constexpr uint8_t kActorPropUserId             = 253;
 
-// Verified ErrorCode
+// ErrorCode conferido
 constexpr int16_t kErrOk                       = 0;
 constexpr int16_t kErrGameAlreadyExists        = 32766;
 constexpr int16_t kErrGameFull                 = 32765;
@@ -245,18 +245,18 @@ struct PeerState {
     std::string      lobbyName;
     uint8_t          lobbyType     = 0;
     bool             inLobby       = false;
-    std::string      roomKey;      // composite bucket + roomName on GameServer
+    std::string      roomKey;      // bucket composto + roomName no GameServer
     int32_t          actorNr       = 0;
     std::set<uint8_t> subscribedGroups;
 
     PhotonCryptoSession crypto;
 
-    // ENet sequence tracking per channel
+    // Controle de sequência ENet por canal
     std::map<uint8_t, uint32_t>            outReliableSeq;
     std::map<uint8_t, uint32_t>            outUnreliableSeq;
-    std::map<uint8_t, std::set<uint32_t>>  seenReliableSeq;  // dedup incoming reliable commands
+    std::map<uint8_t, std::set<uint32_t>>  seenReliableSeq;  // descarta comandos confiáveis recebidos em duplicidade
     std::deque<PendingReliable>            resendQueue;
-    std::map<uint64_t, FragmentAssembly>   fragments;        // key = (channel<<32)|startSeq
+    std::map<uint64_t, FragmentAssembly>   fragments;        // chave = (channel<<32)|startSeq
 };
 
 struct TokenRecord {
@@ -277,7 +277,7 @@ struct CachedEvent {
 
 struct RoomActor {
     int32_t     actorNr = 0;
-    uint64_t    peerEpKey = 0;  // 0 if inactive/disconnected
+    uint64_t    peerEpKey = 0;  // 0 se inativo/desconectado
     std::string userId;
     PhotonValue props = PhotonValue::make_hashtable();
     bool        inactive = false;
@@ -292,7 +292,7 @@ struct PhotonRoom {
 
     int32_t     nextActorNr    = 1;
     int32_t     masterClientId = 0;
-    int32_t     maxPlayers     = 0;  // 0 = unlimited
+    int32_t     maxPlayers     = 0;  // 0 = ilimitado
     bool        isOpen         = true;
     bool        isVisible      = true;
     bool        cleanupCacheOnLeave = true;
@@ -353,12 +353,12 @@ struct PhotonLocalServer::Impl {
     SOCKET nameSock       = INVALID_SOCKET;
     SOCKET masterSock     = INVALID_SOCKET;
     SOCKET gameSock       = INVALID_SOCKET;
-    SOCKET altNameSock    = INVALID_SOCKET;  // Optional Photon UseAlternativeUdpPorts (27000)
-    SOCKET altMasterSock  = INVALID_SOCKET;  // Optional Photon UseAlternativeUdpPorts (27001)
-    SOCKET altGameSock    = INVALID_SOCKET;  // Optional Photon UseAlternativeUdpPorts (27002)
-    SOCKET tcpNameListen  = INVALID_SOCKET;  // Photon TCP NameServer (4533)
-    SOCKET tcpMasterListen= INVALID_SOCKET;  // Photon TCP MasterServer (4530)
-    SOCKET tcpGameListen  = INVALID_SOCKET;  // Photon TCP GameServer (4531)
+    SOCKET altNameSock    = INVALID_SOCKET;  // UseAlternativeUdpPorts opcional do Photon (27000)
+    SOCKET altMasterSock  = INVALID_SOCKET;  // UseAlternativeUdpPorts opcional do Photon (27001)
+    SOCKET altGameSock    = INVALID_SOCKET;  // UseAlternativeUdpPorts opcional do Photon (27002)
+    SOCKET tcpNameListen  = INVALID_SOCKET;  // NameServer TCP do Photon (4533)
+    SOCKET tcpMasterListen= INVALID_SOCKET;  // MasterServer TCP do Photon (4530)
+    SOCKET tcpGameListen  = INVALID_SOCKET;  // GameServer TCP do Photon (4531)
     bool   wsaStarted     = false;
 
     PhotonServerConfig cfg{};
@@ -368,7 +368,7 @@ struct PhotonLocalServer::Impl {
     std::vector<NetworkAdapterInfo> cachedAdapters;
     uint64_t                        lastAdapterRefresh = 0;
 
-    // Separate peer tables per server socket (same client port could differ, keying by role+epKey)
+    // Tabelas de peers separadas por socket de servidor (a mesma porta de cliente pode diferir; chave por role+epKey)
     std::unordered_map<uint64_t, std::unique_ptr<PeerState>> namePeers;
     std::unordered_map<uint64_t, std::unique_ptr<PeerState>> masterPeers;
     std::unordered_map<uint64_t, std::unique_ptr<PeerState>> gamePeers;
@@ -376,7 +376,7 @@ struct PhotonLocalServer::Impl {
     std::unordered_map<std::string, TokenRecord>                 tokens;
     std::unordered_map<std::string, std::unique_ptr<PhotonRoom>> rooms;
 
-    // Stats counters (pushed to parent atomically/under lock)
+    // Contadores de estatística (enviados ao pai de forma atômica/sob lock)
     uint64_t authAccepted  = 0;
     uint64_t eventsRelayed = 0;
     uint64_t packetsIn     = 0;
@@ -388,15 +388,15 @@ struct PhotonLocalServer::Impl {
         return gamePeers;
     }
 
-    // Chooses the exact IP the connecting client can reach us on:
-    //  - 127.0.0.1 for local split-screen instances on THIS PC
-    //  - Same-subnet or VPN IP (Radmin 26.x / Tailscale 100.x / ZeroTier / LAN) for remote friends!
+    // Escolhe o IP exato pelo qual o cliente que está conectando consegue nos alcançar:
+    //  - 127.0.0.1 para instâncias locais de tela dividida NESTE PC
+    //  - IP da mesma sub-rede ou da VPN (Radmin 26.x / Tailscale 100.x / ZeroTier / LAN) para amigos remotos!
     std::string resolve_advertised_ip(const sockaddr_in& clientAddr) {
         const uint32_t ipNet = clientAddr.sin_addr.s_addr;
         const uint8_t b0 = static_cast<uint8_t>(ipNet & 0xFF);
         const uint8_t b1 = static_cast<uint8_t>((ipNet >> 8) & 0xFF);
         if (b0 == 127) {
-            if (b1 == 10) return "127.10.0.1";  // DirectNet tunneled remote friend -> route back through Guest's 127.10.0.1
+            if (b1 == 10) return "127.10.0.1";  // Amigo remoto via túnel DirectNet -> devolve a rota pelo 127.10.0.1 do Guest
             return "127.0.0.1";
         }
         if (!cfg.advertisedRemoteIpOverride.empty() && LanNetwork::is_valid_ipv4(cfg.advertisedRemoteIpOverride)) {
@@ -409,7 +409,7 @@ struct PhotonLocalServer::Impl {
             lastAdapterRefresh = now;
         }
 
-        // 1. Prefer adapter sharing first octet (exact match for Radmin 26.x, Tailscale 100.x, Hamachi 25.x, LAN 192.168.x)
+        // 1. Prefere o adaptador com o mesmo primeiro octeto (casamento exato para Radmin 26.x, Tailscale 100.x, Hamachi 25.x, LAN 192.168.x)
         for (const auto& a : cachedAdapters) {
             in_addr ad{};
             if (inet_pton(AF_INET, a.ipv4.c_str(), &ad) == 1) {
@@ -418,7 +418,7 @@ struct PhotonLocalServer::Impl {
                 }
             }
         }
-        // 2. Fallback to first virtual LAN (Tailscale/Radmin/ZeroTier) or first LAN adapter
+        // 2. Senão, usa a primeira LAN virtual (Tailscale/Radmin/ZeroTier) ou o primeiro adaptador de LAN
         if (!cachedAdapters.empty()) {
             return cachedAdapters.front().ipv4;
         }
@@ -466,7 +466,7 @@ struct PhotonLocalServer::Impl {
         cmd[3] = 4;
         wr_be32(cmd.data() + 4, 44);
         wr_be32(cmd.data() + 8, seq);
-        wr_be16(cmd.data() + 12, peer.peerId);  // Exact offset [12..13] verified in NCommand.Initialize!
+        wr_be16(cmd.data() + 12, peer.peerId);  // Offset exato [12..13] conferido em NCommand.Initialize!
         cmd[14] = 2;                            // channelCount
         wr_be16(cmd.data() + 16, 1200);         // MTU
         wr_be32(cmd.data() + 18, 0x00008000u);  // windowSize
@@ -492,7 +492,7 @@ struct PhotonLocalServer::Impl {
 
     void send_photon_payload(PeerState& peer, const std::vector<uint8_t>& payload, uint8_t channel, bool reliable) {
         if (peer.isTcp) {
-            // Verified Photon TPeer TCP framing (Photon3Unity3D.dll 0x39ed8 / SocketTcp.ReceiveLoop 0x126a2):
+            // Enquadramento TCP do TPeer do Photon conferido (Photon3Unity3D.dll 0x39ed8 / SocketTcp.ReceiveLoop 0x126a2):
             //   [0]=0xFB, [1..4]=BE32(7 + payload.size()), [5]=channel, [6]=0(rel)/1(unrel), [7..]=payload
             const uint32_t totalLen = static_cast<uint32_t>(7 + payload.size());
             std::vector<uint8_t> frame(totalLen, 0);
@@ -537,7 +537,7 @@ struct PhotonLocalServer::Impl {
             return;
         }
 
-        // Fragment large reliable messages cleanly across MTU-safe chunks
+        // Fragmenta mensagens confiáveis grandes em blocos seguros para o MTU
         const uint32_t totalLen  = static_cast<uint32_t>(payload.size());
         const uint32_t fragCount = (totalLen + static_cast<uint32_t>(kMaxSingleChunk) - 1) / static_cast<uint32_t>(kMaxSingleChunk);
         const uint32_t startSeq  = peer.outReliableSeq[channel] + 1;
@@ -643,7 +643,7 @@ struct PhotonLocalServer::Impl {
             }
         }
 
-        // Elect new MasterClient if needed
+        // Elege um novo MasterClient se precisar
         const auto remaining = room.active_actor_list();
         if (room.masterClientId == leavingNr) {
             room.masterClientId = remaining.empty() ? 0 : remaining.front();
@@ -665,7 +665,7 @@ struct PhotonLocalServer::Impl {
     }
 
     std::string ensure_user_id_and_token(PeerState& peer, const ParamMap& params) {
-        // Resolve from existing token first (e.g., MasterServer/GameServer Authenticate)
+        // Resolve primeiro a partir do token existente (ex.: Authenticate no MasterServer/GameServer)
         if (auto it = params.find(kParamToken); it != params.end()) {
             const std::string tok = it->second.as_string();
             if (!tok.empty()) {
@@ -701,7 +701,7 @@ struct PhotonLocalServer::Impl {
     }
 
     void handle_internal_op(PeerState& peer, const OperationRequest& req) {
-        // OpCode 0: Diffie-Hellman InitEncryption (param 1 = clientPublicKey)
+        // OpCode 0: InitEncryption Diffie-Hellman (param 1 = clientPublicKey)
         if (req.opCode == 0) {
             OperationResponse resp;
             resp.opCode     = 0;
@@ -787,7 +787,7 @@ struct PhotonLocalServer::Impl {
                 }
                 send_op_response(peer, resp, false, wasEncrypted);
 
-                // Push AppStats event like Photon Cloud MasterServer
+                // Envia o evento AppStats como o MasterServer do Photon Cloud faz
                 EventData statsEv;
                 statsEv.code = kEvAppStats;
                 statsEv.params[kParamPeerCount]       = PhotonValue::make_i32(static_cast<int32_t>(gamePeers.size()));
@@ -911,7 +911,7 @@ struct PhotonLocalServer::Impl {
                 return;
             }
             case kOpJoinRandomGame: {
-                // Find any open visible room in the same appId/appVersion bucket
+                // Procura qualquer sala aberta e visível no mesmo bucket appId/appVersion
                 std::string matchedName;
                 for (const auto& [rk, roomPtr] : rooms) {
                     if (!roomPtr || roomPtr->bucket != bucket) continue;
@@ -961,7 +961,7 @@ struct PhotonLocalServer::Impl {
                 resp.opCode     = kOpWebRpc;
                 resp.returnCode = kErrOk;
                 if (auto it = req.params.find(209); it != req.params.end()) {
-                    resp.params[209] = it->second;  // Echo UriPath
+                    resp.params[209] = it->second;  // Devolve o UriPath
                 }
                 resp.params[207] = PhotonValue::make_byte(0);  // WebRpcReturnCode = OK
                 resp.params[208] = PhotonValue::make_hashtable();
@@ -1050,7 +1050,7 @@ struct PhotonLocalServer::Impl {
                 PhotonRoom& room = *rit->second;
                 room.lastActivityTick = GetTickCount64();
 
-                // Check rejoin vs new actor
+                // Verifica se é rejoin ou ator novo
                 int32_t assignedNr = 0;
                 if (joinMode == 2 || joinMode == 3) {
                     for (auto& [nr, a] : room.actors) {
@@ -1081,7 +1081,7 @@ struct PhotonLocalServer::Impl {
                         return;
                     }
                     assignedNr = room.nextActorNr++;
-                    // Ensure unique UserId inside room even if a non-Steam game sent duplicate UserIds
+                    // Garante UserId único dentro da sala mesmo se um jogo não Steam mandar UserIds duplicados
                     std::string effectiveUid = peer.userId;
                     for (const auto& [existingNr, existingActor] : room.actors) {
                         if (!existingActor.inactive && existingActor.userId == effectiveUid) {
@@ -1118,7 +1118,7 @@ struct PhotonLocalServer::Impl {
 
                 const auto actorList = room.active_actor_list();
 
-                // 1. Send CreateGame / JoinGame OperationResponse to joining client
+                // 1. Envia a OperationResponse de CreateGame / JoinGame ao cliente que está entrando
                 OperationResponse resp;
                 resp.opCode     = req.opCode;
                 resp.returnCode = kErrOk;
@@ -1128,7 +1128,7 @@ struct PhotonLocalServer::Impl {
                 resp.params[kParamPlayerProperties] = room.build_all_actor_properties();
                 send_op_response(peer, resp, false, false);
 
-                // 2. Broadcast EvJoin (255) to EVERY actor in the room (including the joining player, as Photon specifies)
+                // 2. Faz broadcast do EvJoin (255) para TODOS os atores da sala (inclusive quem está entrando, como o Photon especifica)
                 EventData joinEv;
                 joinEv.code = kEvJoin;
                 joinEv.params[kParamActorNr]          = PhotonValue::make_i32(assignedNr);
@@ -1136,7 +1136,7 @@ struct PhotonLocalServer::Impl {
                 joinEv.params[kParamPlayerProperties] = room.actors[assignedNr].props;
                 broadcast_room_event(room, joinEv, -1, 0, true);
 
-                // 3. Replay all Room Event Cache entries (PUN2 Instantiate, buffered RPCs) to the new joiner!
+                // 3. Reenvia todas as entradas do Room Event Cache (Instantiate do PUN2, RPCs em buffer) para quem acabou de entrar!
                 for (const auto& ce : room.eventCache) {
                     EventData cev;
                     cev.code = ce.eventCode;
@@ -1163,12 +1163,12 @@ struct PhotonLocalServer::Impl {
                 const uint8_t group   = static_cast<uint8_t>(req.params.count(kParamGroup) ? req.params.at(kParamGroup).as_int(0) : 0);
                 const PhotonValue dataVal = req.params.count(kParamData) ? req.params.at(kParamData) : PhotonValue::make_null();
 
-                // Handle EventCaching (AddToRoomCache=4, AddToRoomCacheGlobal=5, RemoveFromRoomCache=6, RemoveForActorsLeft=7)
+                // Trata o EventCaching (AddToRoomCache=4, AddToRoomCacheGlobal=5, RemoveFromRoomCache=6, RemoveForActorsLeft=7)
                 if (cacheOp == 4 || cacheOp == 5) {
                     room.eventCache.push_back(CachedEvent{
                         (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal});
                 } else if (cacheOp == 6) {
-                    // Remove matching cached events (by code/sender/data filter)
+                    // Remove os eventos em cache correspondentes (filtro por code/sender/data)
                     std::set<int32_t> targetActors;
                     if (auto tit = req.params.find(kParamActorList); tit != req.params.end() && tit->second.kind == ValueKind::Int32Array) {
                         for (int32_t a : tit->second.i32Arr) targetActors.insert(a);
@@ -1181,7 +1181,7 @@ struct PhotonLocalServer::Impl {
                                            return true;
                                        }),
                         room.eventCache.end());
-                    return;  // Cache removal does not broadcast an event
+                    return;  // Remover do cache não faz broadcast de evento
                 } else if (cacheOp == 7) {
                     room.eventCache.erase(
                         std::remove_if(room.eventCache.begin(), room.eventCache.end(),
@@ -1199,7 +1199,7 @@ struct PhotonLocalServer::Impl {
                     outEv.params[kParamData] = dataVal;
                 }
 
-                // Target specific actor list if ParameterCode.ActorList (252) was supplied
+                // Mira uma lista específica de atores se ParameterCode.ActorList (252) foi enviado
                 if (auto tit = req.params.find(kParamActorList); tit != req.params.end() && tit->second.kind == ValueKind::Int32Array) {
                     for (int32_t targetNr : tit->second.i32Arr) {
                         auto ait = room.actors.find(targetNr);
@@ -1212,7 +1212,7 @@ struct PhotonLocalServer::Impl {
                     return;
                 }
 
-                if (rxGroup == 2) {  // MasterClient only
+                if (rxGroup == 2) {  // Só o MasterClient
                     auto ait = room.actors.find(room.masterClientId);
                     if (ait != room.actors.end() && !ait->second.inactive) {
                         if (auto pit = gamePeers.find(ait->second.peerEpKey); pit != gamePeers.end() && pit->second) {
@@ -1223,7 +1223,7 @@ struct PhotonLocalServer::Impl {
                     return;
                 }
 
-                const int32_t exclude = (rxGroup == 1) ? -1 : peer.actorNr;  // 1=All, 0=Others
+                const int32_t exclude = (rxGroup == 1) ? -1 : peer.actorNr;  // 1=Todos, 0=Outros
                 broadcast_room_event(room, outEv, exclude, channel, wasReliable, group);
                 return;
             }
@@ -1309,7 +1309,7 @@ struct PhotonLocalServer::Impl {
                 resp.opCode     = kOpWebRpc;
                 resp.returnCode = kErrOk;
                 if (auto it = req.params.find(209); it != req.params.end()) {
-                    resp.params[209] = it->second;  // Echo UriPath
+                    resp.params[209] = it->second;  // Devolve o UriPath
                 }
                 resp.params[207] = PhotonValue::make_byte(0);  // WebRpcReturnCode = OK
                 resp.params[208] = PhotonValue::make_hashtable();
@@ -1329,7 +1329,7 @@ struct PhotonLocalServer::Impl {
     void dispatch_photon_message(PeerState& peer, const uint8_t* payload, size_t len, uint8_t channel, bool wasReliable) {
         if (!payload || len < 2) return;
 
-        // InitV3 (0xF5) or Standard Init (0xF3 0x00)
+        // InitV3 (0xF5) ou Init padrão (0xF3 0x00)
         if (payload[0] == 0xF5 || (payload[0] == 0xF3 && payload[1] == kMsgInit)) {
             InitInfo init;
             if (parse_init_message(payload, len, init)) {
@@ -1386,7 +1386,7 @@ struct PhotonLocalServer::Impl {
     void process_datagram(ServerRole role, SOCKET sock, const sockaddr_in& from, const uint8_t* buf, size_t len) {
         ++packetsIn;
 
-        // Instant 0ms echo for PhotonRealtime RegionPinger UDP probes (16 bytes starting with 0x7D*4)
+        // Eco instantâneo (0ms) para as sondas UDP do RegionPinger do PhotonRealtime (16 bytes começando com 0x7D*4)
         if (len >= 8 && buf[0] == 0x7D && buf[1] == 0x7D && buf[2] == 0x7D && buf[3] == 0x7D) {
             sendto(sock, reinterpret_cast<const char*>(buf), static_cast<int>(len), 0,
                    reinterpret_cast<const sockaddr*>(&from), sizeof(from));
@@ -1473,13 +1473,13 @@ struct PhotonLocalServer::Impl {
                 case kCmdDisconnect: {
                     if (role == ServerRole::GameServer) remove_peer_from_room(*peer);
                     peerMap.erase(epKey);
-                    return;  // Peer destroyed
+                    return;  // Peer destruído
                 }
                 case kCmdSendReliable:
                 case kCmdSendReliableUnsequenced: {
                     send_ack(*peer, chanId, relSeq, clientTime, isUnseqAck);
                     auto& seen = peer->seenReliableSeq[chanId];
-                    if (!seen.insert(relSeq).second) break;  // Duplicate retransmission
+                    if (!seen.insert(relSeq).second) break;  // Retransmissão duplicada
                     if (seen.size() > 512) seen.erase(seen.begin());
                     dispatch_photon_message(*peer, cmdPtr + 12, cmdLen - 12, chanId, true);
                     break;
@@ -1570,7 +1570,7 @@ struct PhotonLocalServer::Impl {
         }
     }
 
-    // Returns false if the TCP connection closed or errored and should be removed
+    // Retorna false se a conexão TCP fechou ou deu erro e deve ser removida
     bool process_tcp_peer_read(PeerState& peer) {
         uint8_t tmp[8192];
         for (int iter = 0; iter < 16; ++iter) {
@@ -1581,7 +1581,7 @@ struct PhotonLocalServer::Impl {
                 peer.tcpRxBuf.insert(peer.tcpRxBuf.end(), tmp, tmp + n);
                 if (peer.tcpRxBuf.size() > 4 * 1024 * 1024) return false;
             } else if (n == 0) {
-                return false;  // Graceful remote close
+                return false;  // Fechamento remoto normal
             } else {
                 const int werr = WSAGetLastError();
                 if (werr == WSAEWOULDBLOCK) break;
@@ -1589,7 +1589,7 @@ struct PhotonLocalServer::Impl {
             }
         }
 
-        // Parse Photon TPeer TCP framing (verified in Photon3Unity3D.dll SocketTcp.ReceiveLoop):
+        // Parse do enquadramento TCP do TPeer do Photon (conferido em SocketTcp.ReceiveLoop do Photon3Unity3D.dll):
         //  - 0xF0 + 4B clientTime => 9B pong [0xF0, BE32(serverTime), clientTime[0..3]]
         //  - 0xFB + BE32(totalLen) + chan + flag + payload[totalLen-7]
         while (!peer.tcpRxBuf.empty()) {
@@ -1614,7 +1614,7 @@ struct PhotonLocalServer::Impl {
                 peer.tcpRxBuf.erase(peer.tcpRxBuf.begin(), peer.tcpRxBuf.begin() + totalLen);
                 dispatch_photon_message(peer, payload.data(), payload.size(), chan, reliable);
             } else {
-                return false;  // Unknown TCP framing magic
+                return false;  // Magic de enquadramento TCP desconhecido
             }
         }
         return true;
@@ -1640,7 +1640,7 @@ struct PhotonLocalServer::Impl {
                     if (now - peer->lastRecvTick > 60000) staleKeys.push_back(k);
                     continue;
                 }
-                // Resend un-ACKed reliable UDP commands every 220ms
+                // Reenvia comandos UDP confiáveis sem ACK a cada 220ms
                 for (auto& pr : peer->resendQueue) {
                     if (now - pr.lastSentTick >= 220 && pr.retries < 12) {
                         send_raw_datagram(*peer, pr.commandBytes, 1);
@@ -1651,12 +1651,12 @@ struct PhotonLocalServer::Impl {
                 while (!peer->resendQueue.empty() && peer->resendQueue.front().retries >= 12) {
                     peer->resendQueue.pop_front();
                 }
-                // Evict stale incomplete fragment assemblies older than 15s (prevents leak on lost UDP bursts)
+                // Descarta montagens de fragmentos incompletas com mais de 15s (evita vazamento quando rajadas UDP se perdem)
                 for (auto fit = peer->fragments.begin(); fit != peer->fragments.end(); ) {
                     if (now - fit->second.createdTick > 15000) fit = peer->fragments.erase(fit);
                     else ++fit;
                 }
-                // Evict timed-out UDP peers (30s silence)
+                // Descarta peers UDP que estouraram o tempo (30s em silêncio)
                 if (now - peer->lastRecvTick > 30000) {
                     staleKeys.push_back(k);
                 }
@@ -1677,7 +1677,7 @@ struct PhotonLocalServer::Impl {
         maintain_map(masterPeers, false);
         maintain_map(gamePeers, true);
 
-        // Expire empty rooms whose emptyRoomTtl has elapsed (prevents kErrGameAlreadyExists 32766 on room recreation!)
+        // Expira salas vazias cujo emptyRoomTtl já passou (evita kErrGameAlreadyExists 32766 ao recriar a sala!)
         for (auto rit = rooms.begin(); rit != rooms.end(); ) {
             if (!rit->second) {
                 rit = rooms.erase(rit);
@@ -1694,7 +1694,7 @@ struct PhotonLocalServer::Impl {
             ++rit;
         }
 
-        // Evict stale auth tokens older than 1 hour when cache grows beyond 256 entries
+        // Descarta tokens de autenticação com mais de 1 hora quando o cache passa de 256 entradas
         if (tokens.size() > 256) {
             for (auto tit = tokens.begin(); tit != tokens.end(); ) {
                 if (now - tit->second.createdTick > 3600000ULL) tit = tokens.erase(tit);
@@ -1714,7 +1714,7 @@ SOCKET bind_udp_socket(uint16_t port, std::string* outErr) {
     }
     BOOL reuse = TRUE;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    // Disable Windows WSAECONNRESET (10054) ICMP port-unreachable errors on unconnected UDP sockets
+    // Desliga os erros ICMP de porta inalcançável WSAECONNRESET (10054) do Windows em sockets UDP não conectados
     BOOL newBehavior = FALSE;
     DWORD bytesRet = 0;
     constexpr DWORD kSioUdpConnReset = _WSAIOW(IOC_VENDOR, 12);
@@ -1798,7 +1798,7 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
         return false;
     }
 
-    // Opportunistically bind Photon UseAlternativeUdpPorts (27000/27001/27002) if enabled and free
+    // Tenta fazer bind das UseAlternativeUdpPorts do Photon (27000/27001/27002) se estiverem ativadas e livres
     if (cfg_.bindAltUdpPorts && cfg_.nameServerPort == 5058) {
         std::string altErr;
         impl_->altNameSock   = bind_udp_socket(27000, &altErr);
@@ -1806,7 +1806,7 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
         impl_->altGameSock   = bind_udp_socket(27002, &altErr);
     }
 
-    // Opportunistically bind Photon TCP transport ports (4533 Name / 4530 Master / 4531 Game)
+    // Tenta fazer bind das portas de transporte TCP do Photon (4533 Name / 4530 Master / 4531 Game)
     if (cfg_.enableTcp) {
         impl_->tcpNameListen   = bind_tcp_listen_socket(cfg_.tcpNamePort);
         impl_->tcpMasterListen = bind_tcp_listen_socket(cfg_.tcpMasterPort);
@@ -1929,11 +1929,11 @@ void PhotonLocalServer::server_loop() {
 
         timeval tv{};
         tv.tv_sec  = 0;
-        tv.tv_usec = 20000;  // 20ms wakeup for responsive retransmits & clean shutdown
+        tv.tv_usec = 20000;  // Acorda a cada 20ms para retransmitir rápido e encerrar de forma limpa
 
         const int ready = select(0, &rfds, hasWfds ? &wfds : nullptr, nullptr, &tv);
         if (ready > 0) {
-            // 1. UDP datagrams
+            // 1. Datagramas UDP
             for (const auto& s : udpSlots) {
                 if (!FD_ISSET(s.sock, &rfds)) continue;
                 for (int burst = 0; burst < 64; ++burst) {
@@ -1947,14 +1947,14 @@ void PhotonLocalServer::server_loop() {
                 }
             }
 
-            // 2. Accept incoming TCP connections
+            // 2. Aceita conexões TCP de entrada
             for (const auto& l : tcpListeners) {
                 if (FD_ISSET(l.sock, &rfds)) {
                     impl_->accept_tcp_clients(l.role, l.sock);
                 }
             }
 
-            // 3. Process readable/writable TCP peers
+            // 3. Processa peers TCP prontos para leitura/escrita
             auto pump_tcp_peers = [&](auto& pm, bool isGame) {
                 std::vector<uint64_t> keys;
                 keys.reserve(pm.size());

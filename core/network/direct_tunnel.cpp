@@ -123,7 +123,7 @@ void set_nonblocking(SOCKET s) {
 }
 
 void disable_udp_connreset(SOCKET s) {
-    // Prevents Windows WSAECONNRESET (10054) ICMP port-unreachable errors from killing shared UDP sockets
+    // Evita que erros ICMP de porta inalcançável do Windows (WSAECONNRESET 10054) derrubem os sockets UDP compartilhados
     BOOL newBehavior = FALSE;
     DWORD bytesRet = 0;
     constexpr DWORD kSioUdpConnreset = 0x9800000Cu;
@@ -363,7 +363,7 @@ struct DirectTunnel::Impl {
         uint64_t     lastPingMs    = 0;
         uint64_t     rxPkts        = 0;
         uint64_t     txPkts        = 0;
-        // Host-side per-guest local UDP ingress sockets (e.g. 127.10.0.<slot>:steamPort)
+        // Sockets UDP locais de entrada no Host, um por convidado (ex.: 127.10.0.<slot>:steamPort)
         std::vector<std::pair<SOCKET, uint16_t>> hostIngressUdp;
     };
 
@@ -426,17 +426,17 @@ struct DirectTunnel::Impl {
     SOCKET   udp6          = INVALID_SOCKET;
     SOCKET   udp4          = INVALID_SOCKET;
     SOCKET   ctrlSock      = INVALID_SOCKET;
-    SOCKET   guestSteamTx  = INVALID_SOCKET;  // Bound to 127.10.0.1:0 so Guest sees Host IP 127.10.0.1!
+    SOCKET   guestSteamTx  = INVALID_SOCKET;  // Vinculado a 127.10.0.1:0 para o Convidado ver o IP do Host como 127.10.0.1!
     uint16_t boundV6Port   = 0;
     uint16_t boundV4Port   = 0;
     uint16_t ctrlPort      = 0;
 
-    // Guest candidates & Host outbound hole-punch targets
+    // Candidatos do Convidado e alvos de hole-punch de saída do Host
     std::vector<EndpointAddr> punchTargets;
     uint64_t                  punchUntilMs = 0;
     uint64_t                  lastPunchMs  = 0;
 
-    std::map<uint8_t, Peer>                       peers;       // Host: slot 2..9; Guest: slot 1
+    std::map<uint8_t, Peer>                       peers;       // Host: slot 2..9; Convidado: slot 1
     std::vector<UdpProxy>                         guestUdpProxies;
     std::unordered_map<uint16_t, sockaddr_in>     guestClientAddrBySrcPort;
     std::unordered_map<uint16_t, size_t>          guestProxyIdxBySrcPort;
@@ -564,7 +564,7 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgPunchHello && plain.size() >= 10 && rd32(plain.data()) == kHelloMagic) {
             const uint32_t cNonce = rd32(plain.data() + 4);
             if (mode == DirectTunnelMode::Host) {
-                // Find existing slot for this clientNonce or allocate next free slot (2..9)
+                // Acha o slot existente deste clientNonce ou aloca o próximo slot livre (2..9)
                 uint8_t slot = 0;
                 for (auto& [k, p] : peers) {
                     if (p.clientNonce == cNonce) {
@@ -613,7 +613,7 @@ struct DirectTunnel::Impl {
                             " from " + from.to_string());
                 }
             } else if (mode == DirectTunnelMode::Guest) {
-                // Host sent us a simultaneous Hole-Punch packet -> immediately reply HELLO to punch back!
+                // O Host mandou um pacote de Hole-Punch simultâneo -> responde HELLO na hora para furar de volta!
                 uint8_t hello[10]{};
                 wr32(hello, kHelloMagic);
                 wr32(hello + 4, myClientNonce);
@@ -643,7 +643,7 @@ struct DirectTunnel::Impl {
                 status.activeTransport = from.isIpv6 ? "IPv6 Direto (Sem VPN)" : "IPv4 Direto (Sem VPN)";
             }
 
-            // Immediately send a PING so UI shows exact RTT right away
+            // Manda um PING imediatamente para a UI mostrar o RTT exato logo de cara
             uint8_t ping[8]{};
             wr64(ping, nowMs);
             send_to_peer(1, kMsgPing, ping, sizeof(ping));
@@ -657,7 +657,7 @@ struct DirectTunnel::Impl {
             return;
         }
 
-        // Identify sender peer slot
+        // Identifica o slot do par remetente
         uint8_t senderSlot = 0;
         if (mode == DirectTunnelMode::Guest) {
             auto it = peers.find(1);
@@ -712,7 +712,7 @@ struct DirectTunnel::Impl {
             const int      payloadLen  = static_cast<int>(plain.size() - 5);
 
             if (mode == DirectTunnelMode::Host) {
-                // Deliver Guest's UDP packet into Host's loopback from virtual IP 127.10.0.<senderSlot>
+                // Entrega o pacote UDP do Convidado no loopback do Host a partir do IP virtual 127.10.0.<senderSlot>
                 const uint32_t key = (uint32_t(senderSlot) << 16) | uint32_t(origSrcPort);
                 auto it = hostUdpReplies.find(key);
                 if (it == hostUdpReplies.end()) {
@@ -737,9 +737,9 @@ struct DirectTunnel::Impl {
                            reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
                 }
             } else {
-                // Guest received UDP from Host
+                // Convidado recebeu UDP do Host
                 if (flags & 0x02u) {
-                    // Steam LAN discovery packet from Host -> deliver FROM 127.10.0.1 so Guest learns Host's virtual IP!
+                    // Pacote de descoberta LAN da Steam vindo do Host -> entrega A PARTIR DE 127.10.0.1 para o Convidado aprender o IP virtual do Host!
                     if (guestSteamTx != INVALID_SOCKET) {
                         sockaddr_in dst{};
                         dst.sin_family = AF_INET;
@@ -754,7 +754,7 @@ struct DirectTunnel::Impl {
                         }
                     }
                 } else {
-                    // Unicast reply back to Guest's original local client port
+                    // Resposta unicast de volta para a porta local original do cliente do Convidado
                     auto addrIt = guestClientAddrBySrcPort.find(dstPort);
                     auto idxIt  = guestProxyIdxBySrcPort.find(dstPort);
                     if (addrIt != guestClientAddrBySrcPort.end() && idxIt != guestProxyIdxBySrcPort.end() &&
@@ -996,7 +996,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         return false;
     }
 
-    // 1. Bind IPv6 outer socket (IPV6_V6ONLY=1 so IPv4 binds cleanly to the exact same port!)
+    // 1. Vincula o socket externo IPv6 (IPV6_V6ONLY=1 para o IPv4 vincular limpo na mesmíssima porta!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (impl->udp6 != INVALID_SOCKET) {
         DWORD v6only = 1;
@@ -1017,7 +1017,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         }
     }
 
-    // 2. Bind IPv4 outer socket
+    // 2. Vincula o socket externo IPv4
     impl->udp4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (impl->udp4 != INVALID_SOCKET) {
         disable_udp_connreset(impl->udp4);
@@ -1044,7 +1044,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         return false;
     }
 
-    // 3. Probe NAT/STUN/UPnP using the EXACT bound sockets so NAT port mappings match our tunnel!
+    // 3. Sonda NAT/STUN/UPnP usando EXATAMENTE os sockets vinculados para os mapeamentos de porta do NAT baterem com o nosso túnel!
     NatProbeResult probe;
     if (cfg.probeExternalNat) {
         probe = DirectNat::probe_network(impl->udp6, impl->boundV6Port, impl->udp4, impl->boundV4Port, cfg.tryUpnpMap);
@@ -1059,11 +1059,11 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         probe.summary        = "Loopback DirectNet test mode";
     }
 
-    // Switch outer sockets to non-blocking AFTER STUN probes finish
+    // Passa os sockets externos para não bloqueantes DEPOIS que as sondagens STUN terminam
     if (impl->udp6 != INVALID_SOCKET) set_nonblocking(impl->udp6);
     if (impl->udp4 != INVALID_SOCKET) set_nonblocking(impl->udp4);
 
-    // 4. Bind localhost Control RPC socket (used by HookFlag_LanSocketBridge for dynamic virtual-IP TCP routing)
+    // 4. Vincula o socket RPC de Controle em localhost (usado pelo HookFlag_LanSocketBridge para roteamento TCP dinâmico por IP virtual)
     impl->ctrlSock = bind_loopback_udp("127.0.0.1", 0, false, &impl->ctrlPort);
 
     DirectInvite inv{};
@@ -1103,7 +1103,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         while (!stopFlag_.load()) {
             const uint64_t nowMs = GetTickCount64();
 
-            // Drain UI thread commands
+            // Esvazia os comandos da thread da UI
             {
                 std::lock_guard<std::mutex> lk(im->cmdMu);
                 if (!im->pendingPunchAdds.empty()) {
@@ -1120,7 +1120,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                 im->pendingGamePorts.clear();
             }
 
-            // Send outbound Hole-Punch bursts to any pasted SFP Guest return codes
+            // Envia rajadas de Hole-Punch de saída para os códigos de retorno SFP de Convidados colados
             if (!im->punchTargets.empty() && nowMs < im->punchUntilMs && (nowMs - im->lastPunchMs >= 300)) {
                 im->lastPunchMs = nowMs;
                 uint8_t hello[10]{};
@@ -1132,7 +1132,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                 }
             }
 
-            // Periodic keepalive PING to connected guests
+            // PING periódico de keepalive para os convidados conectados
             for (auto& [slot, p] : im->peers) {
                 if (p.connected && nowMs - p.lastPingMs >= 2500) {
                     p.lastPingMs = nowMs;
@@ -1169,12 +1169,12 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
 
             timeval tv{};
             tv.tv_sec  = 0;
-            tv.tv_usec = 12000;  // 12ms tick for snappy RTT & retransmit
+            tv.tv_usec = 12000;  // Tick de 12ms para RTT e retransmissão ágeis
             const int ready = select(0, &rfds, &wfds, nullptr, &tv);
             const uint64_t tickMs = GetTickCount64();
 
             if (ready > 0) {
-                // 1. Outer IPv6 & IPv4 encrypted packets
+                // 1. Pacotes criptografados externos IPv6 e IPv4
                 uint8_t rxBuf[4096]{};
                 if (im->udp6 != INVALID_SOCKET && FD_ISSET(im->udp6, &rfds)) {
                     for (int iter = 0; iter < 32; ++iter) {
@@ -1202,7 +1202,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     im->handle_ctrl_rpc();
                 }
 
-                // 2. Host local UDP ingress (Host games -> Guest virtual IP 127.10.0.<slot>)
+                // 2. Entrada UDP local do Host (jogos do Host -> IP virtual do Convidado 127.10.0.<slot>)
                 for (auto& [slot, p] : im->peers) {
                     for (auto& kv : p.hostIngressUdp) {
                         if (!FD_ISSET(kv.first, &rfds)) continue;
@@ -1220,7 +1220,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     }
                 }
 
-                // 3. Host local UDP replies (Host games replying back to 127.10.0.<slot>:ephemeral -> Guest)
+                // 3. Respostas UDP locais do Host (jogos do Host respondendo para 127.10.0.<slot>:efêmera -> Guest)
                 for (auto& [k, rs] : im->hostUdpReplies) {
                     if (!FD_ISSET(rs.sock, &rfds)) continue;
                     sockaddr_in from{};
@@ -1237,7 +1237,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     im->send_to_peer(rs.peerSlot, kMsgUdpPacket, pkt.data(), pkt.size());
                 }
 
-                // 4. Local TCP forwarder accepts (Host -> Guest dynamic TCP streams!)
+                // 4. Accepts do forwarder TCP local (streams TCP dinâmicos Host -> Guest!)
                 for (auto& tf : im->tcpForwarders) {
                     if (!FD_ISSET(tf.listenSock, &rfds)) continue;
                     SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
@@ -1263,7 +1263,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     ++im->status.tcpStreamsOpened;
                 }
 
-                // 5. Active TCP stream I/O
+                // 5. I/O dos streams TCP ativos
                 for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
                     auto& st = it->second;
                     bool drop = false;
@@ -1325,7 +1325,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                 }
             }
 
-            // Retransmit unacked TCP chunks after 75ms & prune idle streams
+            // Retransmite blocos TCP sem ACK após 75ms e descarta streams ociosos
             for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
                 auto& st = it->second;
                 bool dead = false;
@@ -1380,7 +1380,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     if (impl->myClientNonce == 0) impl->myClientNonce = GetCurrentProcessId() ^ static_cast<uint32_t>(GetTickCount64());
 
-    // Bind outer dual-stack UDP sockets (ephemeral ports by default on Guest!)
+    // Faz bind dos sockets UDP externos dual-stack (portas efêmeras por padrão no Guest!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (impl->udp6 != INVALID_SOCKET) {
         DWORD v6only = 1;
@@ -1427,7 +1427,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         return false;
     }
 
-    // Probe Guest's own public endpoints so Guest immediately has an SFP|... Hole-Punch return code if needed!
+    // Sonda os endpoints públicos do próprio Guest para ele já ter um código de retorno de hole punch SFP|... se precisar!
     NatProbeResult probe;
     if (localCfg.probeExternalNat) {
         probe = DirectNat::probe_network(impl->udp6, impl->boundV6Port, impl->udp4, impl->boundV4Port, false);
@@ -1444,7 +1444,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     if (impl->udp6 != INVALID_SOCKET) set_nonblocking(impl->udp6);
     if (impl->udp4 != INVALID_SOCKET) set_nonblocking(impl->udp4);
 
-    // Build Host candidate list (race IPv6, Public IPv4, LAN IPv4 simultaneously!)
+    // Monta a lista de candidatos do Host (disputa IPv6, IPv4 público e IPv4 da LAN ao mesmo tempo!)
     EndpointAddr ep{};
     if (EndpointAddr::make_v6(invite.hostIpv6, invite.v6Port, ep)) impl->punchTargets.push_back(ep);
     if (EndpointAddr::make_v4(invite.hostIpv4, invite.v4Port, ep)) impl->punchTargets.push_back(ep);
@@ -1462,7 +1462,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         return false;
     }
 
-    // Bind Guest local virtual Host proxies on 127.10.0.1!
+    // Faz bind dos proxies locais do Host virtual do Guest em 127.10.0.1!
     impl->ctrlSock     = bind_loopback_udp("127.0.0.1", 0, false, &impl->ctrlPort);
     impl->guestSteamTx = bind_loopback_udp("127.10.0.1", 0, true);
 
@@ -1471,7 +1471,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     impl->ensure_guest_udp_proxy("127.10.0.1", impl->cfg.photonMasterPort, impl->cfg.photonMasterPort, 0x00u);
     impl->ensure_guest_udp_proxy("127.10.0.1", impl->cfg.photonGamePort, impl->cfg.photonGamePort, 0x00u);
 
-    // Pre-register Photon TCP forwarders on 127.10.0.1 so Guest Photon TCP clients connect seamlessly
+    // Pré-registra forwarders TCP do Photon em 127.10.0.1 para os clientes TCP Photon do Guest conectarem sem atrito
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpNamePort,   1, impl->cfg.photonTcpNamePort);
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpMasterPort, 1, impl->cfg.photonTcpMasterPort);
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpGamePort,   1, impl->cfg.photonTcpGamePort);
@@ -1515,7 +1515,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         while (!stopFlag_.load()) {
             const uint64_t nowMs = GetTickCount64();
 
-            // Apply any dynamic game ports added while running
+            // Aplica as portas de jogo dinâmicas adicionadas durante a execução
             {
                 std::lock_guard<std::mutex> lk(im->cmdMu);
                 for (uint16_t gp : im->pendingGamePorts) {
@@ -1526,7 +1526,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                 im->pendingGamePorts.clear();
             }
 
-            // Race encrypted PUNCH_HELLO until connected to Host!
+            // Dispara PUNCH_HELLO criptografado até conectar ao Host!
             auto hostIt = im->peers.find(1);
             const bool isConnected = (hostIt != im->peers.end() && hostIt->second.connected);
             if (!isConnected && (nowMs - im->lastPunchMs >= 300)) {
@@ -1601,7 +1601,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     im->handle_ctrl_rpc();
                 }
 
-                // Guest local UDP proxy sockets -> encrypt & forward to Host
+                // Sockets UDP de proxy local do Guest -> criptografa e encaminha ao Host
                 for (size_t idx = 0; idx < im->guestUdpProxies.size(); ++idx) {
                     auto& up = im->guestUdpProxies[idx];
                     if (!FD_ISSET(up.sock, &rfds)) continue;
@@ -1622,7 +1622,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     im->send_to_peer(1, kMsgUdpPacket, pkt.data(), pkt.size());
                 }
 
-                // Local TCP forwarder accepts (Guest -> Host TCP streams!)
+                // Accepts do forwarder TCP local (streams TCP Guest -> Host!)
                 for (auto& tf : im->tcpForwarders) {
                     if (!FD_ISSET(tf.listenSock, &rfds)) continue;
                     SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
@@ -1648,7 +1648,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     ++im->status.tcpStreamsOpened;
                 }
 
-                // Active TCP stream I/O
+                // I/O dos streams TCP ativos
                 for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
                     auto& st = it->second;
                     bool drop = false;
@@ -1710,7 +1710,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                 }
             }
 
-            // Retransmit unacked TCP chunks after 75ms
+            // Retransmite blocos TCP sem ACK após 75ms
             for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
                 auto& st = it->second;
                 bool dead = false;
@@ -1790,7 +1790,7 @@ std::vector<std::string> DirectTunnel::active_virtual_peer_ips() const {
     if (impl_->status.mode == DirectTunnelMode::Guest) {
         ips.push_back("127.10.0.1");
     } else if (impl_->status.mode == DirectTunnelMode::Host) {
-        // Pre-include connected guests + slots 2..5 so Host games discover late-joining friends too!
+        // Já inclui os guests conectados + slots 2..5 para os jogos do Host descobrirem também os amigos que entram depois!
         for (uint8_t slot = 2; slot <= 5; ++slot) {
             ips.push_back(virtual_ip_for_slot(slot));
         }

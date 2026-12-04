@@ -8,7 +8,7 @@
 
 namespace sf::hook {
 
-// Lock-free Win32 native TLS slot (ZERO winpthreads/emutls -> never deadlocks CreateSemaphore/Mutex hooks!)
+// Slot TLS nativo do Win32 sem lock (ZERO winpthreads/emutls -> nunca trava os hooks de CreateSemaphore/Mutex!)
 struct TlsSlot {
     DWORD idx = TLS_OUT_OF_INDEXES;
     void init() {
@@ -47,7 +47,7 @@ struct HookRuntimeState {
     HMODULE            selfModule   = nullptr;
     HANDLE             hSharedMem   = nullptr;
     HookConfig*        sharedCfg    = nullptr;
-    HookConfig         cfg{};  // Local immutable snapshot of launch configuration
+    HookConfig         cfg{};  // Cópia local imutável da configuração de inicialização
     std::atomic<bool>  hooksActive{false};
     std::atomic<HWND>  mainHwnd{nullptr};
     std::atomic<int>   mainHwndScore{-1};
@@ -71,7 +71,7 @@ inline bool has_flag(uint32_t flag) {
     return (state().cfg.flags & flag) != 0;
 }
 
-bool is_own_window_real_foreground();  // Implemented in hooks_focus.cpp using unhooked GetForegroundWindow
+bool is_own_window_real_foreground();  // Implementado em hooks_focus.cpp usando GetForegroundWindow sem hook
 
 inline bool is_kbm_unlocked_live() {
     auto& st = state();
@@ -91,16 +91,16 @@ inline bool should_block_kbm_now(bool allowClickToFocus = false) {
     return !is_own_window_real_foreground();
 }
 
-// Lock-free caller-module classifier (ZERO mutex, ZERO thread_local, ZERO heap allocations on cache hit).
-// Walks past Win32 forwarding thunks and returns true ONLY when the real caller is a Windows OS or GPU/audio
-// driver DLL under %SystemRoot%\ or DriverStore\, so SplitForge NEVER corrupts OS internals while leaving
-// game EXEs, engine DLLs, and JIT/Mono/.NET code (mod == nullptr) 100% isolated.
+// Classificador de módulo chamador sem lock (ZERO mutex, ZERO thread_local, ZERO alocação de heap quando acerta o cache).
+// Passa pelos thunks de encaminhamento do Win32 e retorna true SÓ quando o chamador real é uma DLL do Windows ou de driver
+// de GPU/áudio em %SystemRoot%\ ou DriverStore\, para que o SplitForge NUNCA corrompa partes internas do SO, deixando
+// EXEs de jogo, DLLs de engine e código JIT/Mono/.NET (mod == nullptr) 100% isolados.
 bool is_caller_os_or_driver_module(bool skipShellThunks = false);
 
 void hook_log(const char* fmt, ...);
 void record_active_hook_flag(uint32_t flag);
 void capture_main_hwnd_if_valid(HWND hwnd);
-void notify_main_hwnd_captured(HWND hwnd);  // Implemented in hooks_focus.cpp to install WndProc subclass
+void notify_main_hwnd_captured(HWND hwnd);  // Implementado em hooks_focus.cpp para instalar o subclass de WndProc
 
 bool install_crash_handler();
 bool install_xinput_and_input_hooks();

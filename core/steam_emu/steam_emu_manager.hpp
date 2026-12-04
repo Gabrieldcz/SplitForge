@@ -31,15 +31,15 @@ class SteamEmuManager {
 public:
     static bool pe_exports_symbol(const std::filesystem::path& dllPath, const char* symbolName);
 
-    // Validates gbe_fork ColdClient (steamclient64.dll) — keeps original steam_api64.dll untouched!
+    // Valida o ColdClient do gbe_fork (steamclient64.dll) — mantém o steam_api64.dll original intacto!
     static SteamEmuValidation validate_coldclient_files(const std::filesystem::path& coldClientDir,
                                                         const std::filesystem::path& goldbergDir);
 
-    // Validates classic replace_api Goldberg (steam_api64.dll) including Steamworks SDK 1.58+ export check
+    // Valida o Goldberg clássico em replace_api (steam_api64.dll), incluindo a checagem de exports do Steamworks SDK 1.58+
     static SteamEmuValidation validate_emulator_files(const std::filesystem::path& goldbergDir,
                                                       const std::filesystem::path& originalSteamApiDll);
 
-    // Deploys either ColdClient (default, recommended) or replace_api inside the isolated player workspace ONLY
+    // Implanta o ColdClient (padrão, recomendado) ou o replace_api SOMENTE dentro do workspace isolado do jogador
     static SteamEmuDeployResult deploy_for_instance(const AppSettings& settings,
                                                     const GameProfile& profile,
                                                     const InstanceWorkspace& ws,

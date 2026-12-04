@@ -10,7 +10,7 @@ namespace sf::hook {
 
 namespace {
 
-// Verified COM vtable indices against MinGW Windows SDK dxgi.h / dxgi1_2.h:
+// Índices de vtable COM conferidos com dxgi.h / dxgi1_2.h do Windows SDK do MinGW:
 //   IDXGIFactory::MakeWindowAssociation   = [8]
 //   IDXGIFactory::CreateSwapChain         = [10]
 //   IDXGIFactory2::CreateSwapChainForHwnd = [15]
@@ -56,8 +56,8 @@ HRESULT STDMETHODCALLTYPE Detour_SetFullscreenState(IDXGISwapChain* self, BOOL F
         if (g_dxgiLogCount.fetch_add(1) < 8) {
             hook_log("Blocked IDXGISwapChain::SetFullscreenState(TRUE) -> keeping windowed.");
         }
-        // Flip-Model DX11/DX12 swapchains can fail or reset if SetFullscreenState(FALSE) is called while already windowed;
-        // check current fullscreen state first and return S_OK cleanly when already windowed!
+        // Swapchains DX11/DX12 em modelo Flip podem falhar ou resetar se SetFullscreenState(FALSE) for chamado já em janela;
+        // confere primeiro o estado de tela cheia atual e retorna S_OK direto quando já está em janela!
         if (self) {
             BOOL curFs = FALSE;
             IDXGIOutput* curOut = nullptr;
@@ -187,7 +187,7 @@ HRESULT STDMETHODCALLTYPE Detour_CreateSwapChainForHwnd(IDXGIFactory2* self, IUn
 void inspect_and_hook_factory(IUnknown* unk) {
     if (!unk) return;
 
-    // 1. Hook base IDXGIFactory vtable slots [8] and [10]
+    // 1. Hook nos slots [8] e [10] da vtable base do IDXGIFactory
     if (!g_factoryVtblHooked.exchange(true)) {
         IDXGIFactory* fac = nullptr;
         if (SUCCEEDED(unk->QueryInterface(IID_IDXGIFactory, reinterpret_cast<void**>(&fac))) && fac) {
@@ -215,7 +215,7 @@ void inspect_and_hook_factory(IUnknown* unk) {
         }
     }
 
-    // 2. Hook IDXGIFactory2::CreateSwapChainForHwnd [15] only if QI confirms IDXGIFactory2
+    // 2. Hook no IDXGIFactory2::CreateSwapChainForHwnd [15] só se o QI confirmar IDXGIFactory2
     if (!g_factory2VtblHooked.exchange(true)) {
         IDXGIFactory2* fac2 = nullptr;
         if (SUCCEEDED(unk->QueryInterface(IID_IDXGIFactory2, reinterpret_cast<void**>(&fac2))) && fac2) {
@@ -301,7 +301,7 @@ bool install_dxgi_hooks() {
     if (HMODULE mod = GetModuleHandleW(L"dxgi.dll")) {
         return attach_dxgi_module(mod, false);
     }
-    // If dxgi.dll is not loaded yet, LoadLibraryExW watcher in hooks_xinput.cpp will invoke on_module_loaded_dxgi()
+    // Se o dxgi.dll ainda não foi carregado, o observador de LoadLibraryExW em hooks_xinput.cpp chamará on_module_loaded_dxgi()
     return true;
 }
 

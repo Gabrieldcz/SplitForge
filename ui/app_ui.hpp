@@ -57,7 +57,7 @@ class SplitForgeApp {
 public:
     ~SplitForgeApp();
 
-    // Non-blocking fast init (~10 ms): sets paths, loads brand logo texture, kicks off background startup worker
+    // Inicialização rápida sem bloqueio (~10 ms): define caminhos, carrega a textura do logo da marca e dispara o worker de inicialização em segundo plano
     bool init(HWND hostHwnd,
               ID3D11Device* d3dDevice,
               const UiFonts& fonts,
@@ -111,7 +111,7 @@ private:
     void distribute_players_evenly();
     void recompute_slot_rects();
 
-    // Rendering views
+    // Telas de renderização
     void draw_splash_loading_screen();
     void draw_retrobat_quick_launch();
     void handle_retrobat_gamepad_nav();
@@ -175,11 +175,11 @@ private:
     GameProfile     activeProfile_;
     PreflightReport preflight_;
 
-    // Navigation
+    // Navegação
     MainNavView     navView_           = MainNavView::Library;
     GameSubTab      gameSubTab_        = GameSubTab::Session;
 
-    // Split-screen options (up to 6 players per monitor, up to kMaxTotalPlayers across multiple monitors)
+    // Opções de tela dividida (até 6 jogadores por monitor, até kMaxTotalPlayers com vários monitores)
     int                             playerCount_       = 2;
     LayoutPreset                    layoutPreset_      = LayoutPreset::TwoHorizontal;
     AspectFitMode                   aspectFitMode_     = AspectFitMode::Fit16x9;
@@ -190,7 +190,7 @@ private:
     std::vector<MonitorSplitLayout> perMonitorLayouts_;
     std::vector<PlayerSlotConfig>   playerSlots_;
 
-    // Async state (eliminates ALL UI freezes and white/spinning-cursor screens!)
+    // Estado assíncrono (elimina TODOS os travamentos de UI e telas brancas/com cursor girando!)
     std::atomic<bool>  startupComplete_{false};
     std::atomic<bool>  startupInProgress_{false};
     std::atomic<bool>  startupReadyToApply_{false};
@@ -205,13 +205,13 @@ private:
     std::string        startupStageText_ = "Inicializando SplitForge...";
     float              startupProgress_  = 0.08f;
 
-    // Async Preflight
+    // Preflight assíncrono
     std::atomic<uint64_t> preflightGen_{0};
     std::atomic<bool>     preflightReady_{false};
     uint64_t              preflightReadyGen_ = 0;
     PreflightReport       pendingPreflight_;
 
-    // Async Launch / Stop
+    // Iniciar / Parar assíncrono
     std::atomic<bool>  busyOverlayActive_{false};
     std::atomic<bool>  busyTaskFinished_{false};
     bool               busyTaskIsLaunch_  = true;
@@ -222,7 +222,7 @@ private:
     float              busyProgress_      = 0.0f;
     std::thread        sessionWorker_;
 
-    // Transient UI state
+    // Estado transitório da UI
     char        searchBuf_[128]{};
     char        coldClientPathBuf_[512]{};
     char        goldbergPathBuf_[512]{};
@@ -245,13 +245,13 @@ private:
     bool        logAutoScroll_     = true;
     int         logMinLevel_       = 0;
 
-    // RetroBat integration & controller-driven Quick-Launch state
+    // Integração com o RetroBat e estado do Início Rápido guiado por controle
     RetroBatLaunchRequest              retrobatReq_{};
     bool                               retrobatQuickMode_            = false;
     bool                               retrobatAutoLaunchPending_    = false;
     bool                               retrobatAutoExitAfterSession_ = false;
     bool                               sessionWasRunning_            = false;
-    int                                quickFocusRow_                = 3;  // 0=Players, 1=Layout, 2=Aspect, 3=Start, 4=FullGUI/Back
+    int                                quickFocusRow_                = 3;  // 0=Jogadores, 1=Layout, 2=Proporção, 3=Iniciar, 4=GUI completa/Voltar
     std::array<uint16_t, 4>            prevQuickPadButtons_{};
     uint64_t                           lastQuickNavTick_             = 0;
     std::vector<std::filesystem::path> detectedRetroBatRoots_;

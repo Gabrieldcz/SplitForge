@@ -77,7 +77,7 @@ fs::path resolve_scope_dir(const std::string& scope, const PatchScopeDirs& dirs)
     return {};
 }
 
-// Reads text file cleanly whether stored as plain UTF-8, UTF-8 with BOM (Unity/C#), or UTF-16 LE with BOM (Unreal INI)
+// Lê o arquivo de texto corretamente esteja ele em UTF-8 puro, UTF-8 com BOM (Unity/C#) ou UTF-16 LE com BOM (INI da Unreal)
 bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le) {
     outUtf8.clear();
     outWasUtf16Le = false;

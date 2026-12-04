@@ -37,23 +37,23 @@ struct NatProbeResult {
     std::string     summary;
 };
 
-// Direct Internet P2P Invite (Host -> Remote Friend, ZERO Radmin / ZERO ZeroTier / ZERO paid server)
-// Format: SF2|<v6 or ->|<v4 or ->|<v6Port>|<v4Port>|<lanIp or ->|<hexKey32>|<steamPort>|<photonPort>|<gamePort>|<offset>
+// Convite P2P direto pela internet (Host -> Amigo remoto, ZERO Radmin / ZERO ZeroTier / ZERO servidor pago)
+// Formato: SF2|<v6 ou ->|<v4 ou ->|<v6Port>|<v4Port>|<lanIp ou ->|<hexKey32>|<steamPort>|<photonPort>|<gamePort>|<offset>
 struct DirectInvite {
     std::string hostIpv6;
     std::string hostIpv4;
     uint16_t    v6Port        = 47590;
     uint16_t    v4Port        = 47590;
     std::string hostLanIpv4;
-    std::string sessionKeyHex;  // 32 lowercase hex chars = 128-bit cryptographic session key
+    std::string sessionKeyHex;  // 32 caracteres hex minúsculos = chave de sessão criptográfica de 128 bits
     uint16_t    steamPort     = 47584;
     uint16_t    photonPort    = 5058;
     uint16_t    gamePort      = 0;
     int         accountOffset = 4;
 };
 
-// Optional 1-line return code from Guest -> Host for simultaneous UDP Hole Punching through strict firewalls/CGNAT
-// Format: SFP|<v6 or ->|<v4 or ->|<v6Port>|<v4Port>|<lanIp or ->
+// Código de retorno opcional de 1 linha do Convidado -> Host para UDP Hole Punching simultâneo através de firewalls/CGNAT restritos
+// Formato: SFP|<v6 ou ->|<v4 ou ->|<v6Port>|<v4Port>|<lanIp ou ->
 struct PunchReturnCode {
     std::string guestIpv6;
     std::string guestIpv4;
@@ -70,13 +70,13 @@ public:
     static std::string detect_global_ipv6();
     static std::string generate_random_hex_key_128();
 
-    // RFC 5389 STUN Binding probe using an ALREADY-BOUND UDP socket (preserves NAT pinhole mapping!)
+    // Sondagem STUN Binding da RFC 5389 usando um socket UDP JÁ VINCULADO (preserva o mapeamento do furo no NAT!)
     static bool stun_query_v4(SOCKET boundUdp4, const char* stunHost, uint16_t stunPort,
                               std::string& outIp, uint16_t& outPort, int timeoutMs = 1300);
     static bool stun_query_v6(SOCKET boundUdp6, const char* stunHost, uint16_t stunPort,
                               std::string& outIp, uint16_t& outPort, int timeoutMs = 1300);
 
-    // UPnP IGD SSDP discovery + SOAP GetExternalIPAddress / AddPortMapping / DeletePortMapping
+    // Descoberta UPnP IGD via SSDP + SOAP GetExternalIPAddress / AddPortMapping / DeletePortMapping
     static bool upnp_discover_and_map(const std::string& localLanIpv4,
                                       uint16_t internalUdpPort,
                                       uint16_t externalUdpPort,
@@ -84,7 +84,7 @@ public:
                                       bool createMapping = true);
     static bool upnp_delete_mapping(const UpnpGatewayInfo& info, uint16_t externalUdpPort);
 
-    // Full probe on already-bound dual-stack sockets (or temporary sockets if INVALID_SOCKET)
+    // Sondagem completa nos sockets dual-stack já vinculados (ou em sockets temporários se INVALID_SOCKET)
     static NatProbeResult probe_network(SOCKET boundUdp6, uint16_t localV6Port,
                                         SOCKET boundUdp4, uint16_t localV4Port,
                                         bool tryUpnpMap = true);

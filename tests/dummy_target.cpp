@@ -37,7 +37,7 @@ using WindowsCreateStringFn    = HRESULT(WINAPI*)(LPCWSTR, UINT32, void**);
 using WindowsDeleteStringFn    = HRESULT(WINAPI*)(void*);
 using RoGetActivationFactoryFn = HRESULT(WINAPI*)(void*, REFIID, void**);
 
-// Steamworks ABI structures & vtable dispatch helpers — EVERY slot measured directly from real Valve steam_api64.dll!
+// Estruturas da ABI do Steamworks e auxiliares de despacho por vtable — CADA slot medido diretamente na steam_api64.dll real da Valve!
 #pragma pack(push, 8)
 struct SteamCallbackMsg {
     int32_t  hSteamUser;
@@ -67,7 +67,7 @@ Fn vslot(void* iface, size_t slot) {
 }
 
 int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, const std::wstring& syncFile) {
-    // 1. Verify ALL virtual Steam Registry APIs (RegOpenKeyExW+RegQueryValueExW, RegGetValueW, RegGetValueA)
+    // 1. Verifica TODAS as APIs do registro virtual do Steam (RegOpenKeyExW+RegQueryValueExW, RegGetValueW, RegGetValueA)
     std::wstring dll64Open;
     std::wstring dll64GetW;
     std::string  dll64GetA;
@@ -146,7 +146,7 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
 
                 auto pump_callbacks = [&]() {
                     if (sUtils) {
-                        // Measured directly from Valve steam_api64.dll SteamAPI_ManualDispatch_RunFrame (call [rax+0x70])
+                        // Medido diretamente em SteamAPI_ManualDispatch_RunFrame da steam_api64.dll da Valve (call [rax+0x70])
                         vslot<void(*)(void*)>(sUtils, 14)(sUtils);
                     }
                     SteamCallbackMsg cb{};
@@ -174,7 +174,7 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
 
                 if (sMatch && sUtils && loggedOn) {
                     if (role == L"host") {
-                        // Create a real public Steamworks LAN lobby (max 4 players)
+                        // Cria um lobby LAN público real do Steamworks (máximo de 4 jogadores)
                         const uint64_t createCall = vslot<uint64_t(*)(void*, int, int)>(sMatch, 13)(sMatch, 2, 4);
                         SteamLobbyCreated created{};
                         if (wait_api_call(createCall, &created, sizeof(created), 513, 4000) && created.eResult == 1 && created.ulSteamIDLobby != 0) {
@@ -185,13 +185,13 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
                             lobbyJoined = 1;
                             maxMembersSeen = vslot<int(*)(void*, uint64_t)>(sMatch, 17)(sMatch, lobbyId);
 
-                            // Signal guest that lobby is open
+                            // Avisa o convidado que o lobby está aberto
                             {
                                 std::ofstream sfOut(std::filesystem::path(syncFile), std::ios::binary | std::ios::trunc);
                                 sfOut << lobbyId << "\n";
                             }
 
-                            // Keep pumping so Guest discovers via UDP broadcast, joins, and syncs metadata
+                            // Continua processando para que o convidado descubra via broadcast UDP, entre e sincronize os metadados
                             const uint64_t waitEnd = GetTickCount64() + 11500;
                             uint64_t seenTwoAt = 0;
                             while (GetTickCount64() < waitEnd) {
@@ -206,7 +206,7 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
                             }
                         }
                     } else {
-                        // Wait for host to publish lobbyId in syncFile
+                        // Espera o host publicar o lobbyId no syncFile
                         uint64_t expectedLobby = 0;
                         const uint64_t syncDeadline = GetTickCount64() + 6000;
                         while (GetTickCount64() < syncDeadline) {
@@ -218,10 +218,10 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
                             Sleep(30);
                         }
 
-                        // Give gbe_fork a brief beat to finish peer discovery handshake before RequestLobbyList
+                        // Dá um instante ao gbe_fork para terminar o handshake de descoberta de pares antes do RequestLobbyList
                         for (int p = 0; p < 12; ++p) { pump_callbacks(); Sleep(30); }
 
-                        // Discover host's lobby via live LAN UDP broadcast (RequestLobbyList -> GetLobbyByIndex)
+                        // Descobre o lobby do host via broadcast UDP real na LAN (RequestLobbyList -> GetLobbyByIndex)
                         const uint64_t discDeadline = GetTickCount64() + 9500;
                         while (GetTickCount64() < discDeadline && lobbyId == 0) {
                             const uint64_t listCall = vslot<uint64_t(*)(void*)>(sMatch, 4)(sMatch);
@@ -239,7 +239,7 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
                             if (lobbyId == 0) Sleep(150);
                         }
 
-                        // Join the discovered lobby and verify replicated lobby data + member count == 2
+                        // Entra no lobby descoberto e verifica os dados replicados do lobby + quantidade de membros == 2
                         if (lobbyId != 0) {
                             const uint64_t joinCall = vslot<uint64_t(*)(void*, uint64_t)>(sMatch, 14)(sMatch, lobbyId);
                             SteamLobbyEnter entered{};
@@ -284,7 +284,7 @@ int run_steam_lan_proof(const std::wstring& role, const std::wstring& outFile, c
 }
 
 int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, uint16_t sharedBindPort) {
-    // 1. Query all Windows Identity APIs (Advapi32 + Kernel32/KernelBase)
+    // 1. Consulta todas as APIs de identidade do Windows (Advapi32 + Kernel32/KernelBase)
     wchar_t uBufW[128]{};
     DWORD uLenW = 128;
     const BOOL gotUW = GetUserNameW(uBufW, &uLenW);
@@ -301,7 +301,7 @@ int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, ui
     DWORD pcExLenW = 128;
     const BOOL gotPcExW = GetComputerNameExW(ComputerNameDnsHostname, pcExBufW, &pcExLenW);
 
-    // 2. Query Winsock hostname + test Virtual Loopback IP bind/connect/broadcast
+    // 2. Consulta o hostname do Winsock + testa bind/connect/broadcast no IP de loopback virtual
     std::string hostName = "FAIL";
     int bindOk = 0;
     std::string boundIp = "FAIL";
@@ -316,7 +316,7 @@ int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, ui
             hostName = hBuf;
         }
 
-        // 2a. Conflict-free bind on INADDR_ANY:<sharedBindPort> while Host holds 127.0.0.1:<sharedBindPort> exclusively
+        // 2a. Bind sem conflito em INADDR_ANY:<sharedBindPort> enquanto o host segura 127.0.0.1:<sharedBindPort> com exclusividade
         SOCKET sb = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (sb != INVALID_SOCKET) {
             sockaddr_in ba{};
@@ -336,7 +336,7 @@ int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, ui
             closesocket(sb);
         }
 
-        // 2b. Unbound TCP client connect to 127.0.0.1:<hostTcpPort> -> hook MUST bind source IP 127.0.0.2!
+        // 2b. connect de cliente TCP sem bind para 127.0.0.1:<hostTcpPort> -> o hook PRECISA fazer bind do IP de origem 127.0.0.2!
         SOCKET sc = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (sc != INVALID_SOCKET && hostTcpPort != 0) {
             sockaddr_in dst{};
@@ -352,7 +352,7 @@ int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, ui
             closesocket(sc);
         }
 
-        // 2c. UDP listener bound via VirtualLoopbackIp (127.0.0.2) receives mirrored LAN broadcast!
+        // 2c. Listener UDP com bind via VirtualLoopbackIp (127.0.0.2) recebe o broadcast LAN espelhado!
         const uint16_t bcastPort = static_cast<uint16_t>(sharedBindPort + 1);
         SOCKET su = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         SOCKET st = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -420,7 +420,7 @@ int run_hardening_proof(const std::wstring& outFile) {
     int p6KbmBlockedOk    = 0;
     int identityGameOk    = 0;
 
-    // 1. OS/GPU/Audio/PID-scoped sync allowlist vs game mutex isolation
+    // 1. Allowlist de sincronização do SO/GPU/áudio/escopo de PID vs. isolamento de mutex do jogo
     {
         HANDLE h1 = CreateEventW(nullptr, FALSE, FALSE, L"Local\\SvcctrlStartEvent_TestSF");
         const DWORD e1 = GetLastError();
@@ -455,8 +455,8 @@ int run_hardening_proof(const std::wstring& outFile) {
         if (hg) CloseHandle(hg);
     }
 
-    // 2. Exclusive UDP ports (Steam 47584, Unreal 7777, Source 27005, Valheim 2456, unicast 127.0.0.1:48999)
-    //    vs shared wildcard LAN discovery (INADDR_ANY:48914)
+    // 2. Portas UDP exclusivas (Steam 47584, Unreal 7777, Source 27005, Valheim 2456, unicast 127.0.0.1:48999)
+    //    vs. descoberta LAN compartilhada com curinga (INADDR_ANY:48914)
     {
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
@@ -506,7 +506,7 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 3. Alternate HID path prefixes (\\.\hid#, \??\hid#, alternate interface GUID) MUST all be blocked
+    // 3. Prefixos alternativos de caminho HID (\\.\hid#, \??\hid#, GUID de interface alternativo) PRECISAM ser todos bloqueados
     {
         auto test_blocked = [](const wchar_t* p) -> bool {
             SetLastError(0);
@@ -526,7 +526,7 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 4. ANSI ChangeDisplaySettingsA(CDS_FULLSCREEN) blocked cleanly
+    // 4. ChangeDisplaySettingsA(CDS_FULLSCREEN) em ANSI bloqueado sem efeitos colaterais
     {
         DEVMODEA dm{};
         dm.dmSize       = sizeof(dm);
@@ -538,7 +538,7 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 5. P5..P12 HID-only slot (kInputSlotHidOnly = -2) MUST block keyboard WM_KEYDOWN via WndProc subclass
+    // 5. Slot só HID de P5..P12 (kInputSlotHidOnly = -2) PRECISA bloquear WM_KEYDOWN do teclado via subclasse do WndProc
     {
         WNDCLASSEXW wc{};
         wc.cbSize        = sizeof(wc);
@@ -565,7 +565,7 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 6. Game-originated GetComputerNameExW still spoofed to SplitForge-P6
+    // 6. GetComputerNameExW chamado pelo jogo continua falsificado como SplitForge-P6
     {
         wchar_t pc[64]{};
         DWORD len = 64;
@@ -574,11 +574,11 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 7. KBM polling APIs (GetAsyncKeyState / GetKeyState / GetKeyboardState) blocked cleanly for gamepad slot
+    // 7. APIs de leitura de teclado e mouse (GetAsyncKeyState / GetKeyState / GetKeyboardState) bloqueadas sem efeitos colaterais no slot de gamepad
     int kbmPollBlockedOk = 0;
     {
         BYTE kbd[256]{};
-        std::memset(kbd, 0x80, sizeof(kbd));  // Pre-fill non-zero to prove hook zeros buffer
+        std::memset(kbd, 0x80, sizeof(kbd));  // Preenche com valores diferentes de zero para provar que o hook zera o buffer
         const SHORT aks = GetAsyncKeyState('W');
         const SHORT ks  = GetKeyState(VK_LBUTTON);
         const BOOL gks  = GetKeyboardState(kbd);
@@ -591,7 +591,7 @@ int run_hardening_proof(const std::wstring& outFile) {
         }
     }
 
-    // 8. Photon DNS GetAddrInfoExW with AI_NUMERICHOST / overlapped-safe redirect resolves ns.photonengine.io -> 127.0.0.1
+    // 8. GetAddrInfoExW do DNS do Photon com AI_NUMERICHOST / redirecionamento seguro com overlapped resolve ns.photonengine.io -> 127.0.0.1
     int photonExDnsOk = 0;
     {
         WSADATA wsaDns{};
@@ -646,7 +646,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring outFile        = (argc >= 2) ? argv[1] : L"dummy_result.txt";
     const std::wstring blockedHidPath = (argc >= 3) ? argv[2] : L"";
 
-    // 1. Test SHGetKnownFolderPath(FOLDERID_LocalAppDataLow) redirection
+    // 1. Testa o redirecionamento de SHGetKnownFolderPath(FOLDERID_LocalAppDataLow)
     std::string localLowUtf8;
     PWSTR rawPath = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, nullptr, &rawPath)) && rawPath) {
@@ -654,12 +654,12 @@ int wmain(int argc, wchar_t** argv) {
         CoTaskMemFree(rawPath);
     }
 
-    // 2. Test XInputGetState remapping (index 0 and index 1)
+    // 2. Testa o remapeamento do XInputGetState (índice 0 e índice 1)
     XINPUT_STATE st0{}, st1{};
     const DWORD rc0 = XInputGetState(0, &st0);
     const DWORD rc1 = XInputGetState(1, &st1);
 
-    // 3. Test WinRT Windows.Gaming.Input.Gamepad blocking via combase!RoGetActivationFactory
+    // 3. Testa o bloqueio do WinRT Windows.Gaming.Input.Gamepad via combase!RoGetActivationFactory
     HRESULT winrtHr = S_OK;
     HMODULE combase = LoadLibraryW(L"combase.dll");
     if (combase) {
@@ -681,7 +681,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 4. Test RawInput HID gamepad list filtering & IG_00 spoof
+    // 4. Testa a filtragem da lista de gamepads HID do RawInput e o spoof do IG_00
     int visibleHidGamepads = 0;
     std::string firstVisibleHidName;
     UINT numDevs = 0;
@@ -713,7 +713,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 5. Test CreateFileW HID blocking on blockedHidPath
+    // 5. Testa o bloqueio de HID no CreateFileW sobre blockedHidPath
     int blockedOpenDenied = -1;
     if (!blockedHidPath.empty()) {
         HANDLE h = CreateFileW(blockedHidPath.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -726,7 +726,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 5b. Test Virtual Steam ColdClient Registry (HKCU\Software\Valve\Steam\ActiveProcess)
+    // 5b. Testa o registro virtual do Steam ColdClient (HKCU\Software\Valve\Steam\ActiveProcess)
     std::string virtSteamClient64;
     DWORD virtPid = 0;
     DWORD virtActiveUser = 0;
@@ -751,7 +751,7 @@ int wmain(int argc, wchar_t** argv) {
         RegCloseKey(hAct);
     }
 
-    // 6. Test WndProc-subclassed Fake Focus + WindowClamp + WS_EX_TOPMOST over taskbar
+    // 6. Testa o foco falso com subclasse do WndProc + WindowClamp + WS_EX_TOPMOST por cima da barra de tarefas
     WNDCLASSEXW wc{};
     wc.cbSize        = sizeof(wc);
     wc.lpfnWndProc   = DummyWndProc;
@@ -789,18 +789,18 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(10);
         }
 
-        // Send synchronous focus-loss messages directly to WndProc (exactly how Windows notifies Unity!)
+        // Envia mensagens síncronas de perda de foco direto ao WndProc (exatamente como o Windows avisa o Unity!)
         SendMessageW(hwnd, WM_ACTIVATEAPP, FALSE, 0);
         SendMessageW(hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
         SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
 
-        // Test BlockKbmInput when kbmUnlocked == 0 (should block mouse clicks & typing)
+        // Testa o BlockKbmInput quando kbmUnlocked == 0 (deve bloquear cliques do mouse e digitação)
         SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
         SendMessageW(hwnd, WM_CHAR, 'G', 0);
         const int blockedClicks = g_sawMouseClicksInOrigWndProc.load();
         const int blockedChars  = g_sawCharsInOrigWndProc.load();
 
-        // Simulate Ctrl+Home live toggle (kbmUnlocked = 1 in shared memory) -> clicks must pass immediately!
+        // Simula a alternância ao vivo do Ctrl+Home (kbmUnlocked = 1 na memória compartilhada) -> os cliques precisam passar na hora!
         int unlockedClicks = -1;
         {
             const std::wstring shmName = sf::make_shared_mem_name(GetCurrentProcessId());
@@ -828,7 +828,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         isTopmost = ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) ? 1 : 0;
 
-        // Test live Ctrl+Down minimize/restore (minimized=1 pauses WindowClamp & WS_EX_TOPMOST cleanly!)
+        // Testa o minimizar/restaurar ao vivo do Ctrl+Down (minimized=1 pausa o WindowClamp e o WS_EX_TOPMOST sem efeitos colaterais!)
         {
             const std::wstring shmName = sf::make_shared_mem_name(GetCurrentProcessId());
             HANDLE hShm = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, shmName.c_str());
@@ -857,7 +857,7 @@ int wmain(int argc, wchar_t** argv) {
             fakeFocusMatch = 1;
         }
 
-        // Regression test: NVIDIA hidden NVOpenGLPbuffer (1920x1080) must NEVER steal mainHwnd!
+        // Teste de regressão: o NVOpenGLPbuffer oculto da NVIDIA (1920x1080) NUNCA pode roubar o mainHwnd!
         WNDCLASSEXW nvwc{};
         nvwc.cbSize        = sizeof(nvwc);
         nvwc.lpfnWndProc   = DefWindowProcW;
@@ -873,7 +873,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         UnregisterClassW(nvwc.lpszClassName, wc.hInstance);
 
-        // Regression test: ShowWindow(SW_MAXIMIZE) must be blocked and remain clamped to 640x480!
+        // Teste de regressão: ShowWindow(SW_MAXIMIZE) precisa ser bloqueado e continuar limitado a 640x480!
         ShowWindow(hwnd, SW_MAXIMIZE);
         RECT maxR{};
         if (GetWindowRect(hwnd, &maxR) && (maxR.right - maxR.left) == 640 && (maxR.bottom - maxR.top) == 480) {
@@ -884,7 +884,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
 
-    // 7. Test Virtual Display / Monitor Spoofing (prevents games from rendering 2560x1440 inside a split slot!)
+    // 7. Testa a falsificação de tela virtual / monitor (impede que jogos renderizem 2560x1440 dentro de um slot dividido!)
     const int smCx = GetSystemMetrics(SM_CXSCREEN);
     const int smCy = GetSystemMetrics(SM_CYSCREEN);
 
@@ -911,7 +911,7 @@ int wmain(int argc, wchar_t** argv) {
     HMONITOR hMon = MonitorFromPoint(POINT{120, 100}, MONITOR_DEFAULTTOPRIMARY);
     const BOOL gotMonInfo = GetMonitorInfoW(hMon, &mi);
 
-    // 8. Test in-process Photon Cloud DNS Redirect (ns.photonengine.io / ns.exitgames.com -> photonTargetIp)
+    // 8. Testa o redirecionamento de DNS do Photon Cloud dentro do processo (ns.photonengine.io / ns.exitgames.com -> photonTargetIp)
     std::string photonDnsA = "FAIL";
     std::string photonDnsW = "FAIL";
     WSADATA wsa{};
@@ -938,7 +938,7 @@ int wmain(int argc, wchar_t** argv) {
         WSACleanup();
     }
 
-    // 9. Test Single-Instance Mutex Isolation (HookFlag_MutexIsolate)
+    // 9. Testa o isolamento de mutex de instância única (HookFlag_MutexIsolate)
     int mutexIsoNewOk    = 0;
     int mutexIsoSameAOk  = 0;
     int mutexAllowlistOk = 0;
@@ -960,7 +960,7 @@ int wmain(int argc, wchar_t** argv) {
         if (hmW) CloseHandle(hmW);
     }
 
-    // 10. Test Per-Player HKCU Game Registry Isolation (HookFlag_GameRegIsolate)
+    // 10. Testa o isolamento do registro do jogo no HKCU por jogador (HookFlag_GameRegIsolate)
     int gameRegWriteOk = 0;
     {
         HKEY hGame = nullptr;
@@ -975,7 +975,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 11. Test dynamic WinMM legacy joystick isolation + DXGI dynamic LoadLibraryExW watcher
+    // 11. Testa o isolamento dinâmico de joystick legado do WinMM + observador de LoadLibraryExW dinâmico do DXGI
     UINT winmmJoyCount = 999;
     if (HMODULE hWinmm = LoadLibraryW(L"winmm.dll")) {
         using JoyGetNumDevsFn = UINT(WINAPI*)();
@@ -996,7 +996,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 12. Test Native LAN Socket Virtualizer & Broadcast Bridge (HookFlag_LanSocketBridge)
+    // 12. Testa o virtualizador nativo de sockets LAN e a ponte de broadcast (HookFlag_LanSocketBridge)
     int lanDualBindOk      = 0;
     int lanBcastMirrorOk   = 0;
     int steamPortExclOk    = 0;
@@ -1013,7 +1013,7 @@ int wmain(int argc, wchar_t** argv) {
                 bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
                 bindAddr.sin_port        = htons(kTestLanPort);
 
-                // Caller does NOT set SO_REUSEADDR — our hook MUST allow both sockets to bind the same port!
+                // Quem chama NÃO define SO_REUSEADDR — nosso hook PRECISA permitir que os dois sockets façam bind na mesma porta!
                 const int b1 = bind(s1, reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr));
                 const int b2 = bind(s2, reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr));
                 if (b1 == 0 && b2 == 0) lanDualBindOk = 1;
@@ -1024,7 +1024,7 @@ int wmain(int argc, wchar_t** argv) {
                 BOOL bcastOpt = TRUE;
                 setsockopt(tx, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcastOpt), sizeof(bcastOpt));
 
-                // Send to subnet broadcast 192.168.254.255 -> hook mirrors to 127.0.0.1:48912!
+                // Envia para o broadcast da sub-rede 192.168.254.255 -> o hook espelha para 127.0.0.1:48912!
                 sockaddr_in bcastDst{};
                 bcastDst.sin_family      = AF_INET;
                 bcastDst.sin_addr.s_addr = inet_addr("192.168.254.255");
@@ -1044,9 +1044,9 @@ int wmain(int argc, wchar_t** argv) {
             if (s2 != INVALID_SOCKET) closesocket(s2);
             if (s1 != INVALID_SOCKET) closesocket(s1);
 
-            // Regression check for Sons Of The Forest / gbe_fork P2P:
-            // Steam-emu listen port range (47584..47615) MUST NOT receive forced SO_REUSEADDR so gbe_fork gets
-            // WSAEADDRINUSE (10048) and steps each instance/SteamGameServer onto its own exclusive UDP port!
+            // Checagem de regressão para Sons Of The Forest / P2P do gbe_fork:
+            // A faixa de listen ports do emulador do Steam (47584..47615) NÃO PODE receber SO_REUSEADDR forçado, para que o gbe_fork receba
+            // WSAEADDRINUSE (10048) e mova cada instância/SteamGameServer para a sua própria porta UDP exclusiva!
             SOCKET st1 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             SOCKET st2 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             if (st1 != INVALID_SOCKET && st2 != INVALID_SOCKET) {

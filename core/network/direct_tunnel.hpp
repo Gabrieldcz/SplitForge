@@ -22,21 +22,21 @@ enum class DirectTunnelMode {
 };
 
 struct DirectTunnelConfig {
-    uint16_t    tunnelPort             = 47590;  // Single encrypted UDP port (0 = ephemeral for tests)
-    uint16_t    steamPort              = 47584;  // Local Steam LAN discovery UDP port
-    uint16_t    photonNamePort         = 5058;   // Local Photon NameServer UDP port
-    uint16_t    photonMasterPort       = 5055;   // Local Photon MasterServer UDP port
-    uint16_t    photonGamePort         = 5056;   // Local Photon GameServer UDP port
+    uint16_t    tunnelPort             = 47590;  // Porta UDP criptografada única (0 = efêmera, para testes)
+    uint16_t    steamPort              = 47584;  // Porta UDP local de descoberta LAN do Steam
+    uint16_t    photonNamePort         = 5058;   // Porta UDP local do NameServer do Photon
+    uint16_t    photonMasterPort       = 5055;   // Porta UDP local do MasterServer do Photon
+    uint16_t    photonGamePort         = 5056;   // Porta UDP local do GameServer do Photon
     uint16_t    photonTcpNamePort      = 4533;
     uint16_t    photonTcpMasterPort    = 4530;
     uint16_t    photonTcpGamePort      = 4531;
-    uint16_t    gamePort               = 0;      // Optional direct LAN game port (e.g. 2456 for Valheim)
+    uint16_t    gamePort               = 0;      // Porta de jogo LAN direta opcional (ex.: 2456 no Valheim)
     int         inviteOffset           = 4;
-    bool        probeExternalNat       = true;   // Set false for fast loopback-only unit tests
+    bool        probeExternalNat       = true;   // false para testes unitários rápidos só em loopback
     bool        tryUpnpMap             = true;
-    bool        deliverLocalBroadcast  = true;   // Also send to 255.255.255.255 for multi-instance hosts
-    bool        bindLocalhostGameProxy = true;   // On Guest: also bind 127.0.0.1:<gamePort> for unhooked games
-    std::string sessionKeyHex;                   // Empty on Host = auto-generate 128-bit random key
+    bool        deliverLocalBroadcast  = true;   // Também envia para 255.255.255.255 em hosts com várias instâncias
+    bool        bindLocalhostGameProxy = true;   // No Guest: também faz bind em 127.0.0.1:<gamePort> para jogos sem hook
+    std::string sessionKeyHex;                   // Vazio no Host = gera automaticamente uma chave aleatória de 128 bits
 };
 
 struct DirectPeerSummary {
@@ -53,11 +53,11 @@ struct DirectPeerSummary {
 struct DirectTunnelStatus {
     DirectTunnelMode               mode             = DirectTunnelMode::Stopped;
     bool                           running          = false;
-    bool                           connected        = false;  // Guest: connected to Host; Host: >=1 guest connected
+    bool                           connected        = false;  // Guest: conectado ao Host; Host: >=1 guest conectado
     uint16_t                       boundV6Port      = 0;
     uint16_t                       boundV4Port      = 0;
-    uint16_t                       ctrlRpcPort      = 0;      // Localhost UDP port for HookFlag_LanSocketBridge TCP/UDP RPC
-    uint8_t                        localSlot        = 0;      // 1 on Host, 2..9 on Guest once connected
+    uint16_t                       ctrlRpcPort      = 0;      // Porta UDP em localhost para o RPC TCP/UDP do HookFlag_LanSocketBridge
+    uint8_t                        localSlot        = 0;      // 1 no Host, 2..9 no Guest depois de conectado
     int                            rttMs            = -1;
     uint64_t                       encryptedTxPkts  = 0;
     uint64_t                       encryptedRxPkts  = 0;
@@ -67,12 +67,12 @@ struct DirectTunnelStatus {
     uint64_t                       tcpBytesRelayed  = 0;
     std::string                    activeTransport;           // "IPv6 Direto", "IPv4 Direto", "LAN Direta"
     std::string                    inviteCode;                // Host: SF2|...
-    std::string                    punchReturnCode;           // Guest: SFP|... (for optional 2-way hole punch)
+    std::string                    punchReturnCode;           // Guest: SFP|... (para hole punch opcional nos dois sentidos)
     NatProbeResult                 natProbe;
     std::vector<DirectPeerSummary> peers;
 };
 
-// Wire-level crypto helper exposed for isolated unit tests (AES-256-CBC random IV + Encrypt-then-MAC HMAC-SHA256)
+// Helper de criptografia do protocolo exposto para testes unitários isolados (AES-256-CBC com IV aleatório + Encrypt-then-MAC HMAC-SHA256)
 bool direct_crypto_derive_keys(const std::string& hexKey32,
                                std::array<uint8_t, 32>& outEncKey,
                                std::array<uint8_t, 32>& outMacKey);
@@ -97,16 +97,16 @@ public:
     DirectTunnel(const DirectTunnel&) = delete;
     DirectTunnel& operator=(const DirectTunnel&) = delete;
 
-    // Host PC becomes the direct encrypted P2P server (zero Radmin, zero ZeroTier, zero paid server)
+    // O PC do Host vira o servidor P2P criptografado direto (sem Radmin, sem ZeroTier, sem servidor pago)
     bool start_host(const DirectTunnelConfig& cfg, std::string* outErr = nullptr);
 
-    // Guest PC connects directly to Host using the SF2|... invite code
+    // O PC do Guest conecta direto no Host usando o código de convite SF2|...
     bool start_guest(const DirectInvite& invite, const DirectTunnelConfig& localCfg, std::string* outErr = nullptr);
 
-    // Host pastes Guest's optional SFP|... return code to simultaneously hole-punch strict firewalls/CGNAT
+    // O Host cola o código de retorno SFP|... opcional do Guest para fazer hole punch simultâneo em firewalls rígidos/CGNAT
     bool add_guest_punch_return(const PunchReturnCode& pr);
 
-    // Explicitly add an extra UDP/TCP game port forward while running (e.g. Valheim 2456)
+    // Adiciona explicitamente um encaminhamento extra de porta de jogo UDP/TCP durante a execução (ex.: Valheim 2456)
     void add_dynamic_game_port(uint16_t port);
 
     void stop();

@@ -89,7 +89,7 @@ bool inject_hook_dll_suspended(HANDLE hProcess,
         return false;
     }
 
-    // Stage 1: Load the DLL into the suspended target (DllMain returns immediately)
+    // Etapa 1: carrega a DLL no alvo suspenso (DllMain retorna na hora)
     HANDLE hLoadThread = CreateRemoteThread(hProcess, nullptr, 0, loadLibAddr, remotePath, 0, nullptr);
     if (!hLoadThread) {
         const DWORD err = GetLastError();
@@ -107,14 +107,14 @@ bool inject_hook_dll_suspended(HANDLE hProcess,
         return false;
     }
 
-    // Locate the full 64-bit base address of splitforge_hook64.dll in the remote process
+    // Localiza o endereço base completo de 64 bits de splitforge_hook64.dll no processo remoto
     HMODULE remoteBase = find_remote_module_base(hProcess, hookDllPath.filename().wstring());
     if (!remoteBase) {
         if (outErr) *outErr = "Remote LoadLibraryW succeeded but module not found in target process (check architecture / dependencies).";
         return false;
     }
 
-    // Stage 2: Execute SplitForge_InitHooks completely outside OS Loader Lock
+    // Etapa 2: executa SplitForge_InitHooks totalmente fora do Loader Lock do sistema
     auto remoteInitAddr = reinterpret_cast<LPTHREAD_START_ROUTINE>(
         reinterpret_cast<uintptr_t>(remoteBase) + initExportRva);
     HANDLE hInitThread = CreateRemoteThread(hProcess, nullptr, 0, remoteInitAddr, nullptr, 0, nullptr);

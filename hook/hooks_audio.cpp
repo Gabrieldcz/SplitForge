@@ -37,7 +37,7 @@ HRESULT STDMETHODCALLTYPE Detour_GetDefaultAudioEndpoint(
             const HRESULT hr = self->GetDevice(state().cfg.audioDeviceId, &chosen);
             if (SUCCEEDED(hr) && chosen) {
                 DWORD devState = 0;
-                // Only route to an ACTIVE audio device; if headset/HDMI was unplugged, fall back cleanly to default!
+                // Só direciona para um dispositivo de áudio ATIVO; se o headset/HDMI foi desconectado, volta para o padrão sem problema!
                 if (SUCCEEDED(chosen->GetState(&devState)) && devState == DEVICE_STATE_ACTIVE) {
                     *ppEndpoint = chosen;
                     if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->audioRouteCount);
@@ -46,7 +46,7 @@ HRESULT STDMETHODCALLTYPE Detour_GetDefaultAudioEndpoint(
                 chosen->Release();
             }
         }
-        // Selected device disconnected or unavailable -> clean fallback to Windows default
+        // Dispositivo escolhido desconectado ou indisponível -> volta para o padrão do Windows sem problema
     }
     return g_origGetDefaultAudioEndpoint
                ? g_origGetDefaultAudioEndpoint(self, dataFlow, role, ppEndpoint)
@@ -55,7 +55,7 @@ HRESULT STDMETHODCALLTYPE Detour_GetDefaultAudioEndpoint(
 
 void attach_mmdevice_vtable(IMMDeviceEnumerator* enumerator) {
     if (!enumerator || g_endpointHookInstalled.exchange(true)) return;
-    // IMMDeviceEnumerator vtable:
+    // vtable do IMMDeviceEnumerator:
     // [0] QueryInterface, [1] AddRef, [2] Release, [3] EnumAudioEndpoints, [4] GetDefaultAudioEndpoint
     void** vtable = *reinterpret_cast<void***>(enumerator);
     if (!vtable || !vtable[4]) {

@@ -35,7 +35,7 @@ void write_steam_settings_bundle(const fs::path& settingsDir,
     fs::create_directories(settingsDir, ec);
     fs::create_directories(emuSaveDir, ec);
 
-    // Every local & remote instance MUST share the SAME listen_port (47584) so UDP lobby discovery connects!
+    // Toda instância local e remota PRECISA usar a MESMA listen_port (47584) para a descoberta de lobby por UDP conectar!
     const uint16_t sharedPort = profile.steamEmu.listenPortBase ? profile.steamEmu.listenPortBase : 47584;
 
     write_text(settingsDir / L"account_name.txt", playerName + "\n");
@@ -46,7 +46,7 @@ void write_steam_settings_bundle(const fs::path& settingsDir,
         write_text(settingsDir / L"offline.txt", "1\n");
     }
 
-    // Build multi-target broadcasts: 127.0.0.1 (local split-screen) + active LAN/VPN subnets + Remote Friend IPs!
+    // Monta broadcasts para vários destinos: 127.0.0.1 (tela dividida local) + sub-redes LAN/VPN ativas + IPs de amigos remotos!
     const auto adapters = settings.autoBroadcastLocalSubnets
                               ? LanNetwork::enumerate_ipv4_adapters()
                               : std::vector<NetworkAdapterInfo>{};
@@ -68,8 +68,8 @@ void write_steam_settings_bundle(const fs::path& settingsDir,
         "local_save_path=" + wide_to_utf8(emuSaveDir.wstring()) + "\n";
     write_text(settingsDir / L"configs.user.ini", userIni);
 
-    // CRITICAL: disable_lan_only=1 prevents gbe_fork from hooking WinSock and blocking external IPs
-    // (Photon Cloud, EOS, Tailscale 100.x, Radmin VPN 26.x, ZeroTier, and remote friend WAN IPs)!
+    // CRÍTICO: disable_lan_only=1 impede que o gbe_fork faça hook no WinSock e bloqueie IPs externos
+    // (Photon Cloud, EOS, Tailscale 100.x, Radmin VPN 26.x, ZeroTier e IPs WAN de amigos remotos)!
     const std::string disableLanOnlyVal = profile.steamEmu.allowExternalInternet ? "1" : "0";
     const std::string mainIni =
         "[main::general]\n"
@@ -137,7 +137,7 @@ SteamEmuValidation SteamEmuManager::validate_coldclient_files(const fs::path& co
     GetModuleFileNameW(nullptr, exeBuf, MAX_PATH * 2);
     const fs::path exeDir = fs::path(exeBuf).parent_path();
 
-    // Priority 1: SplitForge's own self-contained portable runtime folder
+    // Prioridade 1: a própria pasta de runtime portátil e autocontida do SplitForge
     std::vector<fs::path> ownDirs;
     std::vector<fs::path> extraDirs;
     auto push_if = [&](std::vector<fs::path>& target, const fs::path& d) {
@@ -175,9 +175,9 @@ SteamEmuValidation SteamEmuManager::validate_coldclient_files(const fs::path& co
     uint64_t bestSize = 0;
     bool fromBuiltInRuntime = false;
 
-    // If the user explicitly configured a custom override directory outside ownDirs (and valid), honor it ONLY if ownDirs lacks one
-    // Wait: if coldClientDir is explicitly set and NOT empty and NOT inside ownDirs, check ownDirs first so portable deployments
-    // always work out-of-the-box without being hijacked by stale paths from another machine!
+    // Se o usuário configurou explicitamente um diretório personalizado fora de ownDirs (e válido), respeita-o SÓ se ownDirs não tiver um
+    // Atenção: se coldClientDir estiver definido explicitamente, NÃO vazio e NÃO dentro de ownDirs, confere ownDirs primeiro para que instalações portáteis
+    // sempre funcionem de cara sem serem sequestradas por caminhos antigos de outra máquina!
     scan_best(ownDirs, best64, bestSize);
     if (!best64.empty() && bestSize >= 4 * 1024 * 1024) {
         fromBuiltInRuntime = true;
@@ -203,7 +203,7 @@ SteamEmuValidation SteamEmuManager::validate_coldclient_files(const fs::path& co
         res.resolvedDll32 = sibling32;
     }
 
-    // Modern gbe_fork steamclient64.dll is ~10-20 MB; older 2023 Goldberg steamclient64.dll is ~3 MB
+    // O steamclient64.dll moderno do gbe_fork tem ~10-20 MB; o steamclient64.dll antigo do Goldberg (2023) tem ~3 MB
     if (bestSize < 4 * 1024 * 1024) {
         res.exportMismatchWarn = true;
         res.message = "Runtime Steam LAN antigo (" + wide_to_utf8(best64.wstring()) + ", " +
@@ -298,7 +298,7 @@ SteamEmuDeployResult SteamEmuManager::deploy_for_instance(const AppSettings& set
             return out;
         }
 
-        // Deploy steamclient64.dll (and optional 32-bit steamclient.dll) into isolated instance root
+        // Implanta o steamclient64.dll (e o steamclient.dll de 32 bits opcional) na raiz isolada da instância
         const fs::path dst64 = ws.gameLinkDir / L"steamclient64.dll";
         if (fs::exists(dst64, ec)) fs::remove(dst64, ec);
         fs::copy_file(val.resolvedDll64, dst64, fs::copy_options::overwrite_existing, ec);
@@ -314,7 +314,7 @@ SteamEmuDeployResult SteamEmuManager::deploy_for_instance(const AppSettings& set
             fs::copy_file(val.resolvedDll32, dst32, fs::copy_options::overwrite_existing, ec);
         }
 
-        // Write steam_appid.txt next to game root, executable, and steam_api64.dll folder (keeps original steam_api64.dll untouched!)
+        // Grava steam_appid.txt ao lado da raiz do jogo, do executável e da pasta do steam_api64.dll (mantém o steam_api64.dll original intacto!)
         if (out.effectiveAppId != 0) {
             const std::string appTxt = std::to_string(out.effectiveAppId) + "\n";
             write_text(ws.gameLinkDir / L"steam_appid.txt", appTxt);
@@ -327,7 +327,7 @@ SteamEmuDeployResult SteamEmuManager::deploy_for_instance(const AppSettings& set
             }
         }
 
-        // Write steam_settings right beside steamclient64.dll (where gbe_fork reads configs.user.ini & configs.main.ini)
+        // Grava steam_settings logo ao lado do steamclient64.dll (onde o gbe_fork lê configs.user.ini e configs.main.ini)
         write_steam_settings_bundle(ws.gameLinkDir / L"steam_settings", emuSaveDir, settings, profile, playerName, steamId);
 
         out.ok               = true;
@@ -345,7 +345,7 @@ SteamEmuDeployResult SteamEmuManager::deploy_for_instance(const AppSettings& set
         return out;
     }
 
-    // Fallback mode: replace_api (classic Goldberg steam_api64.dll replacement)
+    // Modo alternativo: replace_api (substituição clássica do steam_api64.dll pelo Goldberg)
     if (profile.steamEmu.steamApiRelPath.empty()) {
         out.error = "Profile has replace_api mode enabled but steam_api_rel_path is empty.";
         return out;

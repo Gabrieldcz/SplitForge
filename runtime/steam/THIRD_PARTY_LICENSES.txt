@@ -1,22 +1,22 @@
-SplitForge — Third-Party Open-Source Components & Licenses
-==========================================================
+SplitForge - Componentes de código aberto de terceiros e suas licenças
+=====================================================================
 
-1. Goldberg Steam Emulator Fork (gbe_fork / GSE)
-   Files: runtime\steam\steamclient64.dll, runtime\steam\steamclient.dll
-   Upstream: https://github.com/Detanup01/gbe_fork (based on Mr_Goldberg's Goldberg Emulator)
-   License: GNU Lesser General Public License v3.0 (LGPL-3.0)
-   Note: Loaded dynamically at runtime as an isolated per-instance DLL without modifying
-   original game files or the global Windows Registry. You may replace these DLLs with
-   any ABI-compatible LGPL-3.0 build of gbe_fork in runtime\steam\.
+1. Goldberg Steam Emulator, versão gbe_fork (GSE)
+   Arquivos: runtime\steam\steamclient64.dll, runtime\steam\steamclient.dll
+   Origem: https://github.com/Detanup01/gbe_fork (baseado no Goldberg Emulator do Mr_Goldberg)
+   Licença: GNU Lesser General Public License v3.0 (LGPL-3.0)
+   Observação: carregado em tempo de execução como DLL isolada para cada cópia do jogo,
+   sem modificar os arquivos originais do jogo nem o registro global do Windows. Você pode
+   trocar essas DLLs por qualquer build LGPL-3.0 compatível do gbe_fork em runtime\steam\.
 
 2. Dear ImGui (v1.91.9b)
-   Upstream: https://github.com/ocornut/imgui
-   License: MIT License
+   Origem: https://github.com/ocornut/imgui
+   Licença: MIT
 
 3. MinHook (v1.3.4)
-   Upstream: https://github.com/TsudaKageyu/minhook
-   License: BSD 2-Clause License
+   Origem: https://github.com/TsudaKageyu/minhook
+   Licença: BSD de 2 cláusulas
 
 4. nlohmann/json (v3.12.0)
-   Upstream: https://github.com/nlohmann/json
-   License: MIT License
+   Origem: https://github.com/nlohmann/json
+   Licença: MIT

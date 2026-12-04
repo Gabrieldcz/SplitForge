@@ -13,7 +13,7 @@ namespace sf::hook {
 
 namespace {
 
-// Explicit official Windows KNOWNFOLDERIDs (avoids MinGW/MSVC link differences)
+// KNOWNFOLDERIDs oficiais do Windows explícitos (evita diferenças de link entre MinGW/MSVC)
 const GUID kFidRoamingAppData  = {0x3EB685DB, 0x65F9, 0x4CF6, {0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D}};
 const GUID kFidLocalAppData    = {0xF1B32785, 0x6FBA, 0x4FCF, {0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91}};
 const GUID kFidLocalAppDataLow = {0xA520A1A4, 0x1780, 0x4FF6, {0xBD, 0x18, 0x16, 0x73, 0x43, 0xC5, 0xAF, 0x16}};
@@ -67,8 +67,8 @@ TlsSlot                g_pathTls{};
 
 HRESULT WINAPI Detour_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath) {
     TlsReentryGuard guard(g_pathTls);
-    // Keep GPU shader caches (NVIDIA DXCache, D3DSCache) and Windows cert/OS paths shared on host;
-    // isolate 100% of game/engine/JIT save paths into each player's _profile directory.
+    // Mantém caches de shader da GPU (DXCache da NVIDIA, D3DSCache) e caminhos de certificados/SO do Windows compartilhados no host;
+    // isola 100% dos caminhos de save de jogo/engine/JIT no diretório _profile de cada jogador.
     if (guard.entered && is_active() && has_flag(sf::HookFlag_PathRedirect) && ppszPath &&
         !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
         if (const wchar_t* mapped = map_known_folder(rfid)) {

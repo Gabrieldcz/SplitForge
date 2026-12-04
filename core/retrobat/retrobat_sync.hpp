@@ -56,38 +56,38 @@ struct RetroBatInstallReport {
 
 class RetroBatSync {
 public:
-    // Auto-detects any connected RetroBat root drive or folder (e.g. E:\, F:\, C:\RetroBat, D:\RetroBat)
+    // Detecta automaticamente qualquer drive ou pasta raiz do RetroBat conectado (ex.: E:\, F:\, C:\RetroBat, D:\RetroBat)
     static std::vector<std::filesystem::path> find_connected_retrobat_roots();
 
-    // Checks whether a folder looks like a valid RetroBat root (RetroBat.exe or emulationstation\emulationstation.exe)
+    // Verifica se uma pasta parece uma raiz válida do RetroBat (RetroBat.exe ou emulationstation\emulationstation.exe)
     static bool is_valid_retrobat_root(const std::filesystem::path& rootDir);
 
-    // Parses a .splitforge JSON descriptor file launched from EmulationStation / RetroBat
+    // Lê um arquivo descritor JSON .splitforge iniciado pelo EmulationStation / RetroBat
     static bool load_entry_file(const std::filesystem::path& entryPath,
                                 RetroBatGameEntry& outEntry,
                                 std::string* outErr = nullptr);
 
-    // Scans the currently connected Windows PC and syncs supported 64-bit games into <retrobatRoot>/roms/splitforge
-    // with artwork, gamelist.xml (preserving playcount/gametime/favorites), and stale cleanup from other PCs.
+    // Varre o PC Windows conectado e sincroniza os jogos de 64 bits suportados em <retrobatRoot>/roms/splitforge
+    // com arte, gamelist.xml (preservando playcount/gametime/favoritos) e limpeza de entradas obsoletas de outros PCs.
     static RetroBatSyncReport sync_drive(const std::filesystem::path& retrobatRoot,
                                          const AppSettings& settings,
                                          bool notifyEmulationStation = false,
                                          const std::filesystem::path& libraryCachePath = {});
 
-    // Pure helper for unit testing: syncs an explicit list of discovered games without scanning host drives
+    // Auxiliar puro para testes unitários: sincroniza uma lista explícita de jogos encontrados sem varrer os drives do host
     static RetroBatSyncReport sync_games_to_drive(const std::filesystem::path& retrobatRoot,
                                                   const std::vector<GameEntry>& games,
                                                   const std::vector<std::filesystem::path>& steamCacheDirs,
                                                   bool notifyEmulationStation = false);
 
-    // Installs SplitForge as a native standalone console inside RetroBat (portable emulators\splitforge\,
-    // es_systems_splitforge.cfg drop-in, startup/update-gamelist sync scripts, and Carbon + ARTFLIX theme art).
+    // Instala o SplitForge como console nativo independente dentro do RetroBat (emulators\splitforge\ portátil,
+    // es_systems_splitforge.cfg avulso, scripts de sincronização na inicialização/update-gamelist e arte dos temas Carbon + ARTFLIX).
     static RetroBatInstallReport install_integration(const std::filesystem::path& retrobatRoot,
                                                      const std::filesystem::path& splitForgeBinDir,
                                                      const AppSettings& settings,
                                                      bool notifyEmulationStation = false);
 
-    // Sends a fast non-blocking HTTP GET http://127.0.0.1:1234/reloadgames to refresh EmulationStation live
+    // Envia um HTTP GET rápido e não bloqueante para http://127.0.0.1:1234/reloadgames para atualizar o EmulationStation ao vivo
     static bool notify_emulationstation_reload();
 
     static std::string xml_escape(const std::string& raw);

@@ -96,23 +96,23 @@ void test_layout_math_and_xinput() {
     m1.workRect = {2560, 0, 1920, 1040};
     mons.push_back(m1);
 
-    // 2P Side-by-Side on 2560x1440
+    // 2P lado a lado em 2560x1440
     const auto h2 = sf::compute_layout_rects(sf::LayoutPreset::TwoHorizontal, 2, mons, 0, false, 0);
     SF_CHECK(h2.size() == 2, "2P horizontal returns 2 rects");
     SF_CHECK(h2[0].x == 0 && h2[0].y == 0 && h2[0].width == 1280 && h2[0].height == 1440, "P1 is left 1280x1440");
     SF_CHECK(h2[1].x == 1280 && h2[1].y == 0 && h2[1].width == 1280 && h2[1].height == 1440, "P2 is right 1280x1440");
     SF_CHECK(sf::compute_aspect_ratio_string(1280, 1440) == "8:9", "1280x1440 aspect ratio is 8:9");
 
-    // 4P Grid on 2560x1440
+    // Grade de 4P em 2560x1440
     const auto g4 = sf::compute_layout_rects(sf::LayoutPreset::FourGrid, 4, mons, 0, false, 0);
     SF_CHECK(g4.size() == 4, "4P grid returns 4 rects");
     SF_CHECK(g4[3].x == 1280 && g4[3].y == 720 && g4[3].width == 1280 && g4[3].height == 720, "P4 bottom-right is 1280x720");
 
-    // Multi-Monitor
+    // Vários monitores
     const auto mm = sf::compute_layout_rects(sf::LayoutPreset::MultiMonitor, 2, mons, 0, false, 0);
     SF_CHECK(mm.size() == 2 && mm[0].width == 2560 && mm[1].x == 2560 && mm[1].width == 1920, "Multi-monitor maps P1->Mon0, P2->Mon1");
 
-    // Aspect-Safe Anti-Menu-Clipping Layout Math
+    // Cálculo de layout com proporção segura, sem cortar menus
     const auto h2_16x9 = sf::compute_layout_rects(sf::LayoutPreset::TwoHorizontal, 2, mons, 0, false, 0, sf::AspectFitMode::Fit16x9);
     SF_CHECK(h2_16x9.size() == 2 && h2_16x9[0].x == 0 && h2_16x9[0].y == 360 && h2_16x9[0].width == 1280 && h2_16x9[0].height == 720,
              "2P Side-by-Side 16:9 Fit centers P1 at 1280x720@0,360 (zero menu clipping)");
@@ -132,7 +132,7 @@ void test_layout_math_and_xinput() {
     SF_CHECK(!sf::is_aspect_menu_risky(1280, 720), "1280x720 (16:9) flagged as menu-safe");
     SF_CHECK(!sf::is_aspect_menu_risky(1280, 800), "1280x800 (16:10) flagged as menu-safe");
 
-    // XInput pure remapping logic
+    // Lógica pura de remapeamento do XInput
     SF_CHECK(sf::remap_xinput_user_index(0, 0) == 0, "P1 slot 0 maps game index 0 -> 0");
     SF_CHECK(sf::remap_xinput_user_index(1, 0) == -1, "P1 slot 0 hides game index 1");
     SF_CHECK(sf::remap_xinput_user_index(0, 1) == 1, "P2 slot 1 maps game index 0 -> 1");
@@ -164,7 +164,7 @@ void test_vdf_and_steam_parser() {
     SF_CHECK(lf && lf->find_child_ci("1") && lf->find_child_ci("1")->find_value_ci("path") == std::string("D:\\SteamLibrary"),
              "Extracted escaped D:\\SteamLibrary path");
 
-    // Read-only check against real Steam VDF if present on this machine
+    // Checagem somente leitura contra o VDF real do Steam, se existir nesta máquina
     const fs::path realVdf = L"C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf";
     std::error_code ec;
     if (fs::exists(realVdf, ec)) {
@@ -223,7 +223,7 @@ void test_json_and_ini_patcher(const fs::path& tempRoot) {
              "Inserted missing array entry cleanly");
     SF_CHECK(parsed["custom"]["slot"] == "2", "Dot-path created nested object");
 
-    // INI patcher preserving comments & untouched keys
+    // Patcher de INI preservando comentários e chaves não tocadas
     const fs::path iniPath = tempRoot / L"engine.ini";
     {
         std::ofstream ofs(iniPath);
@@ -275,7 +275,7 @@ void test_backup_journal_and_guardrails(const fs::path& tempRoot) {
         ofs << "MUTATED_SESSION_DATA";
     }
 
-    // Test safe scratch HKCU key backup + restore (cleaned up completely)
+    // Testa backup + restauração segura de uma chave HKCU de rascunho (limpa por completo)
     const std::string scratchKey = "Software\\SplitForgeTestOnly\\UnitTest";
     sf::PatchOperation regOp;
     regOp.regValueName = "TestWidth";
@@ -284,7 +284,7 @@ void test_backup_journal_and_guardrails(const fs::path& tempRoot) {
     sf::TemplateVars tv;
     SF_CHECK(sf::ConfigPatcher::patch_hkcu_registry(scratchKey, {regOp}, tv, journal, &err), "Patch safe scratch HKCU key");
 
-    // Simulate recovery from disk journal (like after crash)
+    // Simula a recuperação a partir do journal em disco (como depois de um crash)
     const int recovered = sf::BackupJournal::recover_pending_journals(journalDir);
     SF_CHECK(recovered == 1, "Recovered 1 pending journal from disk");
 
@@ -293,7 +293,7 @@ void test_backup_journal_and_guardrails(const fs::path& tempRoot) {
     std::getline(ifs, restored);
     SF_CHECK(restored == "ORIGINAL_DATA_123", "Host file content restored identically");
 
-    // Verify scratch HKCU value was deleted (did not exist before) and delete test key
+    // Verifica que o valor HKCU de rascunho foi apagado (não existia antes) e apaga a chave de teste
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SplitForgeTestOnly\\UnitTest", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
         DWORD sz = 0;
@@ -334,13 +334,13 @@ void test_ntfs_workspace_and_safe_cleanup(const fs::path& tempRoot) {
     SF_CHECK(ws.filesCopied >= 1, "Copied mutable Plugins/steam_api64.dll");
     SF_CHECK(fs::exists(ws.gameLinkDir / L"HeavyAssets" / L"huge_pak.bin"), "Junction exposes original HeavyAssets");
 
-    // Mutate copied steam_api64.dll in workspace and verify original is untouched
+    // Altera a steam_api64.dll copiada no workspace e verifica que a original continua intacta
     { std::ofstream(ws.gameLinkDir / L"Plugins" / L"steam_api64.dll", std::ios::trunc) << "GOLDBERG_EMU"; }
     std::string origApiContent;
     { std::ifstream(steamApi) >> origApiContent; }
     SF_CHECK(origApiContent == "ORIG_STEAM_API", "Mutating workspace copy did NOT touch original game file");
 
-    // Write a fake player save inside _profile and cleanup with keepPlayerSaves=true
+    // Grava um save falso de jogador dentro de _profile e faz a limpeza com keepPlayerSaves=true
     const fs::path playerSave = ws.localAppDataLowDir / L"save1.dat";
     { std::ofstream(playerSave) << "PLAYER1_PROGRESS"; }
 
@@ -361,7 +361,7 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
     SF_CHECK(fs::exists(dummyExe), "splitforge_dummy_target.exe exists next to test binary");
     if (!fs::exists(hookDll) || !fs::exists(dummyExe)) return;
 
-    // Enumerate real connected HID gamepads on this host to test real controller isolation!
+    // Enumera os gamepads HID reais conectados neste host para testar o isolamento com controles de verdade!
     sf::DeviceManager devMgr;
     const auto hostGamepads = devMgr.enumerate_hid_gamepads();
     std::cout << "  Detected " << hostGamepads.size() << " real HID gamepad(s) on host:\n";
@@ -386,10 +386,10 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back(L'\0');
 
-    // Hold host mutexes to prove MutexIsolate isolates game mutexes while leaving Local\SplitForge_* untouched
+    // Segura mutexes do host para provar que o MutexIsolate isola os mutexes do jogo sem tocar em Local\SplitForge_*
     HANDLE hHostGameMutex = CreateMutexW(nullptr, FALSE, L"SplitForgeDummySingleInstMutex");
     HANDLE hHostProtMutex = CreateMutexW(nullptr, FALSE, L"Local\\SplitForge_ProtectedCheck");
-    // Ensure clean HKCU state before test
+    // Garante um estado limpo do HKCU antes do teste
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\SplitForge\\VirtualReg\\unit_test_game");
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\SplitForgeDummyVendor");
 
@@ -545,7 +545,7 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
     SF_CHECK(kv["NV_PBUF_REJECT_OK"] == "1", "Hidden NVIDIA NVOpenGLPbuffer window NEVER stole mainHwnd from real game window");
     SF_CHECK(kv["MAX_BLOCK_OK"] == "1", "ShowWindow(SW_MAXIMIZE) blocked and kept window locked to split-screen 640x480");
 
-    // Verify zero host HKCU pollution & exact isolated value under VirtualReg\unit_test_game\P2
+    // Verifica zero poluição no HKCU do host e o valor isolado exato em VirtualReg\unit_test_game\P2
     {
         HKEY hReal = nullptr;
         const LSTATUS rcReal = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SplitForgeDummyVendor\\DummyGame", 0, KEY_READ, &hReal);
@@ -565,11 +565,11 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
         SF_CHECK(rcVirt == ERROR_SUCCESS && val == 1280,
                  "Isolated per-player HKCU VirtualReg key stored TestWidth=1280 cleanly");
 
-        // Cleanup temporary test registry key
+        // Remove a chave temporária de registro do teste
         RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\SplitForge\\VirtualReg\\unit_test_game");
     }
 
-    // Verify auto-detection of gbe_fork ColdClient steamclient64.dll on host
+    // Verifica a detecção automática do steamclient64.dll do ColdClient do gbe_fork no host
     const fs::path autoCc = sf::GameLibrary::autodetect_coldclient_dir();
     if (!autoCc.empty()) {
         const auto ccVal = sf::SteamEmuManager::validate_coldclient_files(autoCc, {});
@@ -589,7 +589,7 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
         }
     }
 
-    // Verify PE export detection against real Sons Of The Forest steam_api64.dll if present
+    // Verifica a detecção de exports do PE contra a steam_api64.dll real do Sons Of The Forest, se existir
     const fs::path sotfApi = L"D:\\SteamLibrary\\steamapps\\common\\Sons Of The Forest\\SonsOfTheForest_Data\\Plugins\\x86_64\\steam_api64.dll";
     std::error_code ec;
     if (fs::exists(sotfApi, ec)) {
@@ -601,7 +601,7 @@ void test_live_dll_injection_and_hooks(const fs::path& tempRoot) {
 void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     std::cout << "-- Test 7: LanNetwork, Remote Friends Invite & disable_lan_only=1 --\n";
 
-    // IPv4 validation
+    // Validação de IPv4
     SF_CHECK(sf::LanNetwork::is_valid_ipv4("127.0.0.1"), "Accepts loopback IPv4");
     SF_CHECK(sf::LanNetwork::is_valid_ipv4("26.15.80.12"), "Accepts Radmin VPN IPv4");
     SF_CHECK(sf::LanNetwork::is_valid_ipv4("100.82.10.5"), "Accepts Tailscale CGNAT IPv4");
@@ -609,7 +609,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     SF_CHECK(!sf::LanNetwork::is_valid_ipv4("192.168.0"), "Rejects incomplete IPv4");
     SF_CHECK(!sf::LanNetwork::is_valid_ipv4("not.an.ip.addr"), "Rejects non-numeric IPv4");
 
-    // Directed subnet broadcast calculation
+    // Cálculo do broadcast direcionado da sub-rede
     SF_CHECK(sf::LanNetwork::compute_ipv4_broadcast("192.168.0.4", 24) == "192.168.0.255",
              "Broadcast for 192.168.0.4/24 is 192.168.0.255");
     SF_CHECK(sf::LanNetwork::compute_ipv4_broadcast("26.15.80.12", 8) == "26.255.255.255",
@@ -617,7 +617,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     SF_CHECK(sf::LanNetwork::compute_ipv4_broadcast("100.64.12.9", 10) == "100.127.255.255",
              "Broadcast for Tailscale 100.64.12.9/10 is 100.127.255.255");
 
-    // 1-click Invite Code encode/decode
+    // Codificação/decodificação do código de convite de 1 clique
     sf::InviteCode inv;
     inv.hostIp        = "26.45.12.88";
     inv.port          = 47584;
@@ -632,7 +632,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     SF_CHECK(!sf::LanNetwork::decode_invite_code("SF2|1.2.3.4|47584|4", decoded), "Rejects unknown invite version");
     SF_CHECK(!sf::LanNetwork::decode_invite_code("SF1|999.0.0.1|47584|4", decoded), "Rejects invalid IP in invite");
 
-    // Multi-target broadcast builder deduplication
+    // Remoção de duplicatas no montador de broadcast para vários destinos
     sf::NetworkAdapterInfo lanAd;
     lanAd.friendlyName  = "Ethernet";
     lanAd.ipv4          = "192.168.0.4";
@@ -653,13 +653,13 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     SF_CHECK(std::find(targets.begin(), targets.end(), "26.255.255.255") != targets.end(),
              "Broadcast list includes VPN directed broadcast");
 
-    // Read-only enumeration of host IPv4 adapters does not crash and returns valid IPs
+    // A enumeração somente leitura dos adaptadores IPv4 do host não trava e retorna IPs válidos
     const auto hostAdapters = sf::LanNetwork::enumerate_ipv4_adapters();
     for (const auto& a : hostAdapters) {
         SF_CHECK(sf::LanNetwork::is_valid_ipv4(a.ipv4), "Host adapter IPv4 is valid: " + a.ipv4);
     }
 
-    // Verify WorkspaceBuilder OnlineFix exclusion when excludeOnlineFix=true
+    // Verifica a exclusão do OnlineFix no WorkspaceBuilder quando excludeOnlineFix=true
     const fs::path ofGameDir = tempRoot / L"MockPeak";
     fs::create_directories(ofGameDir);
     const fs::path ofExe = ofGameDir / L"MockPeak.exe";
@@ -680,7 +680,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
     SF_CHECK(!fs::exists(ofWs.gameLinkDir / L"winmm.dll"), "winmm.dll proxy excluded from isolated instance");
     SF_CHECK(fs::exists(ofDll) && fs::exists(ofWinmm), "Original OnlineFix files untouched in source folder");
 
-    // Verify SteamEmuManager writes disable_lan_only=1 and remote friend IP into custom_broadcasts.txt
+    // Verifica que o SteamEmuManager grava disable_lan_only=1 e o IP do amigo remoto em custom_broadcasts.txt
     const fs::path autoCc = sf::GameLibrary::autodetect_coldclient_dir();
     if (!autoCc.empty()) {
         sf::AppSettings st;
@@ -727,7 +727,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
                  "configs.user.ini records offset-shifted SteamID for remote friend PC");
     }
 
-    // Verify bundled PEAK and Sons Of The Forest profiles load with allowExternalInternet=true
+    // Verifica que os perfis embutidos do PEAK e do Sons Of The Forest carregam com allowExternalInternet=true
     const fs::path exeDir = get_exe_dir();
     sf::GameProfile peakProf;
     if (fs::exists(exeDir / L"profiles" / L"peak.json")) {
@@ -760,7 +760,7 @@ void test_lan_network_and_remote_friends(const fs::path& tempRoot) {
 void test_fast_library_cache_and_parallel_journal(const fs::path& tempRoot) {
     std::cout << "-- Test 9: Fast Library Cache, Pruned Scan, Settings & Thread-Safe BackupJournal --\n";
 
-    // 1. Settings persistence for simultaneousLaunch & uiScalePercent
+    // 1. Persistência das configurações simultaneousLaunch e uiScalePercent
     const fs::path setPath = tempRoot / L"test_settings.json";
     sf::GameLibrary lib;
     sf::AppSettings stIn;
@@ -773,7 +773,7 @@ void test_fast_library_cache_and_parallel_journal(const fs::path& tempRoot) {
     SF_CHECK(stOut.simultaneousLaunch == true && stOut.uiScalePercent == 125,
              "Round-tripped simultaneousLaunch=true and uiScalePercent=125");
 
-    // 2. Fast Unity O(1) probe + pruned scan + persistent library_cache.json round-trip
+    // 2. Sondagem rápida O(1) do Unity + varredura podada + ida e volta do library_cache.json persistente
     const fs::path customRoot = tempRoot / L"MockCustomGames";
     const fs::path mockGame   = customRoot / L"FastUnityCoop";
     fs::create_directories(mockGame / L"FastUnityCoop_Data" / L"Plugins" / L"x86_64");
@@ -784,7 +784,7 @@ void test_fast_library_cache_and_parallel_journal(const fs::path& tempRoot) {
     { std::ofstream(mockGame / L"FastUnityCoop_Data" / L"Plugins" / L"x86_64" / L"steam_api64.dll") << "API"; }
     { std::ofstream(mockGame / L"FastUnityCoop_Data" / L"Managed" / L"Photon3Unity3D.dll") << "PHOTON"; }
 
-    // 2b. Verify IL2CPP global-metadata.dat auto-detection (no Managed/*.dll folder!)
+    // 2b. Verifica a detecção automática do global-metadata.dat do IL2CPP (sem pasta Managed/*.dll!)
     const fs::path mockIl2 = customRoot / L"MockIl2CppCoop";
     fs::create_directories(mockIl2 / L"MockIl2CppCoop_Data" / L"il2cpp_data" / L"Metadata");
     write_minimal_pe_exe(mockIl2 / L"MockIl2CppCoop.exe", true, 4096);
@@ -824,7 +824,7 @@ void test_fast_library_cache_and_parallel_journal(const fs::path& tempRoot) {
     SF_CHECK(foundFast2 && pass2.size() == pass1.size(),
              "Cached library_cache.json reload matched full scan in " + std::to_string(tCacheMs) + " ms");
 
-    // 3. Thread-safe BackupJournal under 4 concurrent worker threads (simulating parallel instance prep!)
+    // 3. BackupJournal thread-safe com 4 threads de trabalho simultâneas (simulando a preparação paralela das instâncias!)
     const fs::path parDir = tempRoot / L"ParallelJournalFiles";
     fs::create_directories(parDir);
     std::vector<fs::path> parFiles;
@@ -862,7 +862,7 @@ void test_fast_library_cache_and_parallel_journal(const fs::path& tempRoot) {
 void test_photon_crypto_protocol_and_live_server() {
     std::cout << "-- Test 8: Embedded Photon Crypto (Oakley768/AES-256), Protocol18/16 & Live UDP Server --\n";
 
-    // 1. Two-party OakleyPrime768 Diffie-Hellman + AES-256-CBC/PKCS7 round-trip
+    // 1. Diffie-Hellman OakleyPrime768 entre duas partes + ida e volta de AES-256-CBC/PKCS7
     const auto& prime = sf::photon::oakley_prime_768_be();
     const std::vector<uint8_t> gen{sf::photon::kOakleyGenerator};
     const std::vector<uint8_t> clientSec = {0x5A,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xAA,0xBB,0xCC,0xDD,0xEE,0xFF,0x12,0x34,0x56,0x78};
@@ -885,7 +885,7 @@ void test_photon_crypto_protocol_and_live_server() {
     SF_CHECK(srvCrypto.decrypt(cipher.data(), cipher.size(), decrypted), "Server AES-256-CBC decryption succeeded");
     SF_CHECK(std::string(decrypted.begin(), decrypted.end()) == plainStr, "Decrypted payload matches plaintext byte-for-byte");
 
-    // 2. Protocol18 & Protocol16 round-trip with complex types including slim CustomType (Unity Vector3) & bit-packed BoolArray
+    // 2. Ida e volta do Protocol18 e Protocol16 com tipos complexos, incluindo CustomType enxuto (Vector3 do Unity) e BoolArray compactado em bits
     for (auto ver : {sf::photon::ProtocolVersion::V18, sf::photon::ProtocolVersion::V16}) {
         sf::photon::OperationRequest req;
         req.opCode = 253;
@@ -894,8 +894,8 @@ void test_photon_crypto_protocol_and_live_server() {
         req.params[3] = sf::photon::PhotonValue::make_i32(42);
         req.params[4] = sf::photon::PhotonValue::make_bool(true);
         req.params[5] = sf::photon::PhotonValue::make_float(3.5f);
-        req.params[6] = sf::photon::PhotonValue::make_custom('V', {1,2,3,4,5,6,7,8,9,10,11,12});  // Unity Vector3 (<100 slim in P18!)
-        req.params[7] = sf::photon::PhotonValue::make_custom(200, {0xAA, 0xBB, 0xCC});             // Non-slim CustomType (>=100)
+        req.params[6] = sf::photon::PhotonValue::make_custom('V', {1,2,3,4,5,6,7,8,9,10,11,12});  // Vector3 do Unity (<100, enxuto no P18!)
+        req.params[7] = sf::photon::PhotonValue::make_custom(200, {0xAA, 0xBB, 0xCC});             // CustomType não enxuto (>=100)
         sf::photon::PhotonValue bArr;
         bArr.kind = sf::photon::ValueKind::BoolArray;
         bArr.boolArr = {true, false, true, true, false, false, true, false, true, true, false};
@@ -920,7 +920,7 @@ void test_photon_crypto_protocol_and_live_server() {
                  std::string("All complex types round-tripped losslessly in Protocol ") + std::to_string(static_cast<int>(ver)));
     }
 
-    // Init & InitV3 detection
+    // Detecção de Init e InitV3
     const uint8_t initV18[16] = {0xF3, 0x00, 1, 8, 0, 4, 1, 0, 0, 'a','p','p','1',0,0,0};
     sf::photon::InitInfo ii{};
     SF_CHECK(sf::photon::parse_init_message(initV18, sizeof(initV18), ii) && ii.version == sf::photon::ProtocolVersion::V18 && ii.appId == "app1",
@@ -929,7 +929,7 @@ void test_photon_crypto_protocol_and_live_server() {
     SF_CHECK(sf::photon::parse_init_message(initV3, sizeof(initV3), ii) && ii.isV3 && ii.version == sf::photon::ProtocolVersion::V18 && ii.appId == "peak",
              "Parsed InitV3 (0xF5) V18 + AppId");
 
-    // 3. Live 2-Client UDP End-to-End Test against Embedded PhotonLocalServer (ports 15058/15055/15056)
+    // 3. Teste ponta a ponta ao vivo com 2 clientes UDP contra o PhotonLocalServer embutido (portas 15058/15055/15056)
     sf::photon::PhotonLocalServer srv;
     sf::photon::PhotonServerConfig pcfg;
     pcfg.nameServerPort   = 15058;
@@ -987,7 +987,7 @@ void test_photon_crypto_protocol_and_live_server() {
                    reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
         }
 
-        // Waits for next non-ACK ENet command payload (or CT_VERIFYCONNECT)
+        // Espera o próximo payload de comando ENet que não seja ACK (ou CT_VERIFYCONNECT)
         bool recv_next(uint8_t& outCmdType, std::vector<uint8_t>& outPayload) {
             uint8_t rx[4096]{};
             for (int tries = 0; tries < 10; ++tries) {
@@ -995,7 +995,7 @@ void test_photon_crypto_protocol_and_live_server() {
                 if (n < 24) return false;
                 const uint8_t ct = rx[12];
                 const uint32_t clen = (uint32_t(rx[16])<<24)|(uint32_t(rx[17])<<16)|(uint32_t(rx[18])<<8)|rx[19];
-                if (ct == 1) continue;  // skip CT_ACK
+                if (ct == 1) continue;  // pula CT_ACK
                 outCmdType = ct;
                 if (clen >= 12 && static_cast<int>(12 + clen) <= n) {
                     outPayload.assign(rx + 24, rx + 12 + clen);
@@ -1013,7 +1013,7 @@ void test_photon_crypto_protocol_and_live_server() {
             uint8_t ct = 0; std::vector<uint8_t> p;
             if (!recv_next(ct, p) || ct != 3 || p.size() < 2) return false;
             peerId = static_cast<uint16_t>((p[0] << 8) | p[1]);
-            // Send Init (V18, appId="peak-test")
+            // Envia Init (V18, appId="peak-test")
             std::vector<uint8_t> init(41, 0);
             init[0] = 0xF3; init[1] = 0x00; init[2] = 1; init[3] = 8;
             std::memcpy(init.data() + 9, "peak-test", 9);
@@ -1069,7 +1069,7 @@ void test_photon_crypto_protocol_and_live_server() {
         }
     };
 
-    // 3a. Verify RegionPinger 0x7D instant echo on MasterServer port 15055
+    // 3a. Verifica o eco instantâneo 0x7D do RegionPinger na porta 15055 do MasterServer
     {
         MiniClient pingC;
         pingC.open(15055);
@@ -1082,13 +1082,13 @@ void test_photon_crypto_protocol_and_live_server() {
         pingC.close();
     }
 
-    // 3b. NameServer (15058): Connect -> Init -> DH Oakley768 -> Encrypted OpAuthenticate(fake Steam ticket) -> ReturnCode 0!
+    // 3b. NameServer (15058): Connect -> Init -> DH Oakley768 -> OpAuthenticate criptografado (ticket falso do Steam) -> ReturnCode 0!
     std::string tokenP1;
     {
         MiniClient ns;
         SF_CHECK(ns.open(15058) && ns.connect_and_init(), "Client connected & initialized against embedded NameServer :15058");
 
-        // Diffie-Hellman InternalOperationRequest OpCode 0
+        // InternalOperationRequest do Diffie-Hellman, OpCode 0
         sf::photon::OperationRequest dhReq;
         dhReq.opCode = 0;
         dhReq.params[1] = sf::photon::PhotonValue::make_bytes(clientPub);
@@ -1100,7 +1100,7 @@ void test_photon_crypto_protocol_and_live_server() {
         sf::photon::sha256_bytes(shared.data(), shared.size(), ns.aesKey);
         ns.encrypted = true;
 
-        // Encrypted OpAuthenticate (230) with fake Goldberg Steam ticket (the exact call that got 32755 on Photon Cloud!)
+        // OpAuthenticate (230) criptografado com ticket falso do Steam do Goldberg (a chamada exata que retornava 32755 no Photon Cloud!)
         sf::photon::OperationRequest authReq;
         authReq.opCode = 230;
         authReq.params[224] = sf::photon::PhotonValue::make_string("peak-test");
@@ -1120,7 +1120,7 @@ void test_photon_crypto_protocol_and_live_server() {
         ns.close();
     }
 
-    // 3c. GameServer (15056): P1 creates room + caches PUN2 Instantiate(Vector3) -> P2 joins and receives EvJoin + replayed Vector3!
+    // 3c. GameServer (15056): P1 cria a sala + guarda em cache o Instantiate(Vector3) do PUN2 -> P2 entra e recebe EvJoin + o Vector3 reenviado!
     {
         MiniClient p1, p2;
         SF_CHECK(p1.open(15056) && p1.connect_and_init(), "P1 connected to embedded GameServer :15056");
@@ -1146,16 +1146,16 @@ void test_photon_crypto_protocol_and_live_server() {
         sf::photon::EventData evJoin1;
         SF_CHECK(p1.recv_event(evJoin1) && evJoin1.code == 255, "P1 received EvJoin (255)");
 
-        // P1 raises cached PUN2 Instantiate event (code 202, Cache=AddToRoomCache=4) with CustomType Vector3
+        // P1 dispara o evento Instantiate do PUN2 em cache (código 202, Cache=AddToRoomCache=4) com CustomType Vector3
         sf::photon::OperationRequest re;
         re.opCode = 253;
         re.params[244] = sf::photon::PhotonValue::make_byte(202);
         re.params[247] = sf::photon::PhotonValue::make_byte(4);  // AddToRoomCache
-        re.params[246] = sf::photon::PhotonValue::make_byte(0);  // Others
+        re.params[246] = sf::photon::PhotonValue::make_byte(0);  // Os outros
         re.params[245] = sf::photon::PhotonValue::make_custom('V', {0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80,0x90,0xA0,0xB0,0xC0});
         p1.send_op(2, re);
 
-        // P2 joins "PEAK_ROOM"
+        // P2 entra em "PEAK_ROOM"
         sf::photon::OperationRequest jg;
         jg.opCode = 226; jg.params[255] = sf::photon::PhotonValue::make_string("PEAK_ROOM");
         p2.send_op(2, jg);
@@ -1175,7 +1175,7 @@ void test_photon_crypto_protocol_and_live_server() {
         p2.close();
     }
 
-    // 3d. Photon TCP Transport Test (0xF0 Ping + 0xFB Framing + Init + OpAuthenticate -> 127.0.0.1:14530)
+    // 3d. Teste do transporte TCP do Photon (Ping 0xF0 + enquadramento 0xFB + Init + OpAuthenticate -> 127.0.0.1:14530)
     {
         SOCKET ts = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         DWORD toMs = 1500;
@@ -1187,7 +1187,7 @@ void test_photon_crypto_protocol_and_live_server() {
         const bool connOk = (ts != INVALID_SOCKET && connect(ts, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
         SF_CHECK(connOk, "Connected TCP Photon client to embedded NameServer :14533");
         if (connOk) {
-            // 5-byte TCP Ping -> expect 9-byte Pong echoing client time bytes
+            // Ping TCP de 5 bytes -> espera Pong de 9 bytes ecoando os bytes de horário do cliente
             const uint8_t ping5[5] = {0xF0, 0x11, 0x22, 0x33, 0x44};
             send(ts, reinterpret_cast<const char*>(ping5), 5, 0);
             uint8_t pong9[9]{};
@@ -1216,7 +1216,7 @@ void test_photon_crypto_protocol_and_live_server() {
                 return true;
             };
 
-            // Send Init (V18)
+            // Envia Init (V18)
             std::vector<uint8_t> init(41, 0);
             init[0] = 0xF3; init[1] = 0x00; init[2] = 1; init[3] = 8;
             std::memcpy(init.data() + 9, "tcp-game", 8);
@@ -1225,7 +1225,7 @@ void test_photon_crypto_protocol_and_live_server() {
             SF_CHECK(recv_tcp_frame(initResp) && initResp.size() >= 3 && initResp[0] == 0xF3 && initResp[1] == 0x01,
                      "Photon TCP NameServer returned 0xFB-framed InitResponse");
 
-            // Send OpAuthenticate (230) -> expect ReturnCode 0 + TCP MasterServer 127.0.0.1:14530
+            // Envia OpAuthenticate (230) -> espera ReturnCode 0 + MasterServer TCP 127.0.0.1:14530
             sf::photon::OperationRequest auth;
             auth.opCode = 230;
             auth.params[224] = sf::photon::PhotonValue::make_string("tcp-game");
@@ -1262,7 +1262,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
     const fs::path ownRtDir = binDir / L"runtime" / L"steam";
 
-    // 1. Verify SplitForge finds its OWN portable runtime\steam without any third-party folder
+    // 1. Verifica que o SplitForge encontra o SEU PRÓPRIO runtime\steam portátil sem nenhuma pasta de terceiros
     const fs::path autoDir = sf::GameLibrary::autodetect_coldclient_dir();
     SF_CHECK(autoDir == ownRtDir && fs::exists(ownRtDir / L"steamclient64.dll"),
              "autodetect_coldclient_dir resolved directly to SplitForge's own portable runtime\\steam");
@@ -1273,7 +1273,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     SF_CHECK(!rtVal.resolvedDll32.empty() && fs::exists(rtVal.resolvedDll32),
              "32-bit companion steamclient.dll also packaged inside runtime\\steam");
 
-    // 2. Verify automatic settings.json migration away from legacy NucleusApp paths
+    // 2. Verifica a migração automática do settings.json para longe dos caminhos legados do NucleusApp
     const fs::path migPath = tempRoot / L"legacy_settings_migration.json";
     {
         std::ofstream ofs(migPath);
@@ -1287,9 +1287,9 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     SF_CHECK(sf::to_lower_ascii(sf::wide_to_utf8(migrated.goldbergDir.wstring())).find("nucleusapp") == std::string::npos,
              "Legacy NucleusApp goldberg_dir cleared cleanly during migration");
 
-    // 3. Deploy 2 isolated player instances (Player 1 & Player 2) using ONLY built-in runtime\steam
+    // 3. Implanta 2 instâncias isoladas de jogador (Jogador 1 e Jogador 2) usando SÓ o runtime\steam embutido
     sf::AppSettings liveSettings{};
-    liveSettings.coldClientDir.clear();   // Prove zero external config needed!
+    liveSettings.coldClientDir.clear();   // Prova que não é preciso nenhuma configuração externa!
     liveSettings.goldbergDir.clear();
     liveSettings.autoBroadcastLocalSubnets = true;
 
@@ -1298,7 +1298,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     liveProf.steamAppId                     = 480;
     liveProf.steamEmu.enabled               = true;
     liveProf.steamEmu.mode                  = "coldclient";
-    liveProf.steamEmu.listenPortBase        = 47684;  // Dedicated test port so real games never collide
+    liveProf.steamEmu.listenPortBase        = 47684;  // Porta de teste dedicada para que jogos reais nunca colidam
     liveProf.steamEmu.allowExternalInternet = true;
     liveProf.steamEmu.customBroadcasts      = {"127.0.0.1", "255.255.255.255"};
 
@@ -1343,7 +1343,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     SF_CHECK(allDeployed, "Deployed both Player 1 & Player 2 isolated ColdClient workspaces from built-in runtime\\steam");
     if (!allDeployed) return;
 
-    // 4. Launch BOTH processes suspended, inject splitforge_hook64.dll, then resume simultaneously!
+    // 4. Inicia OS DOIS processos suspensos, injeta splitforge_hook64.dll e depois retoma ao mesmo tempo!
     bool allLaunched = true;
     for (int i = 0; i < 2; ++i) {
         const std::wstring role = (i == 0) ? L"host" : L"guest";
@@ -1410,7 +1410,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
     };
 
     if (allLaunched) {
-        // Simultaneous burst resume!
+        // Retomada simultânea em rajada!
         for (int i = 0; i < 2; ++i) {
             ResumeThread(players[i].pi.hThread);
         }
@@ -1460,7 +1460,7 @@ void test_self_contained_runtime_and_live_steam_lan_multiplayer(const fs::path& 
 void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
     std::cout << "-- Test 11: SplitForge DirectNet (Zero-VPN Host-as-Server: STUN/UPnP/IPv6 + AES-256 Tunnel + Live Steam LAN & Photon) --\n";
 
-    // 11A. Invite codec (SF2 / SFP), CGNAT detection & real non-destructive network probe
+    // 11A. Codec de convite (SF2 / SFP), detecção de CGNAT e sondagem de rede real e não destrutiva
     SF_CHECK(sf::DirectNat::is_cgnat_ipv4("100.110.59.248"), "Detected RFC 6598 ISP CGNAT IPv4 (100.64.0.0/10)");
     SF_CHECK(!sf::DirectNat::is_cgnat_ipv4("177.37.236.79"), "Public IPv4 not falsely flagged as CGNAT");
 
@@ -1498,7 +1498,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
               << ", UPnP=" << (liveProbe.upnp.found ? liveProbe.upnp.gatewayName : "none") << ")\n";
     SF_CHECK(!liveProbe.localLanIpv4.empty(), "Real network probe detected primary LAN IPv4 (" + liveProbe.localLanIpv4 + ")");
 
-    // 11B. Wire crypto (AES-256-CBC random IV + Encrypt-then-MAC HMAC-SHA256) + tamper rejection
+    // 11B. Criptografia de transporte (AES-256-CBC com IV aleatório + Encrypt-then-MAC HMAC-SHA256) + rejeição de adulteração
     std::array<uint8_t, 32> encK{}, macK{};
     SF_CHECK(sf::direct_crypto_derive_keys(inv.sessionKeyHex, encK, macK), "Derived AES-256 + HMAC-SHA256 session keys");
     const std::string secretMsg = "SplitForge_DirectNet_ZeroVPN_Payload_Check_987654321";
@@ -1519,22 +1519,22 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
     SF_CHECK(!sf::direct_crypto_open(encK, macK, badMac.data(), badMac.size(), outType, opened),
              "Tampered HMAC tag rejected immediately");
 
-    // 11C. Start REAL Host DirectTunnel & Guest DirectTunnel on COMPLETELY ISOLATED Steam ports (47701 vs 47702!)
-    //      so P1 and P2 CANNOT talk directly on localhost — 100% of packets MUST traverse our encrypted DirectTunnel!
+    // 11C. Inicia DirectTunnel REAIS de host e de convidado em portas do Steam TOTALMENTE ISOLADAS (47701 vs 47702!)
+    //      para que P1 e P2 NÃO CONSIGAM conversar direto em localhost — 100% dos pacotes PRECISAM passar pelo nosso DirectTunnel criptografado!
     sf::DirectTunnel hostTunnel, guestTunnel;
     sf::DirectTunnelConfig hcfg;
-    hcfg.tunnelPort             = 0;        // ephemeral
-    hcfg.steamPort              = 47701;    // Host Steam port
+    hcfg.tunnelPort             = 0;        // efêmera
+    hcfg.steamPort              = 47701;    // Porta do Steam do host
     hcfg.photonNamePort         = 15158;
     hcfg.photonMasterPort       = 15155;
     hcfg.photonGamePort         = 15156;
     hcfg.photonTcpNamePort      = 14633;
     hcfg.photonTcpMasterPort    = 14630;
     hcfg.photonTcpGamePort      = 14631;
-    hcfg.gamePort               = 47856;    // Test direct TCP/UDP game port (like Valheim)
-    hcfg.probeExternalNat       = false;    // Loopback IPv6 [::1] + IPv4 127.0.0.1 proof
+    hcfg.gamePort               = 47856;    // Testa uma porta direta de jogo TCP/UDP (como no Valheim)
+    hcfg.probeExternalNat       = false;    // Prova de loopback IPv6 [::1] + IPv4 127.0.0.1
     hcfg.tryUpnpMap             = false;
-    hcfg.deliverLocalBroadcast  = false;    // Strict: deliver ONLY via 127.0.0.1 targeted port
+    hcfg.deliverLocalBroadcast  = false;    // Estrito: entregar SOMENTE via porta-alvo em 127.0.0.1
 
     std::string dtErr;
     SF_CHECK(hostTunnel.start_host(hcfg, &dtErr), "Started DirectNet Host PC Server: " + dtErr);
@@ -1543,7 +1543,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
     SF_CHECK(sf::DirectNat::decode_direct_invite(hs0.inviteCode, hostInv), "Host generated valid SF2 invite code");
 
     sf::DirectTunnelConfig gcfg;
-    gcfg.steamPort              = 47702;    // DIFFERENT Steam port on Guest (proves ZERO localhost crosstalk!)
+    gcfg.steamPort              = 47702;    // Porta Steam DIFERENTE no Guest (prova ZERO interferência via localhost!)
     gcfg.photonNamePort         = 15158;
     gcfg.photonMasterPort       = 15155;
     gcfg.photonGamePort         = 15156;
@@ -1558,7 +1558,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
 
     SF_CHECK(guestTunnel.start_guest(hostInv, gcfg, &dtErr), "Started DirectNet Guest connecting to Host SF2: " + dtErr);
 
-    // Wait up to 3s for authenticated encrypted handshake (over IPv6 [::1] or IPv4)
+    // Aguarda até 3s pelo handshake autenticado e criptografado (via IPv6 [::1] ou IPv4)
     bool tunnelConnected = false;
     for (int i = 0; i < 60; ++i) {
         const auto gs = guestTunnel.get_status();
@@ -1572,7 +1572,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
     const auto gsConn = guestTunnel.get_status();
     SF_CHECK(tunnelConnected, "Guest authenticated & connected directly over encrypted DirectTunnel (" + gsConn.activeTransport + ")");
 
-    // 11C-2. Prove 32 KB lossless bidirectional TCP stream multiplexing over the single encrypted UDP tunnel!
+    // 11C-2. Prova multiplexação de stream TCP bidirecional de 32 KB sem perdas pelo único túnel UDP criptografado!
     if (tunnelConnected) {
         SOCKET echoListen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         BOOL reuse = TRUE;
@@ -1605,7 +1605,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
                 closesocket(echoListen);
             });
 
-            // Guest connects to 127.10.0.1:47856 -> travels through encrypted UDP DirectTunnel -> Host 127.0.0.1:47856!
+            // Guest conecta em 127.10.0.1:47856 -> passa pelo DirectTunnel UDP criptografado -> Host 127.0.0.1:47856!
             SOCKET cli = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             DWORD to = 4000;
             setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
@@ -1643,8 +1643,8 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
         }
     }
 
-    // 11D. ULTIMATE LIVE PROOF: TWO REAL steamclient64.dll PROCESSES ON DIFFERENT ISOLATED PORTS (47701 vs 47702)
-    //      CREATING, DISCOVERING, AND JOINING A REAL STEAMWORKS LOBBY EXCLUSIVELY THROUGH ENCRYPTED DIRECTNET!
+    // 11D. PROVA AO VIVO DEFINITIVA: DOIS PROCESSOS steamclient64.dll REAIS EM PORTAS ISOLADAS DIFERENTES (47701 vs 47702)
+    //      CRIANDO, DESCOBRINDO E ENTRANDO NUM LOBBY STEAMWORKS REAL EXCLUSIVAMENTE PELA DIRECTNET CRIPTOGRAFADA!
     if (tunnelConnected) {
         wchar_t selfBuf[MAX_PATH * 2]{};
         GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
@@ -1675,13 +1675,13 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
         dp[0].name          = "DirectHostP1";
         dp[0].steamPort     = 47701;
         dp[0].ctrlPort      = hostTunnel.control_rpc_port();
-        dp[0].peerVirtualIp = "127.10.0.2";  // ONLY Host DirectTunnel virtual IP for Guest!
+        dp[0].peerVirtualIp = "127.10.0.2";  // SOMENTE o IP virtual do DirectTunnel do Host para o Guest!
 
         dp[1].steamId       = 76561198000000105ULL;
         dp[1].name          = "RemoteFriendP2";
-        dp[1].steamPort     = 47702;         // DIFFERENT port so direct localhost discovery is IMPOSSIBLE!
+        dp[1].steamPort     = 47702;         // Porta DIFERENTE para que a descoberta direta via localhost seja IMPOSSÍVEL!
         dp[1].ctrlPort      = guestTunnel.control_rpc_port();
-        dp[1].peerVirtualIp = "127.10.0.1";  // ONLY Guest DirectTunnel virtual IP for Host!
+        dp[1].peerVirtualIp = "127.10.0.1";  // SOMENTE o IP virtual do DirectTunnel do Guest para o Host!
 
         bool deployed = true;
         for (int i = 0; i < 2; ++i) {
@@ -1809,7 +1809,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
             cleanup_dp(true);
         }
 
-        // 11E. Live Photon Client authenticating & receiving 127.10.0.1:15155 EXCLUSIVELY across encrypted DirectTunnel!
+        // 11E. Cliente Photon ao vivo autenticando e recebendo 127.10.0.1:15155 EXCLUSIVAMENTE pelo DirectTunnel criptografado!
         sf::photon::PhotonLocalServer photonSrv;
         sf::photon::PhotonServerConfig pcfg;
         pcfg.nameServerPort   = 15158;
@@ -1822,7 +1822,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
         std::string pErr;
         SF_CHECK(photonSrv.start(pcfg, &pErr), "Started Host PhotonLocalServer for DirectNet remote-friend proof: " + pErr);
         if (photonSrv.is_running()) {
-            // Connect Guest Photon TCP client to 127.10.0.1:14633 -> traverses encrypted DirectTunnel -> Host 127.0.0.1:14633!
+            // Conecta o cliente TCP Photon do Guest em 127.10.0.1:14633 -> atravessa o DirectTunnel criptografado -> Host 127.0.0.1:14633!
             SOCKET ts = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             DWORD toMs = 2500;
             setsockopt(ts, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&toMs), sizeof(toMs));
@@ -1842,7 +1842,7 @@ void test_directnet_zero_vpn_end_to_end_proof(const fs::path& tempRoot) {
             }
             if (ts != INVALID_SOCKET) closesocket(ts);
 
-            // Also verify Photon UDP 0x7D RegionPinger echo through Guest 127.10.0.1:15155 -> DirectTunnel -> Host 15155!
+            // Também verifica o eco UDP 0x7D do RegionPinger do Photon via Guest 127.10.0.1:15155 -> DirectTunnel -> Host 15155!
             SOCKET us = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             setsockopt(us, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&toMs), sizeof(toMs));
             sockaddr_in ua{};
@@ -1879,7 +1879,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     const fs::path common  = mockLib / L"steamapps" / L"common";
     fs::create_directories(common);
 
-    // 12A. Ghost uninstalled folders (0-byte modengine2_launcher.exe & 85KB tokeer_launcher.exe) MUST be rejected!
+    // 12A. Pastas fantasmas desinstaladas (modengine2_launcher.exe com 0 byte e tokeer_launcher.exe com 85KB) DEVEM ser rejeitadas!
     const fs::path ghostElden = common / L"ELDEN RING";
     fs::create_directories(ghostElden / L"Game");
     { std::ofstream(ghostElden / L"Game" / L"modengine2_launcher.exe", std::ios::binary); }  // 0 bytes!
@@ -1892,7 +1892,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     SF_CHECK(sf::pick_main_executable(ghostWukong).empty(),
              "Rejected leftover uninstalled BlackMythWukong tokeer_launcher.exe");
 
-    // Uninstalled .acf (StateFlags=2, missing bit 4 StateFullyInstalled) MUST be rejected!
+    // .acf desinstalado (StateFlags=2, sem o bit 4 StateFullyInstalled) DEVE ser rejeitado!
     const fs::path uninstDir = common / L"UninstalledGame";
     write_minimal_pe_exe(uninstDir / L"UninstalledGame.exe", true, 4096);
     const fs::path uninstAcf = mockLib / L"steamapps" / L"appmanifest_999999.acf";
@@ -1905,7 +1905,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     SF_CHECK(!sf::GameLibrary::parse_app_manifest_acf(uninstAcf, mockLib, ghostEnt),
              "Rejected Steam ACF manifest with StateFlags=2 (not fully installed)");
 
-    // 12B. Counter-Strike 2 regression: cfg\RobloxPlayerInstaller & vconsole2 MUST NEVER beat game\bin\win64\cs2.exe!
+    // 12B. Regressão do Counter-Strike 2: cfg\RobloxPlayerInstaller e vconsole2 NUNCA podem vencer game\bin\win64\cs2.exe!
     const fs::path mockCs2 = common / L"Counter-Strike Global Offensive";
     write_minimal_pe_exe(mockCs2 / L"game" / L"csgo" / L"cfg" / L"RobloxPlayerInstaller-DPHCRPP2HQ.exe", true, 65536);
     write_minimal_pe_exe(mockCs2 / L"game" / L"bin" / L"win64" / L"vconsole2.exe", true, 49152);
@@ -1914,7 +1914,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     SF_CHECK(sf::to_lower_ascii(sf::wide_to_utf8(cs2Picked.filename().wstring())) == "cs2.exe",
              "CS2 picked game\\bin\\win64\\cs2.exe instead of RobloxPlayerInstaller or vconsole2");
 
-    // 12C. Steam 2025/2026 hashed librarycache\<appId>\<40-hex>\ art resolver (logo, hero, header, 32x32 icon, NO blur, NO 480)
+    // 12C. Resolvedor de arte do librarycache\<appId>\<40-hex>\ com hash do Steam 2025/2026 (logo, hero, header, ícone 32x32, SEM blur, SEM 480)
     const fs::path mockCache = tempRoot / L"MockLibraryCache";
     const fs::path app352    = mockCache / L"3527290";
     fs::create_directories(app352 / L"d75184257596a3d2b402c58db0ef28844804e952");
@@ -1941,7 +1941,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     SF_CHECK(art480.heroPath.empty() && art480.logoPath.empty() && art480.iconPath.empty(),
              "Blocked Spacewar AppID 480 from ever loading wrong Steam art");
 
-    // 12D. External downloaded games: Black Ops 2 (t6mp/t6zm), DB Sparking (Unreal + OnlineFix.ini RealAppId), Xbox/Game Pass
+    // 12D. Jogos externos baixados: Black Ops 2 (t6mp/t6zm), DB Sparking (Unreal + OnlineFix.ini RealAppId), Xbox/Game Pass
     const fs::path extRoot = tempRoot / L"MockExternalDownloads";
     const fs::path mockBo2 = extRoot / L"Call of Duty Black Ops II";
     fs::create_directories(mockBo2 / L"zone" / L"all");
@@ -1984,7 +1984,7 @@ void test_library_hygiene_art_and_external_discovery(const fs::path& tempRoot) {
     SF_CHECK(sf::to_lower_ascii(sf::wide_to_utf8(xboxExe.filename().wstring())) == "robloxplayerbeta.exe",
              "Xbox/Game Pass layout descended into Content\\ and picked RobloxPlayerBeta.exe (skipped gamelaunchhelper)");
 
-    // 12E. Direct single-game customScanFolder (+ Pasta directly on Black Ops 2) & hiddenGameIds filtering
+    // 12E. customScanFolder direto de jogo único (+ Pasta direto no Black Ops 2) e filtragem de hiddenGameIds
     sf::GameLibrary lib;
     sf::AppSettings st;
     st.autoScanExternalGames = false;
@@ -2053,7 +2053,7 @@ void write_pe_with_sections(const fs::path& p, bool hasBindEp) {
 void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
     std::cout << "-- Test 13: SteamStub (.bind) Detection, Safe In-Place Workspace & RedpointEOS Detection --\n";
 
-    // 13A. Synthetic PE .bind detection vs clean .text PE
+    // 13A. Detecção de .bind em PE sintético vs PE limpo só com .text
     const fs::path cleanExe = tempRoot / L"CleanGame" / L"CleanGame.exe";
     const fs::path stubDir  = tempRoot / L"StubEosGame";
     const fs::path stubExe  = stubDir / L"StubEosGame" / L"Binaries" / L"Win64" / L"StubEosGame-Win64-Shipping.exe";
@@ -2069,7 +2069,7 @@ void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
     SF_CHECK(!sf::detect_steamstub_drm(cleanExe), "Clean .text PE is NOT flagged as SteamStub DRM");
     SF_CHECK(sf::detect_steamstub_drm(stubExe), "PE with EP inside .bind section IS detected as SteamStub DRM");
 
-    // 13B. Full scan via customScanFolders detects hasSteamStubDrm + hasEosSdk + default profile auto-selects safe in-place mode!
+    // 13B. Varredura completa via customScanFolders detecta hasSteamStubDrm + hasEosSdk + perfil padrão escolhe sozinho o modo seguro in-place!
     sf::GameLibrary lib;
     sf::AppSettings scanSet;
     scanSet.autoScanExternalGames = false;
@@ -2088,7 +2088,7 @@ void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
     SF_CHECK(!autoProf.steamEmu.enabled && !autoProf.steamEmu.requireSteamClosed && autoProf.workspace.launchInPlace,
              "Default profile for SteamStub (.bind) game disables ColdClient & enables launchInPlace (prevents error 3:0000065432)");
 
-    // 13C. In-place workspace builds isolated _profile saves WITHOUT relocating exe, and cleanup NEVER touches real game files!
+    // 13C. Workspace in-place cria saves _profile isolados SEM realocar o exe, e a limpeza NUNCA toca nos arquivos reais do jogo!
     sf::InstanceWorkspace ws{};
     std::string err;
     SF_CHECK(sf::WorkspaceBuilder::build_instance_workspace(stubDir, stubExe, autoProf, tempRoot / L"InPlaceInstances", 0, ws, &err),
@@ -2100,7 +2100,7 @@ void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
     SF_CHECK(fs::exists(sentinelData) && fs::exists(stubExe),
              "CRITICAL: In-place cleanup NEVER deleted or modified any file in real game install directory!");
 
-    // 13D. Preflight warns when ColdClient is forced ON over a .bind binary, and surfaces EOS notice
+    // 13D. Preflight avisa quando o ColdClient é forçado em um binário com .bind e mostra o aviso de EOS
     auto badProf = autoProf;
     badProf.steamEmu.enabled = true;
     const auto rep = sf::PreflightChecker::run_checks(stubGame, badProf, scanSet, get_exe_dir() / L"splitforge_hook64.dll", 2, false);
@@ -2111,7 +2111,7 @@ void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
     }
     SF_CHECK(sawStubWarn && sawEosNotice, "Preflight warned about SteamStub 3:0000065432 conflict & RedpointEOS login requirement");
 
-    // 13E. Read-only host check against real RSDragonwilds if installed on this machine
+    // 13E. Checagem somente leitura no host contra o RSDragonwilds real, se estiver instalado nesta máquina
     const fs::path realRsd = L"D:\\SteamLibrary\\steamapps\\common\\RSDragonwilds\\RSDragonwilds\\Binaries\\Win64\\RSDragonwilds-Win64-Shipping.exe";
     std::error_code ec;
     if (fs::exists(realRsd, ec)) {
@@ -2122,7 +2122,7 @@ void test_steamstub_drm_eos_and_inplace_workspace(const fs::path& tempRoot) {
 void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
     std::cout << "-- Test 14: Nucleus-Inspired Universal Multiplayer (Virtual Loopback IP 127.0.0.2, Identity Isolation, Source/Godot/CoD Profiles & GOG SDK) --\n";
 
-    // 14A. Live DLL injection proof for HookFlag_IdentityIsolate + HookFlag_VirtualLoopbackIp
+    // 14A. Prova de injeção de DLL ao vivo para HookFlag_IdentityIsolate + HookFlag_VirtualLoopbackIp
     wchar_t selfBuf[MAX_PATH * 2]{};
     GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
     const fs::path binDir   = fs::path(selfBuf).parent_path();
@@ -2139,7 +2139,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
     SF_CHECK(wsaOk, "WSAStartup succeeded for Test 14 live socket proof");
 
     if (wsaOk) {
-        // Bind Host TCP listener on 127.0.0.1:0 (ephemeral) to observe real kernel peer source IP on accept()
+        // Faz bind do listener TCP do Host em 127.0.0.1:0 (efêmera) para observar o IP de origem real do peer no kernel no accept()
         SOCKET hostListen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in hla{};
         hla.sin_family = AF_INET;
@@ -2155,7 +2155,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
             hostTcpPort = ntohs(hla.sin_port);
         }
 
-        // Hold 127.0.0.1:<sharedBindPort> EXCLUSIVELY so raw bind(0.0.0.0:<sharedBindPort>) would fail unless rewritten to 127.0.0.2!
+        // Segura 127.0.0.1:<sharedBindPort> EXCLUSIVAMENTE para que um bind(0.0.0.0:<sharedBindPort>) cru falhe, a não ser que seja reescrito para 127.0.0.2!
         SOCKET exclusiveHold = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         uint16_t sharedBindPort = 0;
         bool holdReady = false;
@@ -2230,7 +2230,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
                     cfg->flags                = sf::HookFlag_LanSocketBridge | sf::HookFlag_VirtualLoopbackIp | sf::HookFlag_IdentityIsolate;
                     cfg->hostPid              = GetCurrentProcessId();
                     cfg->targetPid            = pi.dwProcessId;
-                    cfg->playerIndex          = 1;  // Player 2 -> 127.0.0.2 & SplitForge-P2
+                    cfg->playerIndex          = 1;  // Jogador 2 -> 127.0.0.2 e SplitForge-P2
                     cfg->playerCount          = 2;
                     cfg->virtualLoopbackIpNet = htonl(0x7F000002u);  // 127.0.0.2
                     sf::safe_wcscpy(cfg->instanceName, 64, L"Player2");
@@ -2292,7 +2292,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
         WSACleanup();
     }
 
-    // 14B. Universal Engine Auto-Profiles (Source, Godot, CoD LAN, Unity) + {PLAYER_IP} / {CLIENT_PORT} templates
+    // 14B. Autoperfis universais de engine (Source, Godot, CoD LAN, Unity) + templates {PLAYER_IP} / {CLIENT_PORT}
     {
         auto has_arg = [](const std::vector<std::string>& args, const std::string& needle) {
             for (const auto& a : args) {
@@ -2336,19 +2336,19 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
         SF_CHECK(!unityProf.hooks.enableVirtualLoopbackIp && unityProf.hooks.enableIdentityIsolate,
                  "Standard Unity/Steam profile keeps VirtualLoopbackIp OFF (zero regression) and IdentityIsolate ON");
 
-        // Template variable expansion for {PLAYER_IP} and {CLIENT_PORT}
+        // Expansão das variáveis de template {PLAYER_IP} e {CLIENT_PORT}
         sf::TemplateVars tv{};
         tv.width       = 960;
         tv.height      = 1080;
         tv.x           = 960;
         tv.y           = 0;
-        tv.playerIndex = 1;  // Player 2 -> 127.0.0.2 & 27006
+        tv.playerIndex = 1;  // Jogador 2 -> 127.0.0.2 e 27006
         tv.playerName  = "Player2";
         const std::string expP2 = sf::expand_template_string("+clientport {CLIENT_PORT} +ip {PLAYER_IP} -w {WIDTH} -h {HEIGHT}", tv);
         SF_CHECK(expP2 == "+clientport 27006 +ip 127.0.0.2 -w 960 -h 1080",
                  "Template vars expanded {CLIENT_PORT}=27006 and {PLAYER_IP}=127.0.0.2 cleanly");
 
-        // Profile JSON persistence round-trip for new flags
+        // Ida e volta da persistência do JSON de perfil para as flags novas
         const fs::path profPath = tempRoot / L"nucleus_prof_roundtrip.json";
         sf::GameProfile loaded{};
         SF_CHECK(sf::ProfileManager::save_profile_file(profPath, srcProf) &&
@@ -2358,7 +2358,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
                  "Profile JSON round-tripped enableVirtualLoopbackIp & enableIdentityIsolate cleanly");
     }
 
-    // 14C. GOG Galaxy SDK (Galaxy64.dll) detection + Library Cache schema 6 persistence
+    // 14C. Detecção do GOG Galaxy SDK (Galaxy64.dll) + persistência do Library Cache schema 6
     {
         const fs::path gogDir = tempRoot / L"GogCoopGame";
         fs::create_directories(gogDir, ec);
@@ -2390,7 +2390,7 @@ void test_nucleus_universal_multiplayer_suite(const fs::path& tempRoot) {
 void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
     std::cout << "-- Test 15: Low-End PC Mode Settings & Native RetroBat Console Integration (es_systems_splitforge + Multi-PC Sync) --\n";
 
-    // 15A. lowPowerMode defaults to true and persists across settings.json save/load
+    // 15A. lowPowerMode tem padrão true e persiste ao salvar/carregar o settings.json
     {
         sf::GameLibrary lib;
         sf::AppSettings sDef{};
@@ -2403,7 +2403,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
                  "Reloaded lowPowerMode=false cleanly from settings.json");
     }
 
-    // 15B. RetroBatSync multi-PC lifecycle: XML escaping, artwork copy, 32-bit skip, playcount preservation, stale PC cleanup
+    // 15B. Ciclo de vida multi-PC do RetroBatSync: escape de XML, cópia de arte, pulo de 32 bits, preservação de playcount, limpeza de PC obsoleto
     const fs::path mockRb = tempRoot / L"MockRetroBat";
     const fs::path esRoot = mockRb / L"emulationstation" / L".emulationstation";
     std::error_code ec;
@@ -2427,7 +2427,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
     write_minimal_pe_exe(dndExe, true, 16384);
     write_minimal_pe_exe(old32Exe, false, 16384);
 
-    // Mock Steam art cache with valid JPEG/PNG payloads (>64 bytes)
+    // Cache de arte do Steam simulado com payloads JPEG/PNG válidos (>64 bytes)
     const fs::path mockSteamCache = tempRoot / L"MockSteamArtCache";
     fs::create_directories(mockSteamCache, ec);
     {
@@ -2464,7 +2464,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
              parsedVal.steamAppId == 892970u && !parsedVal.retrobatRoot.empty(),
              "Loaded Valheim.splitforge JSON descriptor and auto-inferred RetroBat root cleanly");
 
-    // Verify gamelist.xml has valid XML escaping for & and < >
+    // Verifica se o gamelist.xml tem escape de XML válido para & e < >
     {
         std::ifstream ifs(sync1.gamelistPath, std::ios::binary);
         std::string xml((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
@@ -2474,7 +2474,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
                  xml.find("_Atualizar Jogos deste PC.splitforge") != std::string::npos,
                  "gamelist.xml escaped special XML chars and included artwork + utility entries");
 
-        // Inject user play history into Valheim entry to prove re-sync preserves it!
+        // Injeta histórico de jogo do usuário na entrada do Valheim para provar que a ressincronização o preserva!
         const size_t pos = xml.find("<path>./Valheim.splitforge</path>");
         if (pos != std::string::npos) {
             const size_t endGame = xml.find("</game>", pos);
@@ -2486,7 +2486,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
         }
     }
 
-    // Simulate moving the RetroBat drive to PC B where only Valheim is installed (Dungeons & Dragons removed!)
+    // Simula levar o drive do RetroBat para o PC B, onde só o Valheim está instalado (Dungeons & Dragons removido!)
     const auto syncPcB = sf::RetroBatSync::sync_games_to_drive(mockRb, {gVal}, {mockSteamCache}, false);
     SF_CHECK(syncPcB.ok && syncPcB.changed && syncPcB.gamesSynced == 1 && syncPcB.staleRemoved == 1,
              "Moving RetroBat drive to PC B automatically pruned 1 stale .splitforge entry from PC A");
@@ -2499,11 +2499,11 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
                  "Re-syncing gamelist.xml preserved user playcount, gametime, and favorite metadata");
     }
 
-    // Idempotent re-sync produces changed == false (zero redundant disk writes!)
+    // Ressincronização idempotente resulta em changed == false (zero gravações redundantes em disco!)
     const auto syncIdem = sf::RetroBatSync::sync_games_to_drive(mockRb, {gVal}, {mockSteamCache}, false);
     SF_CHECK(syncIdem.ok && !syncIdem.changed, "Repeated identical sync reported changed=false (idempotent)");
 
-    // 15C. Full install_integration() + live headless SplitForge.exe --retrobat-sync proof
+    // 15C. install_integration() completo + prova ao vivo do SplitForge.exe --retrobat-sync sem interface
     const fs::path binDir = get_exe_dir();
     sf::AppSettings emptyScanSet;
     emptyScanSet.autoScanExternalGames = false;
@@ -2519,7 +2519,7 @@ void test_low_end_optimization_and_retrobat_sync(const fs::path& tempRoot) {
              fs::is_regular_file(esRoot / L"themes" / L"Alekfull-ARTFLIX" / L"splitforge" / L"custom.xml", ec),
              "Verified RetroBat drop-in config, startup hooks, and pure PNG wordmark (broken NanoSVG removed)");
 
-    // Live headless CLI test: SplitForge.exe --retrobat-sync <mockRbHeadless>
+    // Teste ao vivo da CLI sem interface: SplitForge.exe --retrobat-sync <mockRbHeadless>
     const fs::path mockRbHeadless = tempRoot / L"MockRetroBatHeadless";
     fs::create_directories(mockRbHeadless / L"roms", ec);
     const fs::path sfExe = binDir / L"SplitForge.exe";
@@ -2594,7 +2594,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
                      ", areaExact=" + (areaOk ? "1" : "0") + ")");
     };
 
-    // 16A. Exhaustive check of EVERY single-monitor layout from 1P to 6P (zero overlap, 100% pixel coverage!)
+    // 16A. Checagem exaustiva de TODOS os layouts de monitor único de 1P a 6P (zero sobreposição, 100% de cobertura de pixels!)
     for (int count = 1; count <= sf::kMaxPlayersPerMonitor; ++count) {
         const auto valid = sf::valid_monitor_layouts_for_count(count);
         SF_CHECK(!valid.empty(), "Valid layout list non-empty for " + std::to_string(count) + "P");
@@ -2611,7 +2611,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
         }
     }
 
-    // Verify exact 6P Grid coordinates on 1920x1080 (3x2 = 640x540, 2x3 = 960x360)
+    // Verifica as coordenadas exatas da grade 6P em 1920x1080 (3x2 = 640x540, 2x3 = 960x360)
     const auto g6_3x2 = sf::compute_single_monitor_rects(m1.fullRect, 6, sf::MonitorSplitLayout::SixGrid3x2, 0, sf::AspectFitMode::FillSlot);
     SF_CHECK(g6_3x2.size() == 6 &&
              g6_3x2[0].x == 2560 && g6_3x2[0].y == 0   && g6_3x2[0].width == 640 && g6_3x2[0].height == 540 &&
@@ -2624,7 +2624,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
              g6_2x3[5].x == 3520 && g6_2x3[5].y == 720 && g6_2x3[5].width == 960 && g6_2x3[5].height == 360,
              "6P Grid 2x3 on 1920x1080 produces six exact 960x360 cells");
 
-    // 16B. Heterogeneous Multi-Monitor Mixes: 1+1, 1+2, 2+2 (independent layouts!), 2+4, 3+3, and 6+6=12P!
+    // 16B. Combinações heterogêneas de vários monitores: 1+1, 1+2, 2+2 (layouts independentes!), 2+4, 3+3 e 6+6=12P!
     {
         // 1+1
         const auto r11 = sf::compute_multi_monitor_layout({0, 1}, {sf::MonitorSplitLayout::Auto, sf::MonitorSplitLayout::Auto}, mons);
@@ -2633,7 +2633,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
                  r11[1].x == 2560 && r11[1].width == 1920 && r11[1].height == 1080,
                  "Multi-Monitor 1+1 gives P1 full Mon1 (2560x1440) and P2 full Mon2 (1920x1080)");
 
-        // 1+2 (P1 full Mon1, P2+P3 split Vertical on Mon2!)
+        // 1+2 (P1 com o Mon1 inteiro, P2+P3 divididos na vertical no Mon2!)
         const auto r12 = sf::compute_multi_monitor_layout(
             {0, 1, 1}, {sf::MonitorSplitLayout::Auto, sf::MonitorSplitLayout::Vertical}, mons);
         SF_CHECK(r12.size() == 3 &&
@@ -2642,7 +2642,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
                  r12[2].x == 2560 && r12[2].y == 540 && r12[2].width == 1920 && r12[2].height == 540,
                  "Multi-Monitor 1+2 gives P1 full Mon1 and P2+P3 Top/Bottom on Mon2");
 
-        // 2+2 with INDEPENDENT layouts (Mon1 Horizontal Side-by-Side, Mon2 Vertical Top/Bottom)
+        // 2+2 com layouts INDEPENDENTES (Mon1 horizontal lado a lado, Mon2 vertical em cima/embaixo)
         const auto r22 = sf::compute_multi_monitor_layout(
             {0, 0, 1, 1}, {sf::MonitorSplitLayout::Horizontal, sf::MonitorSplitLayout::Vertical}, mons);
         SF_CHECK(r22.size() == 4 &&
@@ -2652,7 +2652,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
                  r22[3].x == 2560 && r22[3].y == 540 && r22[3].width == 1920 && r22[3].height == 540,
                  "Multi-Monitor 2+2 applies Horizontal on Mon1 and Vertical independently on Mon2");
 
-        // 6+6 = 12P maximum dual-monitor stress test (Mon1 3x2 + Mon2 2x3)
+        // 6+6 = 12P, teste de estresse máximo com dois monitores (Mon1 3x2 + Mon2 2x3)
         const std::vector<int> assign12 = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
         const auto r12p = sf::compute_multi_monitor_layout(
             assign12, {sf::MonitorSplitLayout::SixGrid3x2, sf::MonitorSplitLayout::SixGrid2x3}, mons);
@@ -2663,7 +2663,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
         verify_monitor_partition(mon1Rects, m1.fullRect, true, "Dual-Monitor 6+6 Mon2 (SixGrid2x3)");
     }
 
-    // 16C. Preflight + IPC v11 HID-Only slot helpers (P5..P12)
+    // 16C. Preflight + helpers de slot só HID do IPC v11 (P5..P12)
     SF_CHECK(sf::is_gamepad_input_slot(0) && sf::is_gamepad_input_slot(3) &&
              sf::is_gamepad_input_slot(sf::kInputSlotHidOnly) && !sf::is_gamepad_input_slot(sf::kInputSlotKbm),
              "is_gamepad_input_slot distinguishes XInput 0..3 & HID-only (-2) from KBM (-1)");
@@ -2689,7 +2689,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
         SF_CHECK(rep13.hasBlockers(),  "Preflight rejects > 12 players with blocker");
     }
 
-    // 16D. LIVE DLL INJECTION PROOF FOR PLAYER 6 (HID-only slot -2, Virtual IP 127.0.0.6, Mon 2 Virtual Display, SplitForge-P6!)
+    // 16D. PROVA DE INJEÇÃO DE DLL AO VIVO PARA O JOGADOR 6 (slot só HID -2, IP virtual 127.0.0.6, Virtual Display do Mon 2, SplitForge-P6!)
     const fs::path binDir   = get_exe_dir();
     const fs::path hookDll  = binDir / L"splitforge_hook64.dll";
     const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
@@ -2698,7 +2698,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
     fs::create_directories(p6Dir, ec);
     const fs::path outFile = p6Dir / L"p6_result.txt";
 
-    // Start local loopback TCP acceptor to prove P6 binds source IP 127.0.0.6!
+    // Sobe um acceptor TCP local em loopback para provar que o P6 faz bind com IP de origem 127.0.0.6!
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
     SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -2763,11 +2763,11 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
                                         sf::HookFlag_IdentityIsolate;
             cfg->hostPid              = GetCurrentProcessId();
             cfg->targetPid            = pi.dwProcessId;
-            cfg->playerIndex          = 5;  // Player 6 (0-based!)
+            cfg->playerIndex          = 5;  // Jogador 6 (base 0!)
             cfg->playerCount          = 6;
-            cfg->assignedXInputSlot   = sf::kInputSlotHidOnly;  // -2: HID/DirectInput-only slot for P6!
+            cfg->assignedXInputSlot   = sf::kInputSlotHidOnly;  // -2: slot só HID/DirectInput para o P6!
             cfg->virtualLoopbackIpNet = htonl(0x7F000006u);     // 127.0.0.6
-            sf::write_live_target_rect(cfg, {3840, 540, 640, 540});  // Monitor 2 bottom-right 6P cell
+            sf::write_live_target_rect(cfg, {3840, 540, 640, 540});  // Célula 6P inferior direita do Monitor 2
             sf::safe_wcscpy(cfg->logDir,        sf::kMaxPathBuf, p6Dir.wstring());
             sf::safe_wcscpy(cfg->instanceName,  64, L"Player6");
             sf::safe_wcscpy(cfg->gameProfileId, 64, L"test6p");
@@ -2805,7 +2805,7 @@ void test_six_player_and_multi_monitor_suite(const fs::path& tempRoot) {
         SF_CHECK(observedPeerIp == "127.0.0.6",    "Live TCP kernel accept() observed P6 virtual source IP 127.0.0.6 (got '" + observedPeerIp + "')");
     }
 
-    // 16E. Verify RetroBat config advertises 5p_auto & 6p_auto cores
+    // 16E. Verifica se a config do RetroBat anuncia os cores 5p_auto e 6p_auto
     const fs::path rbTest = tempRoot / L"MockRetroBat6P";
     fs::create_directories(rbTest / L"emulationstation" / L".emulationstation", ec);
     sf::AppSettings rbSet;
@@ -2827,10 +2827,10 @@ void test_cross_game_hardening_suite(const fs::path& tempRoot) {
 
     std::error_code ec;
 
-    // 17A. WorkspaceBuilder on Steam LAN Unreal-style tree:
-    //   - HeavyAssets/ MUST stay an instant NTFS Junction even when steamEmu.enabled == true (excludeNames non-empty)!
-    //   - Game/Binaries/Win64 and Engine/Binaries/ThirdParty/Steamworks/Win64 MUST be real directories (not junctions)!
-    //   - Small mutable configs (settings.ini, user.cfg) MUST be copied so P1 never mutates original install dir!
+    // 17A. WorkspaceBuilder numa árvore estilo Unreal de jogo Steam LAN:
+    //   - HeavyAssets/ DEVE continuar como junction NTFS instantânea mesmo com steamEmu.enabled == true (excludeNames não vazio)!
+    //   - Game/Binaries/Win64 e Engine/Binaries/ThirdParty/Steamworks/Win64 DEVEM ser diretórios reais (não junctions)!
+    //   - Configs pequenas e mutáveis (settings.ini, user.cfg) DEVEM ser copiadas para o P1 nunca alterar a pasta original da instalação!
     {
         const fs::path mockUeDir  = tempRoot / L"MockUnrealSteam";
         const fs::path heavyDir   = mockUeDir / L"HeavyAssets";
@@ -2879,7 +2879,7 @@ void test_cross_game_hardening_suite(const fs::path& tempRoot) {
         SF_CHECK(!fs::exists(ws.gameLinkDir / L"steam_appid.txt", ec),
                  "Original root steam_appid.txt cleanly excluded for ColdClient");
 
-        // Mutating copied settings.ini & user.cfg inside P1 workspace MUST NOT alter original files
+        // Alterar settings.ini e user.cfg copiados dentro do workspace do P1 NÃO DEVE alterar os arquivos originais
         { std::ofstream(ws.gameLinkDir / L"settings.ini", std::ios::trunc) << "HostSetting=P1_MUTATED\n"; }
         { std::ofstream(ws.executablePath.parent_path() / L"user.cfg", std::ios::trunc) << "Fov=110\n"; }
         std::string origIniTxt, origCfgTxt;
@@ -2891,7 +2891,7 @@ void test_cross_game_hardening_suite(const fs::path& tempRoot) {
         SF_CHECK(fs::exists(heavyDir / L"chunk0.pak", ec), "Original HeavyAssets/chunk0.pak untouched after cleanup");
     }
 
-    // 17B. Godot auto-profile MUST NOT force VirtualLoopbackIp (127.0.0.1 breaks LAN/Internet ENet/WebSocket!)
+    // 17B. Autoperfil do Godot NÃO DEVE forçar VirtualLoopbackIp (127.0.0.1 quebra ENet/WebSocket em LAN/Internet!)
     {
         sf::GameEntry godotGame;
         godotGame.id             = "mock_godot";
@@ -2903,7 +2903,7 @@ void test_cross_game_hardening_suite(const fs::path& tempRoot) {
                  "Godot default profile disables VirtualLoopbackIp so LAN/Internet multiplayer stays intact");
     }
 
-    // 17C. Live injected hardening proof (OS sync allowlist, exclusive UDP ports, HID alt prefixes, ANSI CDS, P6 KBM block)
+    // 17C. Prova ao vivo do reforço injetado (allowlist de sync do SO, portas UDP exclusivas, prefixos HID alternativos, CDS ANSI, bloqueio de teclado/mouse do P6)
     const fs::path binDir   = get_exe_dir();
     const fs::path hookDll  = binDir / L"splitforge_hook64.dll";
     const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
@@ -2944,9 +2944,9 @@ void test_cross_game_hardening_suite(const fs::path& tempRoot) {
             std::strncpy(cfg->photonTargetIp, "127.0.0.1", sizeof(cfg->photonTargetIp) - 1);
             cfg->hostPid            = GetCurrentProcessId();
             cfg->targetPid          = pi.dwProcessId;
-            cfg->playerIndex        = 5;  // Player 6
+            cfg->playerIndex        = 5;  // Jogador 6
             cfg->playerCount        = 6;
-            cfg->assignedXInputSlot = sf::kInputSlotHidOnly;  // -2: P5..P12 HID-only slot!
+            cfg->assignedXInputSlot = sf::kInputSlotHidOnly;  // -2: slot só HID para P5..P12!
             cfg->steamListenPort    = 47584;
             cfg->blockedHidCount    = 1;
             sf::safe_wcscpy(cfg->blockedHidPaths[0], sf::kMaxHidPathBuf,
@@ -3005,12 +3005,12 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
     const fs::path stDir = tempRoot / L"StressSuite";
     fs::create_directories(stDir, ec);
 
-    // 18A. ConfigPatcher encoding resilience: UTF-8 BOM JSON, 0-byte JSON, UTF-8 BOM INI, UTF-16 LE Unreal INI
+    // 18A. Resiliência de encoding do ConfigPatcher: JSON UTF-8 com BOM, JSON de 0 byte, INI UTF-8 com BOM, INI Unreal UTF-16 LE
     {
         sf::TemplateVars tv;
         tv.width = 960; tv.height = 1080; tv.playerIndex = 1; tv.playerName = "Player2";
 
-        // UTF-8 BOM JSON (Unity C# Encoding.UTF8 default!)
+        // JSON UTF-8 com BOM (padrão Encoding.UTF8 do C# no Unity!)
         const fs::path bomJson = stDir / L"bom_settings.json";
         {
             std::ofstream ofs(bomJson, std::ios::binary);
@@ -3030,13 +3030,13 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
                      "UTF-8 BOM JSON preserved untouched key & updated target value");
         }
 
-        // Empty 0-byte JSON file
+        // Arquivo JSON vazio de 0 byte
         const fs::path emptyJson = stDir / L"empty.json";
         { std::ofstream ofs(emptyJson, std::ios::binary); }
         SF_CHECK(sf::ConfigPatcher::patch_json_file(emptyJson, {jop}, tv, &err),
                  "Patched empty 0-byte JSON file cleanly as new object");
 
-        // UTF-8 BOM INI where line 0 is [Display]
+        // INI UTF-8 com BOM em que a linha 0 é [Display]
         const fs::path bomIni = stDir / L"bom.ini";
         {
             std::ofstream ofs(bomIni, std::ios::binary);
@@ -3057,7 +3057,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
                      "UTF-8 BOM INI matched line-0 [Display] in-place with ZERO duplicate section");
         }
 
-        // UTF-16 LE BOM Unreal GameUserSettings.ini
+        // GameUserSettings.ini do Unreal em UTF-16 LE com BOM
         const fs::path u16Ini = stDir / L"GameUserSettings.ini";
         {
             std::ofstream ofs(u16Ini, std::ios::binary);
@@ -3085,7 +3085,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         }
     }
 
-    // 18B. PhotonProtocol adversarial fuzzing (2,500 random & allocation-bomb packets in V18 & V16)
+    // 18B. Fuzzing adversarial do PhotonProtocol (2.500 pacotes aleatórios e bombas de alocação em V18 e V16)
     {
         uint64_t rng = 0x5F17F09E12345678ULL;
         auto next_u32 = [&]() -> uint32_t {
@@ -3094,7 +3094,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         };
 
         const uint64_t t0 = GetTickCount64();
-        // Hand-crafted allocation bombs claiming 65,535 elements inside 6-8 byte payloads
+        // Bombas de alocação feitas à mão que alegam 65.535 elementos dentro de payloads de 6-8 bytes
         const std::vector<std::vector<uint8_t>> bombsV18 = {
             {230, 1, 1, 21, 0xFF, 0xFF, 0x03},          // V18 Hashtable cnt=65535
             {230, 1, 1, 20, 3, 3, 0xFF, 0xFF, 0x03},    // V18 Dictionary cnt=65535
@@ -3147,7 +3147,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
                  "Photon V18/V16 survived 2,500 random fuzz iterations cleanly in " + std::to_string(elapsed) + " ms");
     }
 
-    // 18C. Live PhotonLocalServer torture: UDP fragment overflow + 1-byte TCP fragmentation + 6-player room
+    // 18C. Tortura ao vivo do PhotonLocalServer: overflow de fragmento UDP + fragmentação TCP de 1 byte + sala com 6 jogadores
     {
         sf::photon::PhotonLocalServer srv;
         sf::photon::PhotonServerConfig pcfg;
@@ -3165,7 +3165,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         WSADATA wsa{};
         WSAStartup(MAKEWORD(2, 2), &wsa);
 
-        // 1) Blast malformed UDP kCmdSendFragment with uint32_t offset overflow (fragOff=0xFFFFFFF0, chunk=32)
+        // 1) Dispara kCmdSendFragment UDP malformado com overflow de offset uint32_t (fragOff=0xFFFFFFF0, chunk=32)
         SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (u != INVALID_SOCKET) {
             sockaddr_in dst{};
@@ -3174,10 +3174,10 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
 
             std::vector<uint8_t> evil(12 + 64, 0);
-            evil[0] = 0x00; evil[1] = 0x01; evil[2] = 0x00; evil[3] = 1;  // 1 command
+            evil[0] = 0x00; evil[1] = 0x01; evil[2] = 0x00; evil[3] = 1;  // 1 comando
             evil[12] = 8;   // kCmdSendFragment
-            evil[13] = 0;   // channel
-            evil[14] = 1;   // reliable
+            evil[13] = 0;   // canal
+            evil[14] = 1;   // confiável
             evil[19] = 64;  // cmdLen = 64 (chunkLen = 32)
             evil[23] = 1;   // relSeq = 1
             evil[27] = 1;   // startSeq = 1
@@ -3190,7 +3190,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             closesocket(u);
         }
 
-        // 2) TCP 1-byte-at-a-time fragmented Init + coalesced 0xF0 ping + OpGetRegions on NameServer
+        // 2) Init TCP fragmentado 1 byte por vez + ping 0xF0 agrupado + OpGetRegions no NameServer
         auto tcp_connect = [](uint16_t port) -> SOCKET {
             SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (s == INVALID_SOCKET) return INVALID_SOCKET;
@@ -3253,7 +3253,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         SOCKET tc = tcp_connect(pcfg.tcpNamePort);
         SF_CHECK(tc != INVALID_SOCKET, "Photon TCP NameServer survived UDP overflow attack and accepted connection");
         if (tc != INVALID_SOCKET) {
-            // Send 0xF0 ping + standard Init (0xF3 0x00 0x01 0x08 'S' 'F'...) 1 byte at a time!
+            // Envia ping 0xF0 + Init padrão (0xF3 0x00 0x01 0x08 'S' 'F'...) 1 byte por vez!
             std::vector<uint8_t> initPayload = {0xF3, 0x00, 0x01, 0x08, 0x01, 0x01, 0x00, 'T', 'E', 'S', 'T', 0};
             std::vector<uint8_t> initFrame = wrap_tcp_fb(initPayload);
             std::vector<uint8_t> stream = {0xF0, 0x11, 0x22, 0x33, 0x44};
@@ -3269,7 +3269,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             closesocket(tc);
         }
 
-        // 3) Connect 6 simultaneous TCP players to the SAME Photon GameServer room!
+        // 3) Conecta 6 jogadores TCP simultâneos na MESMA sala do GameServer do Photon!
         std::vector<SOCKET> gsClients(6, INVALID_SOCKET);
         std::vector<int32_t> actorNrs(6, 0);
         auto make_op_frame = [&](uint8_t opCode, const sf::photon::ParamMap& params) {
@@ -3291,7 +3291,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             std::vector<uint8_t> respF;
             read_tcp_frame(gsClients[p], respF);
 
-            // Authenticate on GameServer
+            // Autentica no GameServer
             sf::photon::ParamMap authP;
             authP[224] = sf::photon::PhotonValue::make_string("sf_6p_app");
             authP[220] = sf::photon::PhotonValue::make_string("1.0");
@@ -3300,7 +3300,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             send(gsClients[p], reinterpret_cast<const char*>(authF.data()), static_cast<int>(authF.size()), 0);
             read_tcp_frame(gsClients[p], respF);
 
-            // P1 creates room "ROOM_6P", P2..P6 join "ROOM_6P"
+            // P1 cria a sala "ROOM_6P", P2..P6 entram em "ROOM_6P"
             sf::photon::ParamMap roomP;
             roomP[255] = sf::photon::PhotonValue::make_string("ROOM_6P");
             auto roomF = make_op_frame(p == 0 ? 227 : 226, roomP);
@@ -3323,11 +3323,11 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         }
         SF_CHECK(all6Unique, "6 simultaneous players joined the same Photon room with ActorNrs 1..6");
 
-        // P1 raises custom event code 42 -> P6 receives it!
+        // P1 dispara o evento customizado de código 42 -> P6 recebe!
         sf::photon::ParamMap evP;
         evP[244] = sf::photon::PhotonValue::make_byte(42);
         evP[245] = sf::photon::PhotonValue::make_string("HELLO_FROM_P1_TO_6P");
-        evP[246] = sf::photon::PhotonValue::make_byte(0);  // Others
+        evP[246] = sf::photon::PhotonValue::make_byte(0);  // Os demais
         auto evF = make_op_frame(253, evP);
         if (gsClients[0] != INVALID_SOCKET) {
             send(gsClients[0], reinterpret_cast<const char*>(evF.data()), static_cast<int>(evF.size()), 0);
@@ -3356,7 +3356,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         WSACleanup();
     }
 
-    // 18D. DirectNet crypto fuzzing (1,000 corrupt packets) + 4 concurrent 16KB TCP streams over encrypted tunnel
+    // 18D. Fuzzing de criptografia da DirectNet (1.000 pacotes corrompidos) + 4 streams TCP simultâneos de 16KB pelo túnel criptografado
     {
         std::array<uint8_t, 32> encK{}, macK{};
         SF_CHECK(sf::direct_crypto_derive_keys("0123456789abcdef0123456789abcdef", encK, macK),
@@ -3376,12 +3376,12 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         for (int i = 0; i < 1000; ++i) {
             std::vector<uint8_t> bad = validPkt;
             if (i % 3 == 0 && !bad.empty()) {
-                bad[next_u32() % bad.size()] ^= static_cast<uint8_t>(1u << (next_u32() % 8u));  // 1-bit flip
+                bad[next_u32() % bad.size()] ^= static_cast<uint8_t>(1u << (next_u32() % 8u));  // inverte 1 bit
             } else if (i % 3 == 1) {
-                bad.resize(next_u32() % bad.size());  // truncate
+                bad.resize(next_u32() % bad.size());  // trunca
             } else {
                 bad.resize(next_u32() % 128u);
-                for (auto& b : bad) b = static_cast<uint8_t>(next_u32() & 0xFFu);  // random garbage
+                for (auto& b : bad) b = static_cast<uint8_t>(next_u32() & 0xFFu);  // lixo aleatório
             }
             uint8_t mt = 0;
             std::vector<uint8_t> out;
@@ -3391,11 +3391,11 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         }
         SF_CHECK(rejected == 1000, "DirectNet AEAD rejected 1000/1000 corrupted/flipped/truncated packets");
 
-        // Live Host<->Guest tunnel with 150 garbage outer UDP packets + 4 concurrent 16KB TCP echo streams!
+        // Túnel Host<->Guest ao vivo com 150 pacotes UDP externos de lixo + 4 streams TCP de eco simultâneos de 16KB!
         WSADATA wsa{};
         WSAStartup(MAKEWORD(2, 2), &wsa);
 
-        // Local TCP echo server on Host side (127.0.0.1:ephemeral)
+        // Servidor de eco TCP local do lado do Host (127.0.0.1:efêmera)
         SOCKET echoListen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in eAddr{};
         eAddr.sin_family = AF_INET;
@@ -3460,7 +3460,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         const bool guestOk = guestTun.start_guest(inv, gCfg, &derr);
         SF_CHECK(guestOk, "Started DirectNet Guest for multi-stream stress test: " + derr);
 
-        // Wait for encrypted tunnel handshake
+        // Aguarda o handshake do túnel criptografado
         bool tunReady = false;
         for (int w = 0; w < 60; ++w) {
             if (guestTun.get_status().connected && hostTun.get_status().connected) { tunReady = true; break; }
@@ -3468,7 +3468,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         }
         SF_CHECK(tunReady, "DirectNet Host<->Guest handshake completed");
 
-        // Blast 150 garbage UDP packets at Host's outer UDP port
+        // Dispara 150 pacotes UDP de lixo na porta UDP externa do Host
         if (hSt.boundV4Port != 0) {
             SOCKET junk = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in jd{};
@@ -3484,7 +3484,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
             closesocket(junk);
         }
 
-        // Request dynamic TCP relay port via Guest's Control RPC and run 4 concurrent 16KB TCP streams!
+        // Pede uma porta de relay TCP dinâmica via Control RPC do Guest e roda 4 streams TCP simultâneos de 16KB!
         uint16_t relayPort = 0;
         const uint16_t gCtrl = guestTun.control_rpc_port();
         if (tunReady && gCtrl != 0) {
@@ -3559,7 +3559,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         WSACleanup();
     }
 
-    // 18E. Exhaustive LayoutMath boundary torture (tiny/negative/4K/ultrawide monitors, extreme gaps, 1..12P, zero overlaps)
+    // 18E. Tortura exaustiva de limites do LayoutMath (monitores minúsculos/negativos/4K/ultrawide, gaps extremos, 1..12P, zero sobreposição)
     {
         const std::vector<sf::MonitorInfo> extremeMons = {
             {0, L"M_TINY",  "Tiny",      {0, 0, 320, 240},       {0, 0, 320, 220},       96, 96, true},
@@ -3608,7 +3608,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
                  "LayoutMath passed " + std::to_string(combosChecked) + " extreme monitor/gap/aspect combos with 0 invalid rects and 0 overlaps");
     }
 
-    // 18F. RetroBat UTF-8 multi-byte truncation safety, Windows reserved DOS names, and XML escaping
+    // 18F. Segurança de truncamento multibyte UTF-8 no RetroBat, nomes reservados do DOS no Windows e escape de XML
     {
         const std::string longUtf8 =
             "Aventura Epica de Acao e Exploracao com Acentos: Coracao, Dragao, Missao, Edicao Definitiva™ 日本語テスト 2026!";

@@ -39,7 +39,7 @@ bool is_photon_hostname_a(const char* host) {
     std::string low;
     low.reserve(std::strlen(host));
     for (const char* p = host; *p; ++p) {
-        if (*p == '.' && *(p + 1) == '\0') continue;  // strip trailing DNS dot
+        if (*p == '.' && *(p + 1) == '\0') continue;  // remove o ponto final do DNS
         low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
     }
     return ends_with_ci_a(low, ".photonengine.io") || low == "photonengine.io" ||
@@ -105,8 +105,8 @@ INT WSAAPI Detour_GetAddrInfoExW(PCWSTR pName, PCWSTR pServiceName, DWORD dwName
                                  LPOVERLAPPED lpOverlapped, LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine,
                                  LPHANDLE lpHandle) {
     if (is_active() && has_flag(sf::HookFlag_PhotonRedirect) && g_targetIpW[0] != L'\0' && is_photon_hostname_w(pName)) {
-        // Static hints with AI_NUMERICHOST avoid any stack use-after-return on async (lpOverlapped) calls
-        // and resolve numeric IPv4 instantaneously in-process even when offline!
+        // Hints estáticos com AI_NUMERICHOST evitam qualquer uso de pilha após o retorno em chamadas assíncronas (lpOverlapped)
+        // e resolvem IPv4 numérico na hora, dentro do processo, mesmo offline!
         static const ADDRINFOEXW kStaticIpv4Hints = []() {
             ADDRINFOEXW h{};
             h.ai_family = AF_INET;
@@ -126,7 +126,7 @@ INT WSAAPI Detour_GetAddrInfoExW(PCWSTR pName, PCWSTR pServiceName, DWORD dwName
                 localHints.ai_flags = (localHints.ai_flags & ~AI_CANONNAME) | AI_NUMERICHOST;
                 hintsUse = &localHints;
             } else {
-                // Async with custom socktype/protocol: pass caller's persistent hints directly (never stack memory!)
+                // Assíncrono com socktype/protocol personalizado: passa direto os hints persistentes do chamador (nunca memória de pilha!)
                 hintsUse = hints;
             }
         }

@@ -10,12 +10,12 @@ namespace sf {
 
 struct FileBackupEntry {
     std::filesystem::path originalPath;
-    std::filesystem::path backupCopyPath;  // Empty if file did not exist before session
+    std::filesystem::path backupCopyPath;  // Vazio se o arquivo não existia antes da sessão
     bool                  existedBefore = false;
 };
 
 struct RegBackupEntry {
-    std::string          subkey;          // Under HKEY_CURRENT_USER only
+    std::string          subkey;          // Só em HKEY_CURRENT_USER
     std::string          valueName;
     bool                 existedBefore = false;
     uint32_t             valueType     = 0;
@@ -28,16 +28,16 @@ public:
 
     void init_session(const std::string& sessionId);
 
-    // Snapshots a file before modification (idempotent per path within the same session)
+    // Tira um snapshot do arquivo antes de modificá-lo (idempotente por caminho na mesma sessão)
     bool record_file(const std::filesystem::path& targetFile, std::string* outErr = nullptr);
 
-    // Snapshots an HKCU registry value before modification (rejects protected Windows/Steam keys)
+    // Tira um snapshot de um valor de registro HKCU antes de modificá-lo (recusa chaves protegidas do Windows/Steam)
     bool record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr = nullptr);
 
-    // Restores all recorded files & registry values in reverse order and removes the journal on full success
+    // Restaura todos os arquivos e valores de registro gravados em ordem inversa e remove o journal se tudo der certo
     bool restore_all(std::string* outErr = nullptr);
 
-    // Scans journalRootDir for any unfinished journals left by a previous crash and restores them cleanly
+    // Varre journalRootDir atrás de journals inacabados deixados por um crash anterior e os restaura de forma limpa
     static int recover_pending_journals(const std::filesystem::path& journalRootDir);
 
     static bool is_safe_hkcu_subkey(const std::string& subkey);

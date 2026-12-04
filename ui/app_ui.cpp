@@ -75,22 +75,22 @@ std::string format_hotkey_label(uint32_t mod, uint32_t vk) {
     return s;
 }
 
-// 12 distinct, high-contrast player identity colors (up to 6 players per monitor, 12 across multi-monitor)
+// 12 cores de identidade de jogador distintas e de alto contraste (até 6 jogadores por monitor, 12 com vários monitores)
 constexpr int kPlayerPaletteSize = 12;
 
 const ImVec4 kPlayerAccentVec[kPlayerPaletteSize] = {
-    ImVec4(0.894f, 0.482f, 0.180f, 1.0f),  // P1  Copper   #E47B2E
-    ImVec4(0.290f, 0.565f, 0.851f, 1.0f),  // P2  Sky Blue #4A90D9
-    ImVec4(0.247f, 0.659f, 0.463f, 1.0f),  // P3  Emerald  #3FA876
-    ImVec4(0.620f, 0.435f, 0.839f, 1.0f),  // P4  Violet   #9E6FD6
-    ImVec4(0.902f, 0.714f, 0.231f, 1.0f),  // P5  Gold     #E6B63B
-    ImVec4(0.878f, 0.353f, 0.478f, 1.0f),  // P6  Coral    #E05A7A
-    ImVec4(0.200f, 0.710f, 0.784f, 1.0f),  // P7  Cyan     #33B5C8
-    ImVec4(0.510f, 0.769f, 0.235f, 1.0f),  // P8  Lime     #82C43C
-    ImVec4(0.941f, 0.541f, 0.294f, 1.0f),  // P9  Amber    #F08A4B
-    ImVec4(0.420f, 0.486f, 0.902f, 1.0f),  // P10 Indigo   #6B7CE6
-    ImVec4(0.235f, 0.769f, 0.655f, 1.0f),  // P11 Teal     #3CC4A7
-    ImVec4(0.788f, 0.392f, 0.722f, 1.0f),  // P12 Orchid   #C964B8
+    ImVec4(0.894f, 0.482f, 0.180f, 1.0f),  // P1  Cobre        #E47B2E
+    ImVec4(0.290f, 0.565f, 0.851f, 1.0f),  // P2  Azul-céu     #4A90D9
+    ImVec4(0.247f, 0.659f, 0.463f, 1.0f),  // P3  Esmeralda    #3FA876
+    ImVec4(0.620f, 0.435f, 0.839f, 1.0f),  // P4  Violeta      #9E6FD6
+    ImVec4(0.902f, 0.714f, 0.231f, 1.0f),  // P5  Dourado      #E6B63B
+    ImVec4(0.878f, 0.353f, 0.478f, 1.0f),  // P6  Coral        #E05A7A
+    ImVec4(0.200f, 0.710f, 0.784f, 1.0f),  // P7  Ciano        #33B5C8
+    ImVec4(0.510f, 0.769f, 0.235f, 1.0f),  // P8  Lima         #82C43C
+    ImVec4(0.941f, 0.541f, 0.294f, 1.0f),  // P9  Âmbar        #F08A4B
+    ImVec4(0.420f, 0.486f, 0.902f, 1.0f),  // P10 Índigo       #6B7CE6
+    ImVec4(0.235f, 0.769f, 0.655f, 1.0f),  // P11 Verde-água   #3CC4A7
+    ImVec4(0.788f, 0.392f, 0.722f, 1.0f),  // P12 Orquídea     #C964B8
 };
 
 const ImU32 kPlayerFillU32[kPlayerPaletteSize] = {
@@ -123,7 +123,7 @@ const ImU32 kPlayerBorderU32[kPlayerPaletteSize] = {
     IM_COL32(201, 100, 184, 235),
 };
 
-// Draws a texture with CSS background-size: cover aspect-preserving crop (zero stretching!)
+// Desenha uma textura com recorte que preserva a proporção, como o background-size: cover do CSS (zero esticamento!)
 void draw_image_cover(ImDrawList* dl, const LoadedTexture& tex, ImVec2 p0, ImVec2 p1, ImU32 tint = IM_COL32(255, 255, 255, 255)) {
     if (!tex.valid()) return;
     const float boxW = p1.x - p0.x;
@@ -141,7 +141,7 @@ void draw_image_cover(ImDrawList* dl, const LoadedTexture& tex, ImVec2 p0, ImVec
         uv1.x = 1.0f - crop;
     } else {
         const float keep = texAspect / boxAspect;
-        // Bias vertical crop slightly toward upper-center where hero characters sit
+        // Puxa o recorte vertical um pouco para o centro-superior, onde ficam os personagens da arte hero
         const float crop = (1.0f - keep) * 0.35f;
         uv0.y = crop;
         uv1.y = crop + keep;
@@ -237,7 +237,7 @@ bool SplitForgeApp::init(HWND hostHwnd,
         playerSlots_[i].xinputSlot   = (i < 4) ? i : kInputSlotHidOnly;
     }
 
-    // Launch ALL heavy startup scans off the UI thread so Frame #1 renders immediately!
+    // Joga TODAS as varreduras pesadas de inicialização para fora da thread de UI para o Frame #1 renderizar na hora!
     begin_async_startup(false);
     return true;
 }
@@ -338,7 +338,7 @@ void SplitForgeApp::begin_async_startup(bool isRescan) {
                 }
             }
             if (!hasSteamIco) {
-                // Pre-resolve icon exe OFF the UI thread so draw_sidebar() does ZERO filesystem I/O per frame!
+                // Resolve antes o exe do ícone FORA da thread de UI para o draw_sidebar() fazer ZERO I/O de disco por frame!
                 fs::path iconExe = find_preferred_icon_exe(g.installDir, g.executablePath);
                 payload.sidebarIconExeByGameId[g.id] = iconExe.empty() ? g.executablePath : std::move(iconExe);
             }
@@ -500,7 +500,7 @@ void SplitForgeApp::begin_async_launch() {
 
     if (sessionWorker_.joinable()) sessionWorker_.join();
 
-    // Refresh HID gamepads synchronously (fast < 2ms) right before spawning worker
+    // Atualiza os gamepads HID de forma síncrona (rápido, < 2ms) logo antes de criar o worker
     hidGamepads_ = deviceMgr_.enumerate_hid_gamepads();
 
     const GameEntry game       = games_[selectedGameIdx_];
@@ -548,7 +548,7 @@ void SplitForgeApp::begin_async_stop() {
     if (busyOverlayActive_.load() || !sessionMgr_.is_running()) return;
     if (sessionWorker_.joinable()) sessionWorker_.join();
 
-    // Detach WinEventHook and hotkeys safely on the UI thread BEFORE worker tears down processes!
+    // Desconecta o WinEventHook e as hotkeys com segurança na thread de UI ANTES de o worker encerrar os processos!
     sessionMgr_.detach_ui_thread_hooks(hostHwnd_);
 
     {
@@ -576,7 +576,7 @@ void SplitForgeApp::begin_async_stop() {
 }
 
 void SplitForgeApp::poll_async_tasks() {
-    // 1. Apply completed startup/rescan payload on UI thread
+    // 1. Aplica o resultado concluído da inicialização/nova varredura na thread de UI
     if (startupReadyToApply_.exchange(false)) {
         if (startupThread_.joinable()) startupThread_.join();
         StartupPayload p;
@@ -611,7 +611,7 @@ void SplitForgeApp::poll_async_tasks() {
         if (primaryMonitorIdx_ >= static_cast<int>(monitors_.size())) primaryMonitorIdx_ = 0;
         detectedRetroBatRoots_ = RetroBatSync::find_connected_retrobat_roots();
 
-        // If launched from RetroBat for a specific game, ensure it exists in games_ and select it!
+        // Se foi aberto pelo RetroBat para um jogo específico, garante que ele exista em games_ e o seleciona!
         int retrobatPick = -1;
         if (retrobatReq_.active && retrobatReq_.entry.action == "launch_game") {
             const std::string wantId  = retrobatReq_.entry.gameId;
@@ -676,7 +676,7 @@ void SplitForgeApp::poll_async_tasks() {
         }
     }
 
-    // 1b. Apply any background Steam CDN art cached for external games (non-blocking)
+    // 1b. Aplica qualquer arte da CDN do Steam baixada em segundo plano para jogos externos (sem bloquear)
     if (artFetchReady_.exchange(false)) {
         std::unordered_map<std::string, GameArtPaths> updates;
         {
@@ -688,7 +688,7 @@ void SplitForgeApp::poll_async_tasks() {
         }
     }
 
-    // 2. Apply completed async preflight check
+    // 2. Aplica a checagem de preflight assíncrona concluída
     if (preflightReady_.exchange(false)) {
         std::lock_guard<std::mutex> lock(asyncMu_);
         if (preflightReadyGen_ == preflightGen_.load()) {
@@ -696,7 +696,7 @@ void SplitForgeApp::poll_async_tasks() {
         }
     }
 
-    // 3. Finalize completed async launch or stop task on UI thread
+    // 3. Finaliza na thread de UI a tarefa assíncrona de iniciar ou parar que terminou
     if (busyTaskFinished_.exchange(false)) {
         if (sessionWorker_.joinable()) sessionWorker_.join();
         bool isLaunch = false, ok = false;
@@ -800,7 +800,7 @@ void SplitForgeApp::auto_pair_player_controllers() {
         return std::find(claimed.begin(), claimed.end(), path) != claimed.end();
     };
 
-    // Pass 1: Pair XInput slots (0..3) by exact &IG_0x index first, then fallback to remaining gamepads
+    // Passo 1: pareia os slots XInput (0..3) primeiro pelo índice &IG_0x exato, depois recorre aos gamepads restantes
     for (size_t i = 0; i < playerSlots_.size(); ++i) {
         auto& slot = playerSlots_[i];
         if (slot.xinputSlot < 0) continue;
@@ -832,7 +832,7 @@ void SplitForgeApp::auto_pair_player_controllers() {
         }
     }
 
-    // Pass 2: Pair HID/DirectInput-only slots (P5..P12) to any extra physical controllers beyond XInput 0..3
+    // Passo 2: pareia os slots só HID/DirectInput (P5..P12) com controles físicos extras além do XInput 0..3
     for (size_t i = 0; i < playerSlots_.size(); ++i) {
         auto& slot = playerSlots_[i];
         if (slot.xinputSlot != kInputSlotHidOnly) continue;
@@ -897,7 +897,7 @@ void SplitForgeApp::ensure_monitor_state_valid() {
         int& mi = playerSlots_[i].monitorIndex;
         if (mi < 0 || mi >= monCount) mi = primaryMonitorIdx_;
         if (counts[static_cast<size_t>(mi)] >= kMaxPlayersPerMonitor) {
-            // Spill overflow onto the first monitor that still has capacity (< 6 players)
+            // Joga o excedente para o primeiro monitor que ainda tem espaço (< 6 jogadores)
             for (int alt = 0; alt < monCount; ++alt) {
                 if (counts[static_cast<size_t>(alt)] < kMaxPlayersPerMonitor) {
                     mi = alt;
@@ -907,7 +907,7 @@ void SplitForgeApp::ensure_monitor_state_valid() {
         }
         ++counts[static_cast<size_t>(mi)];
     }
-    // Keep inactive trailing slots clamped to valid monitor range
+    // Mantém os slots inativos do fim limitados a um intervalo de monitor válido
     for (size_t i = static_cast<size_t>(playerCount_); i < playerSlots_.size(); ++i) {
         if (playerSlots_[i].monitorIndex < 0 || playerSlots_[i].monitorIndex >= monCount) {
             playerSlots_[i].monitorIndex = primaryMonitorIdx_;
@@ -1047,7 +1047,7 @@ void SplitForgeApp::render_frame() {
 
     ImGui::Begin("SplitForgeRoot", nullptr, rootFlags);
 
-    // Immediate sleek dark splash loading screen until background scan finishes (0ms white flash!)
+    // Tela de carregamento escura e elegante imediata até a varredura em segundo plano terminar (0ms de flash branco!)
     if (!startupComplete_.load()) {
         draw_splash_loading_screen();
         ImGui::End();
@@ -1056,8 +1056,8 @@ void SplitForgeApp::render_frame() {
 
     const uint64_t now = GetTickCount64();
 
-    // Adaptive XInput polling: 0 Hz when minimized or during gameplay (zero CPU drain on weak PCs!),
-    // 15 Hz when actively binding a controller, 5 Hz when focused idle, 2 Hz when unfocused
+    // Polling adaptativo de XInput: 0 Hz quando minimizado ou durante o jogo (zero consumo de CPU em PCs fracos!),
+    // 15 Hz ao vincular um controle, 5 Hz quando em foco e ocioso, 2 Hz sem foco
     const bool needFastPadPoll = (bindingPlayerIdx_ >= 0);
     const bool skipPadPoll     = windowMinimized_ || (sessionMgr_.is_running() && !needFastPadPoll);
     const uint64_t pollIntervalMs = needFastPadPoll
@@ -1111,7 +1111,7 @@ void SplitForgeApp::render_frame() {
                         }
                     }
 
-                    // Clean swap if another player held this controller
+                    // Troca limpa se outro jogador estava com este controle
                     for (int j = 0; j < static_cast<int>(playerSlots_.size()); ++j) {
                         if (j == bindingPlayerIdx_) continue;
                         auto& other = playerSlots_[j];
@@ -1135,7 +1135,7 @@ void SplitForgeApp::render_frame() {
                     break;
                 }
             }
-            // Fallback for 5th..12th physical controllers (DualSense, DS4, Switch Pro, DirectInput/HID-only gamepads)
+            // Alternativa para o 5º ao 12º controle físico (DualSense, DS4, Switch Pro, gamepads só DirectInput/HID)
             if (!boundNow && !lastActiveHidPath_.empty() && (now - lastActiveHidTick_) < 400) {
                 for (const auto& gp : hidGamepads_) {
                     if (gp.devicePath == lastActiveHidPath_) {
@@ -1179,7 +1179,7 @@ void SplitForgeApp::render_frame() {
 
     tick_background_session();
 
-    // RetroBat Big-Picture / Gamepad Quick-Launch Mode (zero sidebar, 100% couch controller friendly!)
+    // Modo Big-Picture / Início Rápido por Gamepad do RetroBat (sem barra lateral, 100% pensado para controle no sofá!)
     if (retrobatQuickMode_ && selectedGameIdx_ >= 0 && selectedGameIdx_ < static_cast<int>(games_.size())) {
         handle_retrobat_gamepad_nav();
         draw_retrobat_quick_launch();
@@ -1190,7 +1190,7 @@ void SplitForgeApp::render_frame() {
         return;
     }
 
-    // Main 2-pane launcher architecture: Left Library Rail (274px) + Right Content Stage
+    // Arquitetura principal do launcher em 2 painéis: trilho da Biblioteca à esquerda (274px) + área de conteúdo à direita
     draw_sidebar();
     ImGui::SameLine(0.0f, 0.0f);
 
@@ -1212,7 +1212,7 @@ void SplitForgeApp::render_frame() {
     }
     ImGui::EndChild();
 
-    // Subtle floating bottom-right toast notification
+    // Notificação toast discreta flutuando no canto inferior direito
     if (!toastMessage_.empty() && now < toastUntilTick_) {
         ImDrawList* fg = ImGui::GetForegroundDrawList();
         const ImVec2 ts = ImGui::CalcTextSize(toastMessage_.c_str());
@@ -1241,7 +1241,7 @@ void SplitForgeApp::draw_splash_loading_screen() {
     const ImVec2 winSize = ImGui::GetWindowSize();
     const ImVec2 center(winPos.x + winSize.x * 0.5f, winPos.y + winSize.y * 0.5f);
 
-    // Subtle dark radial vignette backdrop
+    // Fundo com vinheta radial escura e discreta
     dl->AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), IM_COL32(17, 19, 23, 255));
 
     const float logoSize = s(96.0f);
@@ -1253,14 +1253,14 @@ void SplitForgeApp::draw_splash_loading_screen() {
         dl->AddRectFilled(logoP0, logoP1, IM_COL32(34, 39, 49, 255), s(16.0f));
     }
 
-    // Title
+    // Título
     if (fonts_.title) ImGui::PushFont(fonts_.title);
     const char* brand = "SplitForge";
     const ImVec2 bSz = ImGui::CalcTextSize(brand);
     dl->AddText(ImVec2(center.x - bSz.x * 0.5f, logoP1.y + s(18.0f)), IM_COL32(238, 242, 248, 255), brand);
     if (fonts_.title) ImGui::PopFont();
 
-    // Sleek animated copper progress bar
+    // Barra de progresso cobre animada e elegante
     float prog = 0.1f;
     std::string stage;
     {
@@ -1278,7 +1278,7 @@ void SplitForgeApp::draw_splash_loading_screen() {
     const float clamped = std::clamp(prog, 0.08f, 1.0f);
     dl->AddRectFilled(barP0, ImVec2(barP0.x + barW * clamped, barP1.y), IM_COL32(228, 123, 46, 255), 3.0f);
 
-    // Smooth animated shimmer highlight sliding along the filled progress bar
+    // Brilho animado suave deslizando pela parte preenchida da barra de progresso
     const float t = std::fmod(static_cast<float>(ImGui::GetTime()) * 1.15f, 1.0f);
     const float shimX = barP0.x + (barW * clamped) * t;
     const float shimW = s(48.0f);
@@ -1396,7 +1396,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     const ImVec2 winPos  = vp->WorkPos;
     const ImVec2 winSize = vp->WorkSize;
 
-    // Full-screen dark background with subtle game hero banner at top
+    // Fundo escuro em tela cheia com banner hero do jogo discreto no topo
     dl->AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), IM_COL32(14, 16, 21, 255));
 
     const float cardW = std::min(s(780.0f), winSize.x - s(48.0f));
@@ -1407,7 +1407,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     dl->AddRectFilled(c0, c1, IM_COL32(22, 26, 34, 255), s(12.0f));
     dl->AddRect(c0, c1, IM_COL32(228, 123, 46, 175), s(12.0f), 0, 2.0f);
 
-    // Top Hero Banner inside Card
+    // Banner hero no topo, dentro do card
     const float heroH = s(190.0f);
     const ImVec2 h0(c0.x + 2.0f, c0.y + 2.0f);
     const ImVec2 h1(c1.x - 2.0f, c0.y + heroH);
@@ -1442,7 +1442,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
         if (fonts_.title) ImGui::PopFont();
     }
 
-    // Connected gamepads pill top-right
+    // Pílula de gamepads conectados no canto superior direito
     int padsConnected = 0;
     for (const auto& sl : xinputSlots_) if (sl.connected) ++padsConnected;
     char padBadge[96]{};
@@ -1455,7 +1455,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     dl->AddText(ImVec2(bp0.x + s(10.0f), bp0.y + s(5.0f)), IM_COL32(228, 123, 46, 255), padBadge);
     if (fonts_.small) ImGui::PopFont();
 
-    // Interactive Gamepad-Friendly Rows
+    // Linhas interativas amigáveis a gamepad
     ImGui::SetCursorScreenPos(ImVec2(c0.x + s(28.0f), h1.y + s(14.0f)));
     ImGui::BeginGroup();
     const float rowW = cardW - s(56.0f);
@@ -1535,7 +1535,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     ImGui::Spacing();
     ImGui::Spacing();
 
-    // Row 3: Big Forged-Copper Primary Launch Button
+    // Linha 3: botão principal grande de iniciar, em cobre forjado
     {
         const bool focused = (quickFocusRow_ == 3);
         ImGui::PushStyleColor(ImGuiCol_Button, focused ? ImVec4(0.92f, 0.51f, 0.20f, 1.0f) : ImVec4(0.76f, 0.40f, 0.14f, 1.0f));
@@ -1553,7 +1553,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
 
     ImGui::Spacing();
 
-    // Row 4: Secondary Actions (Full SplitForge GUI / Back to RetroBat)
+    // Linha 4: ações secundárias (GUI completa do SplitForge / Voltar ao RetroBat)
     {
         const float halfW = (rowW - s(12.0f)) * 0.5f;
         const bool focused = (quickFocusRow_ == 4);
@@ -1634,7 +1634,7 @@ void SplitForgeApp::draw_sidebar() {
     const ImVec2 ss = ImGui::GetWindowSize();
     dl->AddLine(ImVec2(sp.x + ss.x - 1.0f, sp.y), ImVec2(sp.x + ss.x - 1.0f, sp.y + ss.y), IM_COL32(38, 44, 54, 255));
 
-    // Brand Lockup
+    // Bloco da marca
     if (brandLogoTex_.valid()) {
         ImGui::Image(brandLogoTex_.id(), ImVec2(s(30.0f), s(30.0f)));
         ImGui::SameLine(0.0f, s(10.0f));
@@ -1723,7 +1723,7 @@ void SplitForgeApp::draw_sidebar() {
         }
         ImGui::PopID();
 
-        // Viewport culling: skip off-screen icon decoding & draw calls for huge game libraries
+        // Culling da viewport: pula decodificação de ícones e draw calls fora da tela em bibliotecas enormes
         if (!ImGui::IsRectVisible(p0, p1)) continue;
 
         if (selected) {
@@ -1803,7 +1803,7 @@ void SplitForgeApp::draw_sidebar() {
         toastUntilTick_ = GetTickCount64() + 4500;
     }
 
-    // Pinned Bottom Navigation Footer
+    // Rodapé de navegação fixo embaixo
     ImGui::Separator();
     ImGui::Spacing();
 
@@ -1988,7 +1988,7 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
         ImGui::PopStyleColor(3);
     }
 
-    // Clean segmented Player Count Selector (1P..6P on 1 monitor, plus up to 12P across multi-monitor setups)
+    // Seletor segmentado limpo de quantidade de jogadores (1P..6P em 1 monitor, mais até 12P com vários monitores)
     if (!running) {
         const int maxP = max_allowed_players();
         ImGui::SameLine(0.0f, s(18.0f));
@@ -2041,7 +2041,7 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
         }
     }
 
-    // Right-aligned clean underlined sub-tabs (Sessao | Avancado)
+    // Sub-abas sublinhadas e alinhadas à direita (Sessao | Avancado)
     const float tab1W = s(92.0f);
     const float tab2W = s(108.0f);
     const float subTabW = tab1W + tab2W + s(8.0f);
@@ -2119,7 +2119,7 @@ void SplitForgeApp::draw_player_panel(int index) {
     const ImVec2 wp = ImGui::GetWindowPos();
     dl->AddRectFilled(wp, ImVec2(wp.x + s(4.0f), wp.y + panelH), kPlayerBorderU32[index % kPlayerPaletteSize], s(4.0f));
 
-    // Row 1: Player badge + Nickname + Live status dot + Detect button
+    // Linha 1: selo do jogador + apelido + ponto de status ao vivo + botão Detectar
     ImGui::AlignTextToFramePadding();
     if (fonts_.bold) ImGui::PushFont(fonts_.bold);
     ImGui::TextColored(kPlayerAccentVec[index % kPlayerPaletteSize], "Jogador %d", index + 1);
@@ -2187,7 +2187,7 @@ void SplitForgeApp::draw_player_panel(int index) {
 
     ImGui::Spacing();
 
-    // Row 2: Controller + (Monitor selector when 2+ displays connected) + Audio selector
+    // Linha 2: controle + (seletor de monitor quando há 2+ telas conectadas) + seletor de áudio
     const bool showMonCol = (monitors_.size() >= 2);
     const float availW = ImGui::GetContentRegionAvail().x;
     const float gapRow = s(8.0f);
@@ -2312,7 +2312,7 @@ void SplitForgeApp::draw_player_panel(int index) {
         ImGui::SameLine(); ImGui::SetNextItemWidth(s(72.0f)); ImGui::InputInt("A##h", &slot.targetRect.height, 0, 0);
     }
 
-    // Quiet single-line monitor + resolution summary
+    // Resumo discreto de monitor + resolução em uma linha
     if (fonts_.small) ImGui::PushFont(fonts_.small);
     char foot[160]{};
     std::snprintf(foot, sizeof(foot), "Monitor %d  •  Tela %dx%d (%s)%s",
@@ -2425,7 +2425,7 @@ void SplitForgeApp::draw_preset_picker() {
     const float totalW = ImGui::GetContentRegionAvail().x;
     const int monCount = static_cast<int>(monitors_.size());
 
-    // 1. Multi-Monitor 1-Click Quick Mix Presets (visible whenever 2+ monitors are connected!)
+    // 1. Presets de mistura rápida em 1 clique para vários monitores (visíveis sempre que há 2+ monitores conectados!)
     if (monCount >= 2) {
         if (fonts_.small) ImGui::PushFont(fonts_.small);
         ImGui::TextDisabled("Distribuicao rapida entre monitores (ate 6P por monitor):");
@@ -2473,7 +2473,7 @@ void SplitForgeApp::draw_preset_picker() {
         ImGui::Spacing();
     }
 
-    // Determine which monitors currently have players
+    // Descobre quais monitores têm jogadores no momento
     int activeMonitorCount = 0;
     int singleActiveMonIdx = std::clamp(primaryMonitorIdx_, 0, std::max(0, monCount - 1));
     for (int m = 0; m < monCount; ++m) {
@@ -2483,7 +2483,7 @@ void SplitForgeApp::draw_preset_picker() {
         }
     }
 
-    // 2A. Visual Layout Cards when all players share 1 monitor (1P..6P + Custom)
+    // 2A. Cards visuais de layout quando todos os jogadores dividem 1 monitor (1P..6P + Personalizado)
     if (monCount > 0 && activeMonitorCount <= 1) {
         const int countHere = count_players_on_monitor(singleActiveMonIdx);
         const auto validLayouts = valid_monitor_layouts_for_count(countHere);
@@ -2495,7 +2495,7 @@ void SplitForgeApp::draw_preset_picker() {
                             singleActiveMonIdx + 1, countHere, countHere == 1 ? "" : "es");
         if (fonts_.small) ImGui::PopFont();
 
-        const int totalCards = static_cast<int>(validLayouts.size()) + 1;  // +1 for Custom
+        const int totalCards = static_cast<int>(validLayouts.size()) + 1;  // +1 para o Personalizado
         const int cols = std::min(4, std::max(2, totalCards));
         const float gap = s(7.0f);
         const float cardW = (totalW - gap * (cols - 1)) / cols;
@@ -2542,7 +2542,7 @@ void SplitForgeApp::draw_preset_picker() {
             if (fonts_.small) ImGui::PopFont();
         }
     } else if (monCount >= 2) {
-        // 2B. Independent Per-Monitor Layout Picker when players are split across 2+ monitors!
+        // 2B. Seletor de layout independente por monitor quando os jogadores estão divididos em 2+ monitores!
         if (fonts_.small) ImGui::PushFont(fonts_.small);
         ImGui::TextDisabled("Layout individual de cada monitor:");
         if (fonts_.small) ImGui::PopFont();
@@ -2589,7 +2589,7 @@ void SplitForgeApp::draw_preset_picker() {
                 if (ImGui::Selectable(monitors_[i].friendlyName.c_str(), static_cast<int>(i) == primaryMonitorIdx_)) {
                     const int oldPrimary = primaryMonitorIdx_;
                     primaryMonitorIdx_ = static_cast<int>(i);
-                    // Move players that were on the previous single primary monitor when only 1 monitor was active
+                    // Move os jogadores que estavam no monitor principal único anterior, quando só 1 monitor estava ativo
                     if (activeMonitorCount <= 1) {
                         for (int p = 0; p < playerCount_; ++p) {
                             if (playerSlots_[p].monitorIndex == oldPrimary) {
@@ -2659,7 +2659,7 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
     ImGui::Spacing();
 
     if (sessionMgr_.is_running()) {
-        // Clean Active Shortcuts Card
+        // Card limpo de atalhos ativos
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.094f, 0.125f, 0.114f, 1.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, s(7.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(14.0f), s(10.0f)));
@@ -2678,7 +2678,7 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
         ImGui::PopStyleColor();
 
         ImGui::Spacing();
-        // Technical hook/Photon telemetry collapsed by default so gameplay UI stays clean!
+        // Telemetria técnica de hook/Photon recolhida por padrão para a UI de jogo continuar limpa!
         if (ImGui::CollapsingHeader("Detalhes tecnicos (Hooks & Photon)")) {
             const auto pStats = sessionMgr_.get_photon_stats();
             if (pStats.running) {
@@ -2727,7 +2727,7 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
         return;
     }
 
-    // Idle state: show ONLY real warnings/blockers — or one clean green "Pronto para jogar" pill!
+    // Estado ocioso: mostra SÓ avisos/bloqueios reais — ou uma única pílula verde "Pronto para jogar"!
     int blockers = 0, warnings = 0;
     for (const auto& item : preflight_.items) {
         if (item.severity == CheckSeverity::Blocker) ++blockers;
@@ -2781,7 +2781,7 @@ void SplitForgeApp::draw_session_workspace() {
     const float leftW  = (fullW - gapW) * 0.56f;
     const float rightW = (fullW - gapW) - leftW;
 
-    // LEFT COLUMN: Players & Compact Status
+    // COLUNA ESQUERDA: jogadores e status compacto
     ImGui::BeginGroup();
     ImGui::PushItemWidth(leftW);
 
@@ -2803,7 +2803,7 @@ void SplitForgeApp::draw_session_workspace() {
 
     ImGui::SameLine(0.0f, gapW);
 
-    // RIGHT COLUMN: Screen Layout + Only 3 Essential Options
+    // COLUNA DIREITA: layout de tela + só 3 opções essenciais
     ImGui::BeginChild("RightColumn", ImVec2(rightW, 0.0f), false, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
 
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
@@ -2999,7 +2999,7 @@ void SplitForgeApp::draw_network_view() {
     const bool dtBusy = directNetBusy_.load();
     const uint16_t sharePort = activeProfile_.steamEmu.listenPortBase ? activeProfile_.steamEmu.listenPortBase : 47584;
 
-    // === SECTION A: HOST PC = SERVER (ZERO VPN!) ===
+    // === SEÇÃO A: PC HOST = SERVIDOR (ZERO VPN!) ===
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
     ImGui::Text("1. Hospedar no Meu PC (Modo Servidor Direto)");
     if (fonts_.heading) ImGui::PopFont();
@@ -3125,7 +3125,7 @@ void SplitForgeApp::draw_network_view() {
     ImGui::PopStyleColor();
     ImGui::Spacing();
 
-    // === SECTION B: JOIN FRIEND'S PC DIRECTLY (ZERO VPN!) ===
+    // === SEÇÃO B: ENTRAR DIRETO NO PC DO AMIGO (ZERO VPN!) ===
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
     ImGui::Text("2. Entrar no Servidor de Outro PC (Direto Sem VPN)");
     if (fonts_.heading) ImGui::PopFont();
@@ -3223,7 +3223,7 @@ void SplitForgeApp::draw_network_view() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    // === SECTION C: OPTIONAL LEGACY VPN / MANUAL LAN MODE ===
+    // === SEÇÃO C: MODO OPCIONAL LEGADO DE VPN / LAN MANUAL ===
     if (ImGui::TreeNode("Modo Alternativo: VPN Externa ou LAN Manual (Radmin / Tailscale / SF1)")) {
         ImGui::Spacing();
         if (ImGui::SmallButton("Atualizar Interfaces")) {
@@ -3621,7 +3621,7 @@ void SplitForgeApp::draw_logs_view() {
         if (fs::exists(curLog, ec)) {
             fs::copy_file(curLog, bundleDir / curLog.filename(), fs::copy_options::overwrite_existing, ec);
         }
-        // Copy newest session_* hook logs directory if present
+        // Copia a pasta de logs de hook session_* mais recente, se existir
         fs::path latestSession;
         fs::file_time_type latestTime{};
         for (const auto& e : fs::directory_iterator(Logger::instance().logs_root(), ec)) {

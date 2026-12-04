@@ -56,7 +56,7 @@ bool BackupJournal::is_safe_hkcu_subkey(const std::string& subkey) {
     }
     while (!k.empty() && k.front() == '\\') k.erase(k.begin());
 
-    // Must live under Software\<Vendor>\<App> and NEVER touch OS, Steam, Run, or Policies
+    // Precisa ficar em Software\<Vendor>\<App> e NUNCA mexer em chaves do SO, Steam, Run ou Policies
     if (k.rfind("software\\", 0) != 0) return false;
     static const char* kBlockedPrefixes[] = {
         "software\\microsoft\\",
@@ -68,7 +68,7 @@ bool BackupJournal::is_safe_hkcu_subkey(const std::string& subkey) {
     for (const char* bp : kBlockedPrefixes) {
         if (k.rfind(bp, 0) == 0) return false;
     }
-    // Require at least Software\Vendor\App depth
+    // Exige pelo menos a profundidade Software\Vendor\App
     const size_t slash1 = k.find('\\');
     const size_t slash2 = (slash1 != std::string::npos) ? k.find('\\', slash1 + 1) : std::string::npos;
     return slash2 != std::string::npos && slash2 + 1 < k.size();
@@ -96,7 +96,7 @@ bool BackupJournal::record_file(const fs::path& targetFile, std::string* outErr)
     const std::string targetKey = to_lower_ascii(wide_to_utf8(targetFile.lexically_normal().wstring()));
     for (const auto& existing : fileEntries_) {
         if (to_lower_ascii(wide_to_utf8(existing.originalPath.lexically_normal().wstring())) == targetKey) {
-            return true;  // Already backed up before first mutation in this session
+            return true;  // Já tem backup feito antes da primeira alteração nesta sessão
         }
     }
 

@@ -26,11 +26,11 @@ public:
     static std::vector<MonitorInfo> enumerate_monitors();
     static HWND find_main_window_for_pid(DWORD targetPid);
 
-    // Strips caption/resize borders, removes Win11 rounded corners, places at targetRect,
-    // and elevates to HWND_TOPMOST when coverTaskbar=true (hiding Win11 taskbar with zero global changes!)
+    // Remove bordas de título/redimensionamento, tira os cantos arredondados do Win11, posiciona em targetRect
+    // e eleva para HWND_TOPMOST quando coverTaskbar=true (escondendo a barra de tarefas do Win11 sem nenhuma mudança global!)
     static bool apply_window_layout(HWND hwnd, const SharedRect& targetRect, bool stripBorders, bool coverTaskbar);
 
-    // Sends synthetic activation messages so background instances wake up believing they have focus
+    // Envia mensagens sintéticas de ativação para que instâncias em segundo plano acordem achando que têm o foco
     static void send_fake_focus_wakeup(HWND hwnd);
 
     void set_managed_windows(const std::vector<ManagedWindow>& windows);
@@ -40,12 +40,12 @@ public:
     void set_guardian_paused(bool paused);
     void enforce_all_now();
 
-    // Pure-black zero-overhead Win32 backdrop behind letterboxed split-screen windows (UI thread only!)
+    // Fundo Win32 preto puro e sem custo atrás das janelas com tarjas da tela dividida (só na thread de UI!)
     void create_backdrops(const std::vector<SharedRect>& monitorRects, bool topmost);
     void update_backdrops_zorder(const std::vector<HWND>& gameHwnds, bool visible, bool topmost);
     void destroy_backdrops();
 
-    // Session-scoped Global Hotkeys (attached to host HWND)
+    // Atalhos globais com escopo da sessão (ligados ao HWND do host)
     static constexpr int kHotkeyRepositionId     = 0x534601;
     static constexpr int kHotkeyStopAllId        = 0x534602;
     static constexpr int kHotkeyToggleTopmostId  = 0x534603;

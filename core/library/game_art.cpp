@@ -158,7 +158,7 @@ std::vector<fs::path> discover_steam_cache_dirs() {
         if (seen.insert(k).second) dirs.push_back(p);
     };
 
-    // 1. Validate HKCU\Software\Valve\Steam\SteamPath (guards against stale/corrupt registry values)
+    // 1. Valida HKCU\Software\Valve\Steam\SteamPath (protege contra valores de registro velhos/corrompidos)
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
         wchar_t buf[MAX_PATH * 2]{};
@@ -171,7 +171,7 @@ std::vector<fs::path> discover_steam_cache_dirs() {
         RegCloseKey(hKey);
     }
 
-    // 2. Standard Steam installations
+    // 2. Instalações padrão da Steam
     const wchar_t* candidates[] = {
         L"C:\\Program Files (x86)\\Steam\\appcache\\librarycache",
         L"C:\\Program Files\\Steam\\appcache\\librarycache",
@@ -182,7 +182,7 @@ std::vector<fs::path> discover_steam_cache_dirs() {
         add_if_exists(p);
     }
 
-    // 3. SplitForge local cached art (downloaded once for external games that carry a real Steam AppID)
+    // 3. Arte local em cache do SplitForge (baixada uma vez para jogos externos que têm um AppID real da Steam)
     add_if_exists(default_art_cache_dir());
     return dirs;
 }
@@ -216,7 +216,7 @@ GameArtPaths find_steam_art(uint32_t steamAppId,
                             const std::vector<fs::path>& cacheDirs,
                             bool checkRegistryIcon) {
     GameArtPaths art{};
-    // Never load Steam artwork for AppID 0 or 480 (Spacewar placeholder used by OnlineFix/Goldberg)
+    // Nunca carrega arte da Steam para AppID 0 ou 480 (placeholder Spacewar usado por OnlineFix/Goldberg)
     if (steamAppId == 0 || steamAppId == 480) return art;
 
     if (checkRegistryIcon) {
@@ -239,7 +239,7 @@ GameArtPaths find_steam_art(uint32_t steamAppId,
         const std::string ext  = to_lower_ascii(wide_to_utf8(p.extension().wstring()));
         const int64_t mt       = file_mtime(p) + (preferDirect ? 1000000000LL : 0LL);
 
-        // Explicitly ignore blurred placeholder images
+        // Ignora explicitamente as imagens borradas de placeholder
         if (fn.find("blur") != std::string::npos) return;
 
         if (fn == "library_hero.jpg" || fn == "library_hero.png") {
@@ -265,7 +265,7 @@ GameArtPaths find_steam_art(uint32_t steamAppId,
                 capsuleMt       = mt;
             }
         } else if (art.iconPath.empty() || iconMt >= 0) {
-            // Only replace icon if it wasn't already set from high-res Steam Uninstall .ico (iconMt == -1 when set from reg)
+            // Só troca o ícone se ele ainda não veio do .ico em alta resolução do desinstalador da Steam (iconMt == -1 quando vem do registro)
             const bool isNamedIcon = (fn == "icon.ico" || fn == "icon.png" || fn == "icon.jpg");
             const bool isSteamHashIcon = allowHexIcon && is_hex40(stem) && (ext == ".jpg" || ext == ".ico" || ext == ".png");
             if ((isNamedIcon || isSteamHashIcon) && (art.iconPath.empty() || mt > iconMt)) {
@@ -286,7 +286,7 @@ GameArtPaths find_steam_art(uint32_t steamAppId,
                     subDirs.push_back(ent.path());
                 }
             }
-            // Steam 2025/2026 stores hero, logo, and library_header inside 1-level SHA-1 hash subdirectories
+            // A Steam 2025/2026 guarda hero, logo e library_header em subpastas de 1 nível com hash SHA-1
             for (const auto& hdir : subDirs) {
                 for (const auto& ent : fs::directory_iterator(hdir, fs::directory_options::skip_permission_denied, ec)) {
                     if (ent.is_regular_file(ec)) {
@@ -296,7 +296,7 @@ GameArtPaths find_steam_art(uint32_t steamAppId,
             }
         }
 
-        // Legacy flat Steam librarycache naming (<appid>_library_hero.jpg, etc.)
+        // Nomenclatura antiga e plana do librarycache da Steam (<appid>_library_hero.jpg etc.)
         if (art.heroPath.empty() && valid_nonempty_file(root / (idStr + L"_library_hero.jpg")))
             art.heroPath = root / (idStr + L"_library_hero.jpg");
         if (art.logoPath.empty() && valid_nonempty_file(root / (idStr + L"_logo.png")))
@@ -320,8 +320,8 @@ fs::path find_preferred_icon_exe(const fs::path& installDir, const fs::path& exe
         return exePath;
     }
 
-    // Unreal games place their real custom icon on the root bootstrapper .exe (e.g. SparkingZERO.exe),
-    // while <Game>-Win64-Shipping.exe inside Binaries\Win64\ often carries only the generic Unreal 'U' icon.
+    // Jogos Unreal colocam o ícone próprio de verdade no .exe inicializador da raiz (ex.: SparkingZERO.exe),
+    // enquanto o <Game>-Win64-Shipping.exe dentro de Binaries\Win64\ muitas vezes só tem o ícone genérico 'U' da Unreal.
     std::error_code ec;
     if (!fs::is_directory(installDir, ec)) return exePath;
 
@@ -396,7 +396,7 @@ bool fetch_missing_steam_cdn_art(uint32_t steamAppId,
         }
     }
 
-    // Only write .checked stamp when not cancelled mid-download
+    // Só grava o carimbo .checked quando o download não foi cancelado no meio
     if (!cancelFlag || !cancelFlag->load()) {
         std::ofstream ofs(stampFile, std::ios::binary | std::ios::trunc);
         if (ofs) ofs << (updated ? "ok" : "checked");

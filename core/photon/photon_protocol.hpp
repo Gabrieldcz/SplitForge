@@ -63,12 +63,12 @@ struct PhotonValue {
     std::vector<std::string> strArr;
     std::vector<PhotonValue> objArr;
 
-    // Hashtable / Dictionary entries (order-preserving, supports any PhotonValue key type!)
+    // Entradas de Hashtable / Dictionary (preserva a ordem, aceita qualquer tipo de chave PhotonValue!)
     uint8_t                                        dictKeyType = 0;
     uint8_t                                        dictValType = 0;
     std::vector<std::pair<PhotonValue, PhotonValue>> entries;
 
-    // Opaque CustomType / CustomTypeArray (lossless relay for any Unity/PUN custom type!)
+    // CustomType / CustomTypeArray opacos (repasse sem perdas de qualquer tipo customizado Unity/PUN!)
     uint8_t                           customCode = 0;
     std::vector<std::vector<uint8_t>> customItems;
 
@@ -125,25 +125,25 @@ struct EventData {
     ParamMap params;
 };
 
-// Parses standard Init (0xF3 0x00 ...) or InitV3 (0xF5 ...) message payload
+// Faz o parse do payload da mensagem Init padrão (0xF3 0x00 ...) ou InitV3 (0xF5 ...)
 bool parse_init_message(const uint8_t* data, size_t len, InitInfo& out);
 
-// Serializes InitResponse ([0xF3, 0x01, 0x00])
+// Serializa o InitResponse ([0xF3, 0x01, 0x00])
 std::vector<uint8_t> build_init_response();
 
-// Parses body AFTER [0xF3, msgType] (already decrypted if msgType & 0x80 was set)
+// Faz o parse do corpo DEPOIS de [0xF3, msgType] (já descriptografado se msgType & 0x80 estava ligado)
 bool deserialize_operation_request(ProtocolVersion ver, const uint8_t* data, size_t len, OperationRequest& out);
 
-// Serializes body AFTER [0xF3, msgType] (caller prepends [0xF3, msgType] and encrypts body if desired)
+// Serializa o corpo DEPOIS de [0xF3, msgType] (quem chama põe [0xF3, msgType] na frente e criptografa o corpo se quiser)
 std::vector<uint8_t> serialize_operation_response(ProtocolVersion ver, const OperationResponse& resp);
 std::vector<uint8_t> serialize_event_data(ProtocolVersion ver, const EventData& ev);
 
-// Helpers for unit tests
+// Helpers para testes unitários
 bool deserialize_operation_response(ProtocolVersion ver, const uint8_t* data, size_t len, OperationResponse& out);
 bool deserialize_event_data(ProtocolVersion ver, const uint8_t* data, size_t len, EventData& out);
 std::vector<uint8_t> serialize_operation_request(ProtocolVersion ver, const OperationRequest& req);
 
-// Hashtable helpers (upsert & merge matching Photon room/actor property rules, null removes key)
+// Helpers de Hashtable (upsert e merge seguindo as regras de propriedades de sala/ator do Photon; null remove a chave)
 void hashtable_set(PhotonValue& ht, const PhotonValue& key, const PhotonValue& val);
 const PhotonValue* hashtable_find(const PhotonValue& ht, const PhotonValue& key);
 void hashtable_merge(PhotonValue& dst, const PhotonValue& patch, bool removeOnNull = true);

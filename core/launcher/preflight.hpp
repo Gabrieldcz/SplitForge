@@ -34,7 +34,7 @@ class PreflightChecker {
 public:
     static bool is_process_running_by_name(const std::wstring& exeName);
 
-    // Read-only Windows Firewall inspection via INetFwPolicy2 (never modifies firewall rules)
+    // Inspeção somente leitura do Firewall do Windows via INetFwPolicy2 (nunca altera regras do firewall)
     static PreflightItem check_firewall_for_exe(const std::filesystem::path& exePath);
 
     static PreflightReport run_checks(const GameEntry& game,

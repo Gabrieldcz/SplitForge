@@ -19,7 +19,7 @@ namespace sf::hook {
 namespace {
 
 // ============================================================================
-// 1. XINPUT HOOKS (xinput1_4, xinput1_3, xinput9_1_0, xinputuap, ordinal 100)
+// 1. HOOKS DE XINPUT (xinput1_4, xinput1_3, xinput9_1_0, xinputuap, ordinal 100)
 // ============================================================================
 using XInputGetStateFn              = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using XInputGetStateExFn            = DWORD(WINAPI*)(DWORD, void*);
@@ -200,8 +200,8 @@ bool is_xinput_name(const wchar_t* name) {
 }
 
 // ============================================================================
-// 2. WINRT Windows.Gaming.Input BLOCKER (combase!RoGetActivationFactory)
-//    Forces Unity 2022 New Input System / Unreal / UWP onto isolated XInput + RawInput HID
+// 2. BLOQUEIO DO WINRT Windows.Gaming.Input (combase!RoGetActivationFactory)
+//    Força o Unity 2022 New Input System / Unreal / UWP a usar XInput + RawInput HID isolados
 // ============================================================================
 using RoGetActivationFactoryFn     = HRESULT(WINAPI*)(void*, REFIID, void**);
 using WindowsGetStringRawBufferFn  = PCWSTR(WINAPI*)(void*, UINT32*);
@@ -230,7 +230,7 @@ HRESULT WINAPI Detour_RoGetActivationFactory(void* activatableClassId, REFIID ii
 }
 
 // ============================================================================
-// 3. RAWINPUT HID ISOLATION + RIDEV_INPUTSINK + CreateFileW HID BLOCKER
+// 3. ISOLAMENTO DE HID NO RAWINPUT + RIDEV_INPUTSINK + BLOQUEIO DE HID NO CreateFileW
 // ============================================================================
 using GetRawInputDeviceListFn   = UINT(WINAPI*)(PRAWINPUTDEVICELIST, PUINT, UINT);
 using GetRawInputDeviceInfoWFn  = UINT(WINAPI*)(HANDLE, UINT, LPVOID, PUINT);
@@ -251,7 +251,7 @@ std::wstring g_spoofedIg00PathLower;
 
 struct HandleClassEntry {
     HANDLE hDevice = nullptr;
-    int    cls     = 0;  // 0 = non-gamepad (allow), 1 = allowed gamepad, -1 = blocked gamepad
+    int    cls     = 0;  // 0 = não é gamepad (permitir), 1 = gamepad permitido, -1 = gamepad bloqueado
 };
 HandleClassEntry g_handleCache[64]{};
 size_t           g_handleCacheCount = 0;
@@ -269,7 +269,7 @@ std::wstring rewrite_ig_to_00(const std::wstring& lowerPath) {
 std::wstring normalize_hid_path_lower(std::wstring_view raw) {
     std::wstring out = sf::to_lower_wide(raw);
     while (!out.empty() && out.back() == L'\0') out.pop_back();
-    // Normalize Windows HID device path prefixes (\\.\hid#, \??\hid# -> \\?\hid#) so alternate paths never bypass isolation
+    // Normaliza os prefixos de caminho de dispositivo HID do Windows (\\.\hid#, \??\hid# -> \\?\hid#) para que caminhos alternativos nunca escapem do isolamento
     if (out.size() >= 4 &&
         ((out[0] == L'\\' && out[1] == L'\\' && out[2] == L'.' && out[3] == L'\\') ||
          (out[0] == L'\\' && out[1] == L'?' && out[2] == L'?' && out[3] == L'\\'))) {
@@ -292,7 +292,7 @@ std::wstring hid_instance_prefix(std::wstring_view normPath) {
 bool hid_paths_equal(const std::wstring& a, const std::wstring& b) {
     if (a.empty() || b.empty()) return false;
     if (a == b) return true;
-    // Match device instance ID before #{GUID} when drivers expose alternate interface class GUIDs for the same physical pad
+    // Compara o ID da instância do dispositivo antes do #{GUID} quando os drivers expõem GUIDs de classe de interface alternativos para o mesmo controle físico
     const std::wstring pa = hid_instance_prefix(a);
     const std::wstring pb = hid_instance_prefix(b);
     return !pa.empty() && pa == pb;
@@ -331,9 +331,9 @@ int classify_raw_hid_handle(HANDLE hDevice) {
         info.dwType == RIM_TYPEHID &&
         info.hid.usUsagePage == 0x01 &&
         (info.hid.usUsage == 0x04 || info.hid.usUsage == 0x05 || info.hid.usUsage == 0x08)) {
-        // It IS a HID Gamepad / Joystick
+        // É um gamepad / joystick HID
         if (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
-            cls = -1;  // KBM-only player blocks all gamepads
+            cls = -1;  // Jogador só de teclado e mouse bloqueia todos os gamepads
         } else {
             UINT chars = 0;
             std::wstring lowerPath;
@@ -389,7 +389,7 @@ UINT WINAPI Detour_GetRawInputDeviceInfoW(HANDLE hDevice, UINT uiCommand, LPVOID
         return rc;
     }
 
-    // Rewrite &IG_01..&IG_03 -> &IG_00 on this player's allowed gamepad so Unity/Rewired pairs it to XInput index 0
+    // Reescreve &IG_01..&IG_03 -> &IG_00 no gamepad permitido deste jogador para que o Unity/Rewired o associe ao índice 0 do XInput
     if (uiCommand == RIDI_DEVICENAME && pData != nullptr && state().cfg.assignedXInputSlot > 0 &&
         classify_raw_hid_handle(hDevice) == 1) {
         auto* wstr = reinterpret_cast<wchar_t*>(pData);
@@ -423,7 +423,7 @@ BOOL WINAPI Detour_RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices, UI
                 HWND target = d.hwndTarget ? d.hwndTarget : ownHwnd;
                 if (target && IsWindow(target)) {
                     d.hwndTarget = target;
-                    d.dwFlags   |= RIDEV_INPUTSINK;  // Deliver RawInput gamepad reports even when unfocused!
+                    d.dwFlags   |= RIDEV_INPUTSINK;  // Entrega os relatórios de gamepad do RawInput mesmo sem foco!
                 }
             }
         }
@@ -466,7 +466,7 @@ UINT WINAPI Detour_GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSize
         return count;
     }
 
-    // Zero out blocked entries in-place without corrupting variable-sized NEXTRAWINPUTBLOCK framing
+    // Zera as entradas bloqueadas no próprio buffer sem corromper o enquadramento de tamanho variável do NEXTRAWINPUTBLOCK
     PRAWINPUT cur = pData;
     for (UINT i = 0; i < count; ++i) {
         if (has_flag(sf::HookFlag_RawInputFilter) && cur->header.dwType == RIM_TYPEHID) {
@@ -504,7 +504,7 @@ HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWOR
             SetLastError(ERROR_ACCESS_DENIED);
             return INVALID_HANDLE_VALUE;
         }
-        // Un-spoof IG_00 back to the player's real HID path if the engine tries to open the spoofed name
+        // Desfaz o spoof do IG_00 de volta ao caminho HID real do jogador se a engine tentar abrir o nome falsificado
         if (!g_spoofedIg00PathLower.empty() && !g_allowedHidLower.empty() &&
             hid_paths_equal(lower, g_spoofedIg00PathLower) && !hid_paths_equal(lower, g_allowedHidLower)) {
             return g_origCreateFileW(g_allowedHidLower.c_str(), dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate);
@@ -515,7 +515,7 @@ HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWOR
 }
 
 // ============================================================================
-// 4. DIRECTINPUT 8 ISOLATION (dinput8!DirectInput8Create -> EnumDevices + SetCooperativeLevel)
+// 4. ISOLAMENTO DO DIRECTINPUT 8 (dinput8!DirectInput8Create -> EnumDevices + SetCooperativeLevel)
 // ============================================================================
 struct MinimalDiDeviceInstanceW {
     DWORD   dwSize;
@@ -550,17 +550,17 @@ BOOL CALLBACK Detour_DiEnumFilterCbW(const MinimalDiDeviceInstanceW* inst, LPVOI
     if (!ctx || !ctx->userCb || !inst) return 0;
 
     const BYTE baseType = static_cast<BYTE>(inst->dwDevType & 0xFFu);
-    // DI8DEVTYPE_JOYSTICK(0x14)..DI8DEVTYPE_SUPPLEMENTAL(0x1C) — game controllers
+    // DI8DEVTYPE_JOYSTICK(0x14)..DI8DEVTYPE_SUPPLEMENTAL(0x1C) — controles de jogo
     if (baseType >= 0x14 && is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
         if (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
-            return 1;  // DIENUM_CONTINUE (hide gamepad from KBM-only player)
+            return 1;  // DIENUM_CONTINUE (esconde o gamepad do jogador só de teclado e mouse)
         }
         const uint16_t vid = LOWORD(inst->guidProduct.Data1);
         const uint16_t pid = HIWORD(inst->guidProduct.Data1);
         if (state().cfg.allowedVid != 0 && (vid != state().cfg.allowedVid || pid != state().cfg.allowedPid)) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
-            return 1;  // Skip other player's controller
+            return 1;  // Pula o controle de outro jogador
         }
     }
     return ctx->userCb(inst, ctx->userRef);
@@ -570,13 +570,13 @@ HRESULT STDMETHODCALLTYPE Detour_DiDevSetCoopLevel(void* self, HWND hwnd, DWORD 
     if (is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
         // DISCL_EXCLUSIVE(0x1) | DISCL_NONEXCLUSIVE(0x2) | DISCL_FOREGROUND(0x4) | DISCL_BACKGROUND(0x8)
         if (dwFlags & 0x04) {
-            dwFlags = (dwFlags & ~0x05u) | 0x0Au;  // Switch to DISCL_BACKGROUND | DISCL_NONEXCLUSIVE
+            dwFlags = (dwFlags & ~0x05u) | 0x0Au;  // Troca para DISCL_BACKGROUND | DISCL_NONEXCLUSIVE
         }
     }
     return g_origDiDevSetCoopLevel ? g_origDiDevSetCoopLevel(self, hwnd, dwFlags) : E_FAIL;
 }
 
-// Verified against MinGW Windows SDK dinput.h (DIPROPHEADER, DIPROPGUIDANDPATH, DIPROP_GUIDANDPATH=12, DIPH_DEVICE=0)
+// Conferido com o dinput.h do Windows SDK do MinGW (DIPROPHEADER, DIPROPGUIDANDPATH, DIPROP_GUIDANDPATH=12, DIPH_DEVICE=0)
 struct MinimalDiPropHeader {
     DWORD dwSize;
     DWORD dwHeaderSize;
@@ -597,8 +597,8 @@ HRESULT STDMETHODCALLTYPE Detour_Di8CreateDeviceW(void* self, REFGUID rguid, voi
     const HRESULT hr = g_origDi8CreateDeviceW ? g_origDi8CreateDeviceW(self, rguid, ppDev, pUnk) : E_FAIL;
     if (SUCCEEDED(hr) && ppDev && *ppDev) {
         void** vt = *reinterpret_cast<void***>(*ppDev);
-        // Physical HID-path check (vtable[5] = IDirectInputDevice8::GetProperty, DIPROP_GUIDANDPATH = 12):
-        // isolates TWO IDENTICAL controllers (same VID & PID, e.g. two DualSense / two Xbox Series / two 8BitDo pads!)
+        // Checagem do caminho HID físico (vtable[5] = IDirectInputDevice8::GetProperty, DIPROP_GUIDANDPATH = 12):
+        // isola DOIS controles IDÊNTICOS (mesmo VID e PID, ex.: dois DualSense / dois Xbox Series / dois controles 8BitDo!)
         if (is_active() && has_flag(sf::HookFlag_DirectInputFilter) && vt && vt[2] && vt[5]) {
             auto getPropFn = reinterpret_cast<DiDevGetPropertyFn>(vt[5]);
             MinimalDiPropGuidAndPath prop{};
@@ -673,7 +673,7 @@ void attach_dinput8_module(HMODULE mod, bool enableImmediately) {
 }
 
 // ============================================================================
-// 4B. LEGACY WINMM JOYSTICK ISOLATION (winmm!joyGetNumDevs/joyGetPos/joyGetPosEx/joyGetDevCaps)
+// 4B. ISOLAMENTO DE JOYSTICK LEGADO DO WINMM (winmm!joyGetNumDevs/joyGetPos/joyGetPosEx/joyGetDevCaps)
 // ============================================================================
 using JoyGetNumDevsFn   = UINT(WINAPI*)();
 using JoyGetPosFn       = MMRESULT(WINAPI*)(UINT, LPJOYINFO);
@@ -765,7 +765,7 @@ void attach_winmm_module(HMODULE mod, bool enableImmediately) {
 }
 
 // ============================================================================
-// 5. DYNAMIC MODULE LOADER WATCHER (LoadLibraryExW)
+// 5. OBSERVADOR DE CARREGAMENTO DINÂMICO DE MÓDULOS (LoadLibraryExW)
 // ============================================================================
 using LoadLibraryExWFn = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 LoadLibraryExWFn g_origLoadLibraryExW = nullptr;
@@ -806,7 +806,7 @@ bool install_xinput_and_input_hooks() {
         g_spoofedIg00PathLower = rewrite_ig_to_00(g_allowedHidLower);
     }
 
-    // 1. XInput already-loaded DLLs + dynamic loader watcher
+    // 1. DLLs de XInput já carregadas + observador de carregamento dinâmico
     if (has_flag(sf::HookFlag_XInputIsolation)) {
         const wchar_t* xiNames[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"};
         for (const wchar_t* name : xiNames) {
@@ -837,7 +837,7 @@ bool install_xinput_and_input_hooks() {
         if (has_flag(sf::HookFlag_XInputIsolation)) record_active_hook_flag(sf::HookFlag_XInputIsolation);
     }
 
-    // 2. Block WinRT Windows.Gaming.Input (combase!RoGetActivationFactory)
+    // 2. Bloqueia o WinRT Windows.Gaming.Input (combase!RoGetActivationFactory)
     if (has_flag(sf::HookFlag_BlockWinRtGamepad)) {
         HMODULE combase = GetModuleHandleW(L"combase.dll");
         if (!combase) combase = LoadLibraryW(L"combase.dll");
@@ -854,7 +854,7 @@ bool install_xinput_and_input_hooks() {
         }
     }
 
-    // 3. RawInput HID isolation + background delivery (RIDEV_INPUTSINK) + CreateFileW HID blocker
+    // 3. Isolamento de HID no RawInput + entrega em segundo plano (RIDEV_INPUTSINK) + bloqueio de HID no CreateFileW
     if (has_flag(sf::HookFlag_RawInputFilter) || has_flag(sf::HookFlag_BlockKbmInput)) {
         HMODULE u32 = GetModuleHandleW(L"user32.dll");
         if (!u32) u32 = LoadLibraryW(L"user32.dll");

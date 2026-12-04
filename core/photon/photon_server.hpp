@@ -15,12 +15,12 @@ struct PhotonServerConfig {
     uint16_t nameServerPort   = 5058;
     uint16_t masterServerPort = 5055;
     uint16_t gameServerPort   = 5056;
-    bool     bindAltUdpPorts  = true;  // Also opportunistically listen on Photon alt UDP ports 27000/27001/27002
-    bool     enableTcp        = true;  // Also listen on Photon TCP ports 4533 (Name) / 4530 (Master) / 4531 (Game)
+    bool     bindAltUdpPorts  = true;  // Também escuta, se possível, nas portas UDP alternativas do Photon 27000/27001/27002
+    bool     enableTcp        = true;  // Também escuta nas portas TCP do Photon 4533 (Name) / 4530 (Master) / 4531 (Game)
     uint16_t tcpNamePort      = 4533;
     uint16_t tcpMasterPort    = 4530;
     uint16_t tcpGamePort      = 4531;
-    std::string advertisedRemoteIpOverride;  // Optional explicit VPN/WAN IP; empty = auto-detect per client subnet
+    std::string advertisedRemoteIpOverride;  // IP de VPN/WAN explícito opcional; vazio = detecta automaticamente pela sub-rede de cada cliente
 };
 
 struct PhotonServerStats {
@@ -36,12 +36,12 @@ struct PhotonServerStats {
     uint64_t packetsOut     = 0;
 };
 
-// Self-contained embedded Photon Realtime / PUN2 / Photon Voice UDP LoadBalancing server.
-// Runs on a single lightweight background thread (zero CPU when idle via select/WSAPoll).
-// Supports:
-//  - Local split-screen players on 127.0.0.1 AND remote friends in another state via Radmin/Tailscale/ZeroTier/LAN
-//  - Protocol18 (GpBinaryV18) and Protocol16 (GpBinaryV16) + InitV3 (0xF5) + Oakley768 DH/AES-256 encryption
-//  - Zero Steam Web API validation (eliminates Photon ReturnCode 32755 for PEAK and all Photon Unity games)
+// Servidor UDP de LoadBalancing do Photon Realtime / PUN2 / Photon Voice embutido e autocontido.
+// Roda numa única thread leve em segundo plano (zero CPU quando ocioso via select/WSAPoll).
+// Suporta:
+//  - Jogadores locais de tela dividida em 127.0.0.1 E amigos remotos em outro estado via Radmin/Tailscale/ZeroTier/LAN
+//  - Protocol18 (GpBinaryV18) e Protocol16 (GpBinaryV16) + InitV3 (0xF5) + criptografia DH Oakley768/AES-256
+//  - Sem validação pela Steam Web API (elimina o ReturnCode 32755 do Photon no PEAK e em todos os jogos Unity com Photon)
 class PhotonLocalServer {
 public:
     PhotonLocalServer();
