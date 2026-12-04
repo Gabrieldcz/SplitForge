@@ -1,0 +1,147 @@
+#include "hook/hook_state.hpp"
+
+#include "shared/utf8_util.hpp"
+
+#include <MinHook.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <windows.h>
+
+#include <cstring>
+
+namespace sf::hook {
+
+namespace {
+
+// Explicit official Windows KNOWNFOLDERIDs (avoids MinGW/MSVC link differences)
+const GUID kFidRoamingAppData  = {0x3EB685DB, 0x65F9, 0x4CF6, {0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D}};
+const GUID kFidLocalAppData    = {0xF1B32785, 0x6FBA, 0x4FCF, {0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91}};
+const GUID kFidLocalAppDataLow = {0xA520A1A4, 0x1780, 0x4FF6, {0xBD, 0x18, 0x16, 0x73, 0x43, 0xC5, 0xAF, 0x16}};
+const GUID kFidDocuments       = {0xFDD39AD0, 0x238F, 0x46AF, {0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7}};
+
+const wchar_t* map_known_folder(REFKNOWNFOLDERID rfid) {
+    const auto& cfg = state().cfg;
+    if (IsEqualGUID(rfid, kFidLocalAppDataLow) && cfg.redirectLocalAppDataLow[0] != L'\0') {
+        return cfg.redirectLocalAppDataLow;
+    }
+    if (IsEqualGUID(rfid, kFidLocalAppData) && cfg.redirectLocalAppData[0] != L'\0') {
+        return cfg.redirectLocalAppData;
+    }
+    if (IsEqualGUID(rfid, kFidRoamingAppData) && cfg.redirectAppData[0] != L'\0') {
+        return cfg.redirectAppData;
+    }
+    if (IsEqualGUID(rfid, kFidDocuments) && cfg.redirectDocuments[0] != L'\0') {
+        return cfg.redirectDocuments;
+    }
+    return nullptr;
+}
+
+const wchar_t* map_csidl(int csidl) {
+    const int base = csidl & 0x00FF;
+    const auto& cfg = state().cfg;
+    if (base == CSIDL_APPDATA && cfg.redirectAppData[0] != L'\0') {
+        return cfg.redirectAppData;
+    }
+    if (base == CSIDL_LOCAL_APPDATA && cfg.redirectLocalAppData[0] != L'\0') {
+        return cfg.redirectLocalAppData;
+    }
+    if (base == CSIDL_PERSONAL && cfg.redirectDocuments[0] != L'\0') {
+        return cfg.redirectDocuments;
+    }
+    return nullptr;
+}
+
+void ensure_dir_exists(const wchar_t* dir) {
+    if (!dir || dir[0] == L'\0') return;
+    SHCreateDirectoryExW(nullptr, dir, nullptr);
+}
+
+using SHGetKnownFolderPathFn = HRESULT(WINAPI*)(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR*);
+using SHGetFolderPathWFn     = HRESULT(WINAPI*)(HWND, int, HANDLE, DWORD, LPWSTR);
+using SHGetFolderPathAFn     = HRESULT(WINAPI*)(HWND, int, HANDLE, DWORD, LPSTR);
+
+SHGetKnownFolderPathFn g_origSHGetKnownFolderPath = nullptr;
+SHGetFolderPathWFn     g_origSHGetFolderPathW     = nullptr;
+SHGetFolderPathAFn     g_origSHGetFolderPathA     = nullptr;
+TlsSlot                g_pathTls{};
+
+HRESULT WINAPI Detour_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath) {
+    TlsReentryGuard guard(g_pathTls);
+    // Keep GPU shader caches (NVIDIA DXCache, D3DSCache) and Windows cert/OS paths shared on host;
+    // isolate 100% of game/engine/JIT save paths into each player's _profile directory.
+    if (guard.entered && is_active() && has_flag(sf::HookFlag_PathRedirect) && ppszPath &&
+        !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
+        if (const wchar_t* mapped = map_known_folder(rfid)) {
+            ensure_dir_exists(mapped);
+            const size_t len = wcslen(mapped);
+            auto* out = reinterpret_cast<PWSTR>(CoTaskMemAlloc((len + 1) * sizeof(wchar_t)));
+            if (out) {
+                std::wmemcpy(out, mapped, len + 1);
+                *ppszPath = out;
+                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
+                return S_OK;
+            }
+        }
+    }
+    return g_origSHGetKnownFolderPath ? g_origSHGetKnownFolderPath(rfid, dwFlags, hToken, ppszPath) : E_FAIL;
+}
+
+HRESULT WINAPI Detour_SHGetFolderPathW(HWND hwnd, int csidl, HANDLE hToken, DWORD dwFlags, LPWSTR pszPath) {
+    TlsReentryGuard guard(g_pathTls);
+    if (guard.entered && is_active() && has_flag(sf::HookFlag_PathRedirect) && pszPath &&
+        !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
+        if (const wchar_t* mapped = map_csidl(csidl)) {
+            ensure_dir_exists(mapped);
+            sf::safe_wcscpy(pszPath, MAX_PATH, mapped);
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
+            return S_OK;
+        }
+    }
+    return g_origSHGetFolderPathW ? g_origSHGetFolderPathW(hwnd, csidl, hToken, dwFlags, pszPath) : E_FAIL;
+}
+
+HRESULT WINAPI Detour_SHGetFolderPathA(HWND hwnd, int csidl, HANDLE hToken, DWORD dwFlags, LPSTR pszPath) {
+    TlsReentryGuard guard(g_pathTls);
+    if (guard.entered && is_active() && has_flag(sf::HookFlag_PathRedirect) && pszPath &&
+        !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
+        if (const wchar_t* mapped = map_csidl(csidl)) {
+            ensure_dir_exists(mapped);
+            const int written = WideCharToMultiByte(CP_ACP, 0, mapped, -1, pszPath, MAX_PATH, nullptr, nullptr);
+            if (written > 0) {
+                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
+                return S_OK;
+            }
+        }
+    }
+    return g_origSHGetFolderPathA ? g_origSHGetFolderPathA(hwnd, csidl, hToken, dwFlags, pszPath) : E_FAIL;
+}
+
+}  // namespace
+
+bool install_path_redirect_hooks() {
+    g_pathTls.init();
+    HMODULE sh32 = GetModuleHandleW(L"shell32.dll");
+    if (!sh32) sh32 = LoadLibraryW(L"shell32.dll");
+    if (!sh32) return false;
+
+    bool ok = false;
+    auto hook_api = [&](const char* name, void* detour, void** orig) {
+        void* addr = reinterpret_cast<void*>(GetProcAddress(sh32, name));
+        if (addr && MH_CreateHook(addr, detour, orig) == MH_OK) ok = true;
+    };
+
+    hook_api("SHGetKnownFolderPath", reinterpret_cast<void*>(&Detour_SHGetKnownFolderPath),
+             reinterpret_cast<void**>(&g_origSHGetKnownFolderPath));
+    hook_api("SHGetFolderPathW",     reinterpret_cast<void*>(&Detour_SHGetFolderPathW),
+             reinterpret_cast<void**>(&g_origSHGetFolderPathW));
+    hook_api("SHGetFolderPathA",     reinterpret_cast<void*>(&Detour_SHGetFolderPathA),
+             reinterpret_cast<void**>(&g_origSHGetFolderPathA));
+
+    if (ok) {
+        record_active_hook_flag(sf::HookFlag_PathRedirect);
+        hook_log("Installed per-player save/AppData path redirection hooks.");
+    }
+    return ok;
+}
+
+}  // namespace sf::hook

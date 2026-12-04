@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "generic_template",
+  "name": "Generic Windows Game Template",
+  "steam_app_id": 0,
+  "executable_name": "",
+  "engine": "generic",
+  "launch_args": [],
+  "launch_delay_ms": 0,
+  "check_firewall": true,
+  "hooks": {
+    "enable_xinput_isolation": true,
+    "enable_rawinput_filter": false,
+    "block_kbm_for_gamepad": true,
+    "enable_fake_focus": true,
+    "enable_window_clamp": true,
+    "enable_cursor_clip_clamp": true,
+    "enable_path_redirect": true,
+    "enable_audio_route": true,
+    "enable_crash_handler": true,
+    "enable_mutex_isolate": true,
+    "enable_game_reg_isolate": true,
+    "enable_dxgi_no_fullscreen": true,
+    "strip_borders": true,
+    "window_guardian": true
+  },
+  "workspace": {
+    "copy_files": [],
+    "copy_dirs": [],
+    "exclude_names": []
+  },
+  "steam_emu": {
+    "enabled": false,
+    "mode": "coldclient",
+    "require_steam_closed": false,
+    "steam_api_rel_path": "",
+    "base_steam_id": 76561197960287930,
+    "listen_port_base": 47584,
+    "custom_broadcasts": [
+      "127.0.0.1"
+    ],
+    "offline": false
+  },
+  "seed_files": [],
+  "config_patches": []
+}

@@ -1,0 +1,895 @@
+#include "hook/hook_state.hpp"
+
+#include "shared/utf8_util.hpp"
+
+#include <MinHook.h>
+#include <mmsystem.h>
+#include <objbase.h>
+#include <windows.h>
+#include <xinput.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace sf::hook {
+
+namespace {
+
+// ============================================================================
+// 1. XINPUT HOOKS (xinput1_4, xinput1_3, xinput9_1_0, xinputuap, ordinal 100)
+// ============================================================================
+using XInputGetStateFn              = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+using XInputGetStateExFn            = DWORD(WINAPI*)(DWORD, void*);
+using XInputSetStateFn              = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
+using XInputGetCapabilitiesFn       = DWORD(WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
+using XInputGetBatteryInformationFn = DWORD(WINAPI*)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*);
+using XInputGetKeystrokeFn          = DWORD(WINAPI*)(DWORD, DWORD, PXINPUT_KEYSTROKE);
+
+constexpr size_t kMaxXInputMods = 4;
+
+struct XInputSlotHooks {
+    HMODULE                       module           = nullptr;
+    XInputGetStateFn              origGetState     = nullptr;
+    XInputGetStateExFn            origGetStateEx   = nullptr;
+    XInputSetStateFn              origSetState     = nullptr;
+    XInputGetCapabilitiesFn       origGetCaps      = nullptr;
+    XInputGetBatteryInformationFn origGetBattery   = nullptr;
+    XInputGetKeystrokeFn          origGetKeystroke = nullptr;
+};
+
+XInputSlotHooks  g_xi[kMaxXInputMods]{};
+CRITICAL_SECTION g_xiLock{};
+bool             g_xiLockInit = false;
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) {
+    auto fn = g_xi[Idx].origGetState;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, pState);
+    }
+    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->xinputCallsCount);
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) {
+        if (pState) std::memset(pState, 0, sizeof(XINPUT_STATE));
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+    return fn(static_cast<DWORD>(mapped), pState);
+}
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputGetStateEx(DWORD dwUserIndex, void* pState) {
+    auto fn = g_xi[Idx].origGetStateEx;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, pState);
+    }
+    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->xinputCallsCount);
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(static_cast<DWORD>(mapped), pState);
+}
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputSetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVib) {
+    auto fn = g_xi[Idx].origSetState;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, pVib);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(static_cast<DWORD>(mapped), pVib);
+}
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputGetCapabilities(DWORD dwUserIndex, DWORD dwFlags, XINPUT_CAPABILITIES* pCaps) {
+    auto fn = g_xi[Idx].origGetCaps;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, dwFlags, pCaps);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(static_cast<DWORD>(mapped), dwFlags, pCaps);
+}
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputGetBatteryInformation(DWORD dwUserIndex, BYTE devType, XINPUT_BATTERY_INFORMATION* pBat) {
+    auto fn = g_xi[Idx].origGetBattery;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, devType, pBat);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(static_cast<DWORD>(mapped), devType, pBat);
+}
+
+template <size_t Idx>
+DWORD WINAPI Detour_XInputGetKeystroke(DWORD dwUserIndex, DWORD dwReserved, PXINPUT_KEYSTROKE pKey) {
+    auto fn = g_xi[Idx].origGetKeystroke;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(dwUserIndex, dwReserved, pKey);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(static_cast<DWORD>(mapped), dwReserved, pKey);
+}
+
+template <size_t Idx>
+bool hook_xinput_slot(HMODULE mod, bool enableImmediately) {
+    bool any = false;
+    auto try_hook = [&](void* target, void* detour, void** orig) {
+        if (!target) return;
+        if (MH_CreateHook(target, detour, orig) == MH_OK) {
+            if (enableImmediately) MH_EnableHook(target);
+            any = true;
+        }
+    };
+
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetState")),
+             reinterpret_cast<void*>(&Detour_XInputGetState<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetState));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, MAKEINTRESOURCEA(100))),
+             reinterpret_cast<void*>(&Detour_XInputGetStateEx<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetStateEx));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputSetState")),
+             reinterpret_cast<void*>(&Detour_XInputSetState<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origSetState));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetCapabilities")),
+             reinterpret_cast<void*>(&Detour_XInputGetCapabilities<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetCaps));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetBatteryInformation")),
+             reinterpret_cast<void*>(&Detour_XInputGetBatteryInformation<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetBattery));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetKeystroke")),
+             reinterpret_cast<void*>(&Detour_XInputGetKeystroke<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetKeystroke));
+
+    return any;
+}
+
+bool attach_xinput_module(HMODULE mod, const wchar_t* tag, bool enableImmediately) {
+    if (!mod || !g_xiLockInit) return false;
+    EnterCriticalSection(&g_xiLock);
+
+    size_t slotIdx = kMaxXInputMods;
+    for (size_t i = 0; i < kMaxXInputMods; ++i) {
+        if (g_xi[i].module == mod) {
+            LeaveCriticalSection(&g_xiLock);
+            return true;
+        }
+        if (g_xi[i].module == nullptr && slotIdx == kMaxXInputMods) slotIdx = i;
+    }
+    if (slotIdx >= kMaxXInputMods) {
+        LeaveCriticalSection(&g_xiLock);
+        return false;
+    }
+
+    g_xi[slotIdx].module = mod;
+    bool ok = false;
+    switch (slotIdx) {
+        case 0: ok = hook_xinput_slot<0>(mod, enableImmediately); break;
+        case 1: ok = hook_xinput_slot<1>(mod, enableImmediately); break;
+        case 2: ok = hook_xinput_slot<2>(mod, enableImmediately); break;
+        case 3: ok = hook_xinput_slot<3>(mod, enableImmediately); break;
+    }
+    if (!ok) g_xi[slotIdx].module = nullptr;
+    LeaveCriticalSection(&g_xiLock);
+
+    if (ok) {
+        hook_log("Hooked XInput module %ls (slot %zu -> physical slot %d).",
+                 tag, slotIdx, state().cfg.assignedXInputSlot);
+        record_active_hook_flag(sf::HookFlag_XInputIsolation);
+    }
+    return ok;
+}
+
+bool is_xinput_name(const wchar_t* name) {
+    if (!name) return false;
+    const std::wstring lower = sf::to_lower_wide(name);
+    return lower.find(L"xinput1_4") != std::wstring::npos ||
+           lower.find(L"xinput1_3") != std::wstring::npos ||
+           lower.find(L"xinput9_1_0") != std::wstring::npos ||
+           lower.find(L"xinputuap") != std::wstring::npos;
+}
+
+// ============================================================================
+// 2. WINRT Windows.Gaming.Input BLOCKER (combase!RoGetActivationFactory)
+//    Forces Unity 2022 New Input System / Unreal / UWP onto isolated XInput + RawInput HID
+// ============================================================================
+using RoGetActivationFactoryFn     = HRESULT(WINAPI*)(void*, REFIID, void**);
+using WindowsGetStringRawBufferFn  = PCWSTR(WINAPI*)(void*, UINT32*);
+
+RoGetActivationFactoryFn    g_origRoGetActivationFactory    = nullptr;
+WindowsGetStringRawBufferFn g_fnWindowsGetStringRawBuffer   = nullptr;
+std::atomic<int>            g_winrtLogCount{0};
+
+HRESULT WINAPI Detour_RoGetActivationFactory(void* activatableClassId, REFIID iid, void** factory) {
+    if (is_active() && has_flag(sf::HookFlag_BlockWinRtGamepad) && activatableClassId && g_fnWindowsGetStringRawBuffer) {
+        UINT32 len = 0;
+        PCWSTR raw = g_fnWindowsGetStringRawBuffer(activatableClassId, &len);
+        if (raw && len >= 21) {
+            const std::wstring lower = sf::to_lower_wide(std::wstring_view(raw, len));
+            if (lower.rfind(L"windows.gaming.input.", 0) == 0) {
+                if (factory) *factory = nullptr;
+                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->winrtBlockedCount);
+                if (g_winrtLogCount.fetch_add(1) < 5) {
+                    hook_log("Blocked WinRT %ls -> game will use isolated XInput/RawInput.", raw);
+                }
+                return CLASS_E_CLASSNOTAVAILABLE;
+            }
+        }
+    }
+    return g_origRoGetActivationFactory ? g_origRoGetActivationFactory(activatableClassId, iid, factory) : E_FAIL;
+}
+
+// ============================================================================
+// 3. RAWINPUT HID ISOLATION + RIDEV_INPUTSINK + CreateFileW HID BLOCKER
+// ============================================================================
+using GetRawInputDeviceListFn   = UINT(WINAPI*)(PRAWINPUTDEVICELIST, PUINT, UINT);
+using GetRawInputDeviceInfoWFn  = UINT(WINAPI*)(HANDLE, UINT, LPVOID, PUINT);
+using RegisterRawInputDevicesFn = BOOL(WINAPI*)(PCRAWINPUTDEVICE, UINT, UINT);
+using GetRawInputDataFn         = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+using GetRawInputBufferFn       = UINT(WINAPI*)(PRAWINPUT, PUINT, UINT);
+using CreateFileWFn             = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+
+GetRawInputDeviceListFn   g_origGetRawInputDeviceList   = nullptr;
+GetRawInputDeviceInfoWFn  g_origGetRawInputDeviceInfoW  = nullptr;
+RegisterRawInputDevicesFn g_origRegisterRawInputDevices = nullptr;
+GetRawInputDataFn         g_origGetRawInputData         = nullptr;
+GetRawInputBufferFn       g_origGetRawInputBuffer       = nullptr;
+CreateFileWFn             g_origCreateFileW             = nullptr;
+
+std::wstring g_allowedHidLower;
+std::wstring g_spoofedIg00PathLower;
+
+struct HandleClassEntry {
+    HANDLE hDevice = nullptr;
+    int    cls     = 0;  // 0 = non-gamepad (allow), 1 = allowed gamepad, -1 = blocked gamepad
+};
+HandleClassEntry g_handleCache[64]{};
+size_t           g_handleCacheCount = 0;
+
+std::wstring rewrite_ig_to_00(const std::wstring& lowerPath) {
+    std::wstring out = lowerPath;
+    const size_t pos = out.find(L"&ig_");
+    if (pos != std::wstring::npos && pos + 6 <= out.size()) {
+        out[pos + 4] = L'0';
+        out[pos + 5] = L'0';
+    }
+    return out;
+}
+
+std::wstring normalize_hid_path_lower(std::wstring_view raw) {
+    std::wstring out = sf::to_lower_wide(raw);
+    while (!out.empty() && out.back() == L'\0') out.pop_back();
+    // Normalize Windows HID device path prefixes (\\.\hid#, \??\hid# -> \\?\hid#) so alternate paths never bypass isolation
+    if (out.size() >= 4 &&
+        ((out[0] == L'\\' && out[1] == L'\\' && out[2] == L'.' && out[3] == L'\\') ||
+         (out[0] == L'\\' && out[1] == L'?' && out[2] == L'?' && out[3] == L'\\'))) {
+        out[0] = L'\\';
+        out[1] = L'\\';
+        out[2] = L'?';
+        out[3] = L'\\';
+    }
+    return out;
+}
+
+std::wstring hid_instance_prefix(std::wstring_view normPath) {
+    const size_t guidPos = normPath.find(L"#{");
+    if (guidPos != std::wstring_view::npos && guidPos > 8) {
+        return std::wstring(normPath.substr(0, guidPos));
+    }
+    return {};
+}
+
+bool hid_paths_equal(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
+    // Match device instance ID before #{GUID} when drivers expose alternate interface class GUIDs for the same physical pad
+    const std::wstring pa = hid_instance_prefix(a);
+    const std::wstring pb = hid_instance_prefix(b);
+    return !pa.empty() && pa == pb;
+}
+
+bool path_matches_blocked_hid(const std::wstring& rawLowerPath) {
+    const std::wstring normPath = normalize_hid_path_lower(rawLowerPath);
+    const auto& cfg = state().cfg;
+    const uint32_t count = std::min<uint32_t>(cfg.blockedHidCount, static_cast<uint32_t>(sf::kMaxBlockedHids));
+    for (uint32_t i = 0; i < count; ++i) {
+        if (cfg.blockedHidPaths[i][0] == L'\0') continue;
+        const std::wstring blk = normalize_hid_path_lower(cfg.blockedHidPaths[i]);
+        if (hid_paths_equal(normPath, blk)) return true;
+    }
+    return false;
+}
+
+int classify_raw_hid_handle(HANDLE hDevice) {
+    if (!hDevice || !g_origGetRawInputDeviceInfoW) return 0;
+
+    EnterCriticalSection(&g_xiLock);
+    for (size_t i = 0; i < g_handleCacheCount; ++i) {
+        if (g_handleCache[i].hDevice == hDevice) {
+            const int c = g_handleCache[i].cls;
+            LeaveCriticalSection(&g_xiLock);
+            return c;
+        }
+    }
+    LeaveCriticalSection(&g_xiLock);
+
+    int cls = 0;
+    RID_DEVICE_INFO info{};
+    info.cbSize = sizeof(info);
+    UINT infoSz = sizeof(info);
+    if (g_origGetRawInputDeviceInfoW(hDevice, RIDI_DEVICEINFO, &info, &infoSz) != static_cast<UINT>(-1) &&
+        info.dwType == RIM_TYPEHID &&
+        info.hid.usUsagePage == 0x01 &&
+        (info.hid.usUsage == 0x04 || info.hid.usUsage == 0x05 || info.hid.usUsage == 0x08)) {
+        // It IS a HID Gamepad / Joystick
+        if (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
+            cls = -1;  // KBM-only player blocks all gamepads
+        } else {
+            UINT chars = 0;
+            std::wstring lowerPath;
+            if (g_origGetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &chars) == 0 && chars > 0) {
+                lowerPath.resize(chars, L'\0');
+                if (g_origGetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, lowerPath.data(), &chars) != static_cast<UINT>(-1)) {
+                    lowerPath = normalize_hid_path_lower(lowerPath);
+                }
+            }
+            if (!lowerPath.empty()) {
+                if (path_matches_blocked_hid(lowerPath)) {
+                    cls = -1;
+                } else if (!g_allowedHidLower.empty()) {
+                    cls = hid_paths_equal(lowerPath, g_allowedHidLower) ? 1 : -1;
+                } else {
+                    cls = 1;
+                }
+            }
+        }
+    }
+
+    EnterCriticalSection(&g_xiLock);
+    if (g_handleCacheCount < 64) {
+        g_handleCache[g_handleCacheCount++] = {hDevice, cls};
+    }
+    LeaveCriticalSection(&g_xiLock);
+    return cls;
+}
+
+UINT WINAPI Detour_GetRawInputDeviceList(PRAWINPUTDEVICELIST pList, PUINT puiNumDevices, UINT cbSize) {
+    if (!g_origGetRawInputDeviceList) return static_cast<UINT>(-1);
+    const UINT rc = g_origGetRawInputDeviceList(pList, puiNumDevices, cbSize);
+    if (!is_active() || !has_flag(sf::HookFlag_RawInputFilter) || rc == static_cast<UINT>(-1) || pList == nullptr) {
+        return rc;
+    }
+
+    UINT writeIdx = 0;
+    for (UINT i = 0; i < rc; ++i) {
+        if (pList[i].dwType == RIM_TYPEHID && classify_raw_hid_handle(pList[i].hDevice) == -1) {
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            continue;
+        }
+        pList[writeIdx++] = pList[i];
+    }
+    if (puiNumDevices) *puiNumDevices = writeIdx;
+    return writeIdx;
+}
+
+UINT WINAPI Detour_GetRawInputDeviceInfoW(HANDLE hDevice, UINT uiCommand, LPVOID pData, PUINT pcbSize) {
+    if (!g_origGetRawInputDeviceInfoW) return static_cast<UINT>(-1);
+    const UINT rc = g_origGetRawInputDeviceInfoW(hDevice, uiCommand, pData, pcbSize);
+    if (!is_active() || !has_flag(sf::HookFlag_RawInputFilter) || rc == static_cast<UINT>(-1)) {
+        return rc;
+    }
+
+    // Rewrite &IG_01..&IG_03 -> &IG_00 on this player's allowed gamepad so Unity/Rewired pairs it to XInput index 0
+    if (uiCommand == RIDI_DEVICENAME && pData != nullptr && state().cfg.assignedXInputSlot > 0 &&
+        classify_raw_hid_handle(hDevice) == 1) {
+        auto* wstr = reinterpret_cast<wchar_t*>(pData);
+        const size_t len = wcslen(wstr);
+        for (size_t i = 0; i + 5 < len; ++i) {
+            if (wstr[i] == L'&' &&
+                (wstr[i + 1] == L'I' || wstr[i + 1] == L'i') &&
+                (wstr[i + 2] == L'G' || wstr[i + 2] == L'g') &&
+                wstr[i + 3] == L'_') {
+                wstr[i + 4] = L'0';
+                wstr[i + 5] = L'0';
+                break;
+            }
+        }
+    }
+    return rc;
+}
+
+BOOL WINAPI Detour_RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices, UINT uiNumDevices, UINT cbSize) {
+    if (!g_origRegisterRawInputDevices) return FALSE;
+    if (!is_active() || !has_flag(sf::HookFlag_RawInputFilter) || !pRawInputDevices || uiNumDevices == 0 || uiNumDevices > 64) {
+        return g_origRegisterRawInputDevices(pRawInputDevices, uiNumDevices, cbSize);
+    }
+
+    std::vector<RAWINPUTDEVICE> copy(pRawInputDevices, pRawInputDevices + uiNumDevices);
+    const HWND ownHwnd = state().mainHwnd.load(std::memory_order_acquire);
+
+    for (auto& d : copy) {
+        if (d.usUsagePage == 0x01 && (d.usUsage == 0x04 || d.usUsage == 0x05 || d.usUsage == 0x08)) {
+            if ((d.dwFlags & RIDEV_REMOVE) == 0) {
+                HWND target = d.hwndTarget ? d.hwndTarget : ownHwnd;
+                if (target && IsWindow(target)) {
+                    d.hwndTarget = target;
+                    d.dwFlags   |= RIDEV_INPUTSINK;  // Deliver RawInput gamepad reports even when unfocused!
+                }
+            }
+        }
+    }
+    return g_origRegisterRawInputDevices(copy.data(), uiNumDevices, cbSize);
+}
+
+UINT WINAPI Detour_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
+    if (!g_origGetRawInputData) return static_cast<UINT>(-1);
+    const UINT res = g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    if (!is_active() || res == static_cast<UINT>(-1) || !pData || uiCommand != RID_INPUT) {
+        return res;
+    }
+
+    auto* raw = reinterpret_cast<RAWINPUT*>(pData);
+    if (has_flag(sf::HookFlag_RawInputFilter) && raw->header.dwType == RIM_TYPEHID) {
+        if (classify_raw_hid_handle(raw->header.hDevice) == -1) {
+            std::memset(&raw->data, 0, sizeof(raw->data));
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            return 0;
+        }
+    }
+    if (has_flag(sf::HookFlag_BlockKbmInput) && sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
+        if (raw->header.dwType == RIM_TYPEKEYBOARD && should_block_kbm_now(false)) {
+            std::memset(&raw->data, 0, sizeof(raw->data));
+            return 0;
+        }
+        if (raw->header.dwType == RIM_TYPEMOUSE && should_block_kbm_now(false)) {
+            std::memset(&raw->data, 0, sizeof(raw->data));
+            return 0;
+        }
+    }
+    return res;
+}
+
+UINT WINAPI Detour_GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader) {
+    if (!g_origGetRawInputBuffer) return static_cast<UINT>(-1);
+    const UINT count = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
+    if (!is_active() || count == 0 || count == static_cast<UINT>(-1) || !pData) {
+        return count;
+    }
+
+    // Zero out blocked entries in-place without corrupting variable-sized NEXTRAWINPUTBLOCK framing
+    PRAWINPUT cur = pData;
+    for (UINT i = 0; i < count; ++i) {
+        if (has_flag(sf::HookFlag_RawInputFilter) && cur->header.dwType == RIM_TYPEHID) {
+            if (classify_raw_hid_handle(cur->header.hDevice) == -1) {
+                cur->header.dwType = 0xFFFFFFFFu;
+                std::memset(&cur->data, 0, sizeof(cur->data));
+                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            }
+        } else if (has_flag(sf::HookFlag_BlockKbmInput) && sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot) &&
+                   (cur->header.dwType == RIM_TYPEKEYBOARD || cur->header.dwType == RIM_TYPEMOUSE) &&
+                   should_block_kbm_now(false)) {
+            cur->header.dwType = 0xFFFFFFFFu;
+            std::memset(&cur->data, 0, sizeof(cur->data));
+        }
+        const uintptr_t nextAddr = (reinterpret_cast<uintptr_t>(cur) + cur->header.dwSize + 7u) & ~static_cast<uintptr_t>(7u);
+        cur = reinterpret_cast<PRAWINPUT>(nextAddr);
+    }
+    return count;
+}
+
+HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+                                 LPSECURITY_ATTRIBUTES lpSec, DWORD dwDisp, DWORD dwFlags, HANDLE hTemplate) {
+    if (is_active() && has_flag(sf::HookFlag_RawInputFilter) && lpFileName &&
+        lpFileName[0] == L'\\' &&
+        ((lpFileName[1] == L'\\' && (lpFileName[2] == L'?' || lpFileName[2] == L'.')) ||
+         (lpFileName[1] == L'?' && lpFileName[2] == L'?')) &&
+        lpFileName[3] == L'\\' &&
+        (lpFileName[4] == L'h' || lpFileName[4] == L'H') &&
+        (lpFileName[5] == L'i' || lpFileName[5] == L'I') &&
+        (lpFileName[6] == L'd' || lpFileName[6] == L'D') &&
+        lpFileName[7] == L'#') {
+        const std::wstring lower = normalize_hid_path_lower(lpFileName);
+        if (path_matches_blocked_hid(lower)) {
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            SetLastError(ERROR_ACCESS_DENIED);
+            return INVALID_HANDLE_VALUE;
+        }
+        // Un-spoof IG_00 back to the player's real HID path if the engine tries to open the spoofed name
+        if (!g_spoofedIg00PathLower.empty() && !g_allowedHidLower.empty() &&
+            hid_paths_equal(lower, g_spoofedIg00PathLower) && !hid_paths_equal(lower, g_allowedHidLower)) {
+            return g_origCreateFileW(g_allowedHidLower.c_str(), dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate);
+        }
+    }
+    return g_origCreateFileW ? g_origCreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate)
+                             : INVALID_HANDLE_VALUE;
+}
+
+// ============================================================================
+// 4. DIRECTINPUT 8 ISOLATION (dinput8!DirectInput8Create -> EnumDevices + SetCooperativeLevel)
+// ============================================================================
+struct MinimalDiDeviceInstanceW {
+    DWORD   dwSize;
+    GUID    guidInstance;
+    GUID    guidProduct;
+    DWORD   dwDevType;
+    wchar_t tszInstanceName[MAX_PATH];
+    wchar_t tszProductName[MAX_PATH];
+};
+
+using DiEnumCallbackWFn       = BOOL(CALLBACK*)(const MinimalDiDeviceInstanceW*, LPVOID);
+using Di8CreateDeviceWFn      = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, void**, LPUNKNOWN);
+using Di8EnumDevicesWFn       = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, DiEnumCallbackWFn, LPVOID, DWORD);
+using DiDevSetCoopLevelFn     = HRESULT(STDMETHODCALLTYPE*)(void*, HWND, DWORD);
+using DirectInput8CreateFn    = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+
+DirectInput8CreateFn g_origDirectInput8Create = nullptr;
+Di8EnumDevicesWFn    g_origDi8EnumDevicesW    = nullptr;
+Di8CreateDeviceWFn   g_origDi8CreateDeviceW   = nullptr;
+DiDevSetCoopLevelFn  g_origDiDevSetCoopLevel  = nullptr;
+std::atomic<bool>    g_di8Hooked{false};
+std::atomic<bool>    g_di8VtableHooked{false};
+std::atomic<bool>    g_diDevVtableHooked{false};
+
+struct DiEnumWrapCtx {
+    DiEnumCallbackWFn userCb = nullptr;
+    LPVOID            userRef = nullptr;
+};
+
+BOOL CALLBACK Detour_DiEnumFilterCbW(const MinimalDiDeviceInstanceW* inst, LPVOID pvRef) {
+    auto* ctx = reinterpret_cast<DiEnumWrapCtx*>(pvRef);
+    if (!ctx || !ctx->userCb || !inst) return 0;
+
+    const BYTE baseType = static_cast<BYTE>(inst->dwDevType & 0xFFu);
+    // DI8DEVTYPE_JOYSTICK(0x14)..DI8DEVTYPE_SUPPLEMENTAL(0x1C) — game controllers
+    if (baseType >= 0x14 && is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
+        if (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
+            return 1;  // DIENUM_CONTINUE (hide gamepad from KBM-only player)
+        }
+        const uint16_t vid = LOWORD(inst->guidProduct.Data1);
+        const uint16_t pid = HIWORD(inst->guidProduct.Data1);
+        if (state().cfg.allowedVid != 0 && (vid != state().cfg.allowedVid || pid != state().cfg.allowedPid)) {
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
+            return 1;  // Skip other player's controller
+        }
+    }
+    return ctx->userCb(inst, ctx->userRef);
+}
+
+HRESULT STDMETHODCALLTYPE Detour_DiDevSetCoopLevel(void* self, HWND hwnd, DWORD dwFlags) {
+    if (is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
+        // DISCL_EXCLUSIVE(0x1) | DISCL_NONEXCLUSIVE(0x2) | DISCL_FOREGROUND(0x4) | DISCL_BACKGROUND(0x8)
+        if (dwFlags & 0x04) {
+            dwFlags = (dwFlags & ~0x05u) | 0x0Au;  // Switch to DISCL_BACKGROUND | DISCL_NONEXCLUSIVE
+        }
+    }
+    return g_origDiDevSetCoopLevel ? g_origDiDevSetCoopLevel(self, hwnd, dwFlags) : E_FAIL;
+}
+
+// Verified against MinGW Windows SDK dinput.h (DIPROPHEADER, DIPROPGUIDANDPATH, DIPROP_GUIDANDPATH=12, DIPH_DEVICE=0)
+struct MinimalDiPropHeader {
+    DWORD dwSize;
+    DWORD dwHeaderSize;
+    DWORD dwObj;
+    DWORD dwHow;
+};
+
+struct MinimalDiPropGuidAndPath {
+    MinimalDiPropHeader diph;
+    GUID                guidClass;
+    WCHAR               wszPath[MAX_PATH];
+};
+
+using DiDevReleaseFn     = ULONG(STDMETHODCALLTYPE*)(void*);
+using DiDevGetPropertyFn = HRESULT(STDMETHODCALLTYPE*)(void*, const GUID*, MinimalDiPropHeader*);
+
+HRESULT STDMETHODCALLTYPE Detour_Di8CreateDeviceW(void* self, REFGUID rguid, void** ppDev, LPUNKNOWN pUnk) {
+    const HRESULT hr = g_origDi8CreateDeviceW ? g_origDi8CreateDeviceW(self, rguid, ppDev, pUnk) : E_FAIL;
+    if (SUCCEEDED(hr) && ppDev && *ppDev) {
+        void** vt = *reinterpret_cast<void***>(*ppDev);
+        // Physical HID-path check (vtable[5] = IDirectInputDevice8::GetProperty, DIPROP_GUIDANDPATH = 12):
+        // isolates TWO IDENTICAL controllers (same VID & PID, e.g. two DualSense / two Xbox Series / two 8BitDo pads!)
+        if (is_active() && has_flag(sf::HookFlag_DirectInputFilter) && vt && vt[2] && vt[5]) {
+            auto getPropFn = reinterpret_cast<DiDevGetPropertyFn>(vt[5]);
+            MinimalDiPropGuidAndPath prop{};
+            prop.diph.dwSize       = sizeof(prop);
+            prop.diph.dwHeaderSize = sizeof(prop.diph);
+            prop.diph.dwObj        = 0;
+            prop.diph.dwHow        = 0;  // DIPH_DEVICE
+            const GUID* kDipropGuidAndPath = reinterpret_cast<const GUID*>(static_cast<uintptr_t>(12));
+            if (SUCCEEDED(getPropFn(*ppDev, kDipropGuidAndPath, &prop.diph)) && prop.wszPath[0] != L'\0') {
+                const std::wstring normPath = normalize_hid_path_lower(prop.wszPath);
+                if (path_matches_blocked_hid(normPath)) {
+                    auto relFn = reinterpret_cast<DiDevReleaseFn>(vt[2]);
+                    relFn(*ppDev);
+                    *ppDev = nullptr;
+                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
+                    return static_cast<HRESULT>(0x80040154L);  // DIERR_DEVICENOTREG
+                }
+            }
+        }
+        if (!g_diDevVtableHooked.exchange(true)) {
+            if (vt && vt[13]) {
+                if (MH_CreateHook(vt[13], reinterpret_cast<void*>(&Detour_DiDevSetCoopLevel),
+                                  reinterpret_cast<void**>(&g_origDiDevSetCoopLevel)) == MH_OK) {
+                    MH_EnableHook(vt[13]);
+                    hook_log("Hooked IDirectInputDevice8::SetCooperativeLevel -> background input enabled.");
+                }
+            }
+        }
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE Detour_Di8EnumDevicesW(void* self, DWORD dwDevType, DiEnumCallbackWFn lpCb, LPVOID pvRef, DWORD dwFlags) {
+    if (!g_origDi8EnumDevicesW) return E_FAIL;
+    if (!is_active() || !has_flag(sf::HookFlag_DirectInputFilter) || !lpCb) {
+        return g_origDi8EnumDevicesW(self, dwDevType, lpCb, pvRef, dwFlags);
+    }
+    DiEnumWrapCtx ctx{lpCb, pvRef};
+    return g_origDi8EnumDevicesW(self, dwDevType, &Detour_DiEnumFilterCbW, &ctx, dwFlags);
+}
+
+HRESULT WINAPI Detour_DirectInput8Create(HINSTANCE hinst, DWORD dwVer, REFIID riid, LPVOID* ppvOut, LPUNKNOWN punkOuter) {
+    const HRESULT hr = g_origDirectInput8Create ? g_origDirectInput8Create(hinst, dwVer, riid, ppvOut, punkOuter) : E_FAIL;
+    if (SUCCEEDED(hr) && ppvOut && *ppvOut && !g_di8VtableHooked.exchange(true)) {
+        void** vt = *reinterpret_cast<void***>(*ppvOut);
+        if (vt && vt[3] && vt[4]) {
+            if (MH_CreateHook(vt[4], reinterpret_cast<void*>(&Detour_Di8EnumDevicesW),
+                              reinterpret_cast<void**>(&g_origDi8EnumDevicesW)) == MH_OK) {
+                MH_EnableHook(vt[4]);
+            }
+            if (MH_CreateHook(vt[3], reinterpret_cast<void*>(&Detour_Di8CreateDeviceW),
+                              reinterpret_cast<void**>(&g_origDi8CreateDeviceW)) == MH_OK) {
+                MH_EnableHook(vt[3]);
+            }
+            record_active_hook_flag(sf::HookFlag_DirectInputFilter);
+            hook_log("Hooked IDirectInput8::EnumDevices & CreateDevice.");
+        }
+    }
+    return hr;
+}
+
+void attach_dinput8_module(HMODULE mod, bool enableImmediately) {
+    if (!mod || g_di8Hooked.exchange(true)) return;
+    void* addr = reinterpret_cast<void*>(GetProcAddress(mod, "DirectInput8Create"));
+    if (addr && MH_CreateHook(addr, reinterpret_cast<void*>(&Detour_DirectInput8Create),
+                              reinterpret_cast<void**>(&g_origDirectInput8Create)) == MH_OK) {
+        if (enableImmediately) MH_EnableHook(addr);
+        hook_log("Hooked dinput8!DirectInput8Create.");
+    } else {
+        g_di8Hooked.store(false);
+    }
+}
+
+// ============================================================================
+// 4B. LEGACY WINMM JOYSTICK ISOLATION (winmm!joyGetNumDevs/joyGetPos/joyGetPosEx/joyGetDevCaps)
+// ============================================================================
+using JoyGetNumDevsFn   = UINT(WINAPI*)();
+using JoyGetPosFn       = MMRESULT(WINAPI*)(UINT, LPJOYINFO);
+using JoyGetPosExFn     = MMRESULT(WINAPI*)(UINT, LPJOYINFOEX);
+using JoyGetDevCapsWFn  = MMRESULT(WINAPI*)(UINT_PTR, LPJOYCAPSW, UINT);
+using JoyGetDevCapsAFn  = MMRESULT(WINAPI*)(UINT_PTR, LPJOYCAPSA, UINT);
+
+JoyGetNumDevsFn  g_origJoyGetNumDevs  = nullptr;
+JoyGetPosFn      g_origJoyGetPos      = nullptr;
+JoyGetPosExFn    g_origJoyGetPosEx    = nullptr;
+JoyGetDevCapsWFn g_origJoyGetDevCapsW = nullptr;
+JoyGetDevCapsAFn g_origJoyGetDevCapsA = nullptr;
+std::atomic<bool> g_winmmHooked{false};
+
+UINT WINAPI Detour_joyGetNumDevs() {
+    if (!g_origJoyGetNumDevs) return 0;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return g_origJoyGetNumDevs();
+    }
+    return (state().cfg.assignedXInputSlot >= 0) ? 1u : 0u;
+}
+
+MMRESULT WINAPI Detour_joyGetPos(UINT uJoyID, LPJOYINFO pji) {
+    if (!g_origJoyGetPos) return JOYERR_UNPLUGGED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return g_origJoyGetPos(uJoyID, pji);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
+    if (mapped < 0) {
+        if (pji) std::memset(pji, 0, sizeof(JOYINFO));
+        return JOYERR_UNPLUGGED;
+    }
+    return g_origJoyGetPos(static_cast<UINT>(mapped), pji);
+}
+
+MMRESULT WINAPI Detour_joyGetPosEx(UINT uJoyID, LPJOYINFOEX pji) {
+    if (!g_origJoyGetPosEx) return JOYERR_UNPLUGGED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return g_origJoyGetPosEx(uJoyID, pji);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
+    if (mapped < 0) {
+        return JOYERR_UNPLUGGED;
+    }
+    return g_origJoyGetPosEx(static_cast<UINT>(mapped), pji);
+}
+
+MMRESULT WINAPI Detour_joyGetDevCapsW(UINT_PTR uJoyID, LPJOYCAPSW pjc, UINT cbjc) {
+    if (!g_origJoyGetDevCapsW) return JOYERR_PARMS;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return g_origJoyGetDevCapsW(uJoyID, pjc, cbjc);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
+    if (mapped < 0) return JOYERR_PARMS;
+    return g_origJoyGetDevCapsW(static_cast<UINT_PTR>(mapped), pjc, cbjc);
+}
+
+MMRESULT WINAPI Detour_joyGetDevCapsA(UINT_PTR uJoyID, LPJOYCAPSA pjc, UINT cbjc) {
+    if (!g_origJoyGetDevCapsA) return JOYERR_PARMS;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return g_origJoyGetDevCapsA(uJoyID, pjc, cbjc);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
+    if (mapped < 0) return JOYERR_PARMS;
+    return g_origJoyGetDevCapsA(static_cast<UINT_PTR>(mapped), pjc, cbjc);
+}
+
+void attach_winmm_module(HMODULE mod, bool enableImmediately) {
+    if (!mod || g_winmmHooked.exchange(true)) return;
+    bool any = false;
+    auto try_hook = [&](const char* name, void* detour, void** orig) {
+        if (void* addr = reinterpret_cast<void*>(GetProcAddress(mod, name))) {
+            if (MH_CreateHook(addr, detour, orig) == MH_OK) {
+                if (enableImmediately) MH_EnableHook(addr);
+                any = true;
+            }
+        }
+    };
+    try_hook("joyGetNumDevs",  reinterpret_cast<void*>(&Detour_joyGetNumDevs),  reinterpret_cast<void**>(&g_origJoyGetNumDevs));
+    try_hook("joyGetPos",      reinterpret_cast<void*>(&Detour_joyGetPos),      reinterpret_cast<void**>(&g_origJoyGetPos));
+    try_hook("joyGetPosEx",    reinterpret_cast<void*>(&Detour_joyGetPosEx),    reinterpret_cast<void**>(&g_origJoyGetPosEx));
+    try_hook("joyGetDevCapsW", reinterpret_cast<void*>(&Detour_joyGetDevCapsW), reinterpret_cast<void**>(&g_origJoyGetDevCapsW));
+    try_hook("joyGetDevCapsA", reinterpret_cast<void*>(&Detour_joyGetDevCapsA), reinterpret_cast<void**>(&g_origJoyGetDevCapsA));
+    if (any) {
+        hook_log("Hooked winmm.dll legacy joystick APIs (slot -> %d).", state().cfg.assignedXInputSlot);
+    } else {
+        g_winmmHooked.store(false);
+    }
+}
+
+// ============================================================================
+// 5. DYNAMIC MODULE LOADER WATCHER (LoadLibraryExW)
+// ============================================================================
+using LoadLibraryExWFn = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
+LoadLibraryExWFn g_origLoadLibraryExW = nullptr;
+TlsSlot          g_loadLibTls{};
+
+HMODULE WINAPI Detour_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
+    HMODULE mod = g_origLoadLibraryExW ? g_origLoadLibraryExW(lpLibFileName, hFile, dwFlags) : nullptr;
+    if (mod && is_active() && lpLibFileName &&
+        (dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) == 0) {
+        TlsReentryGuard guard(g_loadLibTls);
+        if (guard.entered) {
+            const std::wstring lower = sf::to_lower_wide(lpLibFileName);
+            if (has_flag(sf::HookFlag_XInputIsolation) && is_xinput_name(lpLibFileName)) {
+                attach_xinput_module(mod, lpLibFileName, true);
+            } else if (has_flag(sf::HookFlag_DirectInputFilter) && lower.find(L"dinput8") != std::wstring::npos) {
+                attach_dinput8_module(mod, true);
+            } else if (has_flag(sf::HookFlag_XInputIsolation) && lower.find(L"winmm") != std::wstring::npos) {
+                attach_winmm_module(mod, true);
+            } else if (has_flag(sf::HookFlag_DxgiNoFullscreen) && lower.find(L"dxgi") != std::wstring::npos) {
+                on_module_loaded_dxgi(mod);
+            }
+        }
+    }
+    return mod;
+}
+
+}  // namespace
+
+bool install_xinput_and_input_hooks() {
+    g_loadLibTls.init();
+    if (!g_xiLockInit) {
+        InitializeCriticalSection(&g_xiLock);
+        g_xiLockInit = true;
+    }
+
+    g_allowedHidLower = normalize_hid_path_lower(state().cfg.allowedHidPath);
+    if (!g_allowedHidLower.empty() && state().cfg.assignedXInputSlot > 0) {
+        g_spoofedIg00PathLower = rewrite_ig_to_00(g_allowedHidLower);
+    }
+
+    // 1. XInput already-loaded DLLs + dynamic loader watcher
+    if (has_flag(sf::HookFlag_XInputIsolation)) {
+        const wchar_t* xiNames[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"};
+        for (const wchar_t* name : xiNames) {
+            if (HMODULE mod = GetModuleHandleW(name)) {
+                attach_xinput_module(mod, name, false);
+            }
+        }
+        if (HMODULE mm = GetModuleHandleW(L"winmm.dll")) {
+            attach_winmm_module(mm, false);
+        }
+    }
+
+    if (has_flag(sf::HookFlag_DirectInputFilter)) {
+        if (HMODULE di = GetModuleHandleW(L"dinput8.dll")) {
+            attach_dinput8_module(di, false);
+        }
+    }
+
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    void* loadExAddr = kb ? reinterpret_cast<void*>(GetProcAddress(kb, "LoadLibraryExW")) : nullptr;
+    if (!loadExAddr) {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        loadExAddr = k32 ? reinterpret_cast<void*>(GetProcAddress(k32, "LoadLibraryExW")) : nullptr;
+    }
+    if (loadExAddr && MH_CreateHook(loadExAddr, reinterpret_cast<void*>(&Detour_LoadLibraryExW),
+                                    reinterpret_cast<void**>(&g_origLoadLibraryExW)) == MH_OK) {
+        hook_log("Installed LoadLibraryExW watcher for dynamic XInput/DirectInput loads.");
+        if (has_flag(sf::HookFlag_XInputIsolation)) record_active_hook_flag(sf::HookFlag_XInputIsolation);
+    }
+
+    // 2. Block WinRT Windows.Gaming.Input (combase!RoGetActivationFactory)
+    if (has_flag(sf::HookFlag_BlockWinRtGamepad)) {
+        HMODULE combase = GetModuleHandleW(L"combase.dll");
+        if (!combase) combase = LoadLibraryW(L"combase.dll");
+        if (combase) {
+            g_fnWindowsGetStringRawBuffer = reinterpret_cast<WindowsGetStringRawBufferFn>(
+                reinterpret_cast<void*>(GetProcAddress(combase, "WindowsGetStringRawBuffer")));
+            void* roAddr = reinterpret_cast<void*>(GetProcAddress(combase, "RoGetActivationFactory"));
+            if (roAddr && g_fnWindowsGetStringRawBuffer &&
+                MH_CreateHook(roAddr, reinterpret_cast<void*>(&Detour_RoGetActivationFactory),
+                              reinterpret_cast<void**>(&g_origRoGetActivationFactory)) == MH_OK) {
+                record_active_hook_flag(sf::HookFlag_BlockWinRtGamepad);
+                hook_log("Installed combase!RoGetActivationFactory WinRT Windows.Gaming.Input blocker.");
+            }
+        }
+    }
+
+    // 3. RawInput HID isolation + background delivery (RIDEV_INPUTSINK) + CreateFileW HID blocker
+    if (has_flag(sf::HookFlag_RawInputFilter) || has_flag(sf::HookFlag_BlockKbmInput)) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (!u32) u32 = LoadLibraryW(L"user32.dll");
+        if (u32) {
+            auto hook_u32 = [&](const char* name, void* detour, void** orig) -> bool {
+                void* a = reinterpret_cast<void*>(GetProcAddress(u32, name));
+                return a && MH_CreateHook(a, detour, orig) == MH_OK;
+            };
+            bool rawOk = false;
+            rawOk |= hook_u32("GetRawInputDeviceList",   reinterpret_cast<void*>(&Detour_GetRawInputDeviceList),   reinterpret_cast<void**>(&g_origGetRawInputDeviceList));
+            rawOk |= hook_u32("GetRawInputDeviceInfoW",  reinterpret_cast<void*>(&Detour_GetRawInputDeviceInfoW),  reinterpret_cast<void**>(&g_origGetRawInputDeviceInfoW));
+            rawOk |= hook_u32("RegisterRawInputDevices", reinterpret_cast<void*>(&Detour_RegisterRawInputDevices), reinterpret_cast<void**>(&g_origRegisterRawInputDevices));
+            rawOk |= hook_u32("GetRawInputData",         reinterpret_cast<void*>(&Detour_GetRawInputData),         reinterpret_cast<void**>(&g_origGetRawInputData));
+            rawOk |= hook_u32("GetRawInputBuffer",       reinterpret_cast<void*>(&Detour_GetRawInputBuffer),       reinterpret_cast<void**>(&g_origGetRawInputBuffer));
+            if (rawOk) {
+                if (has_flag(sf::HookFlag_RawInputFilter)) record_active_hook_flag(sf::HookFlag_RawInputFilter);
+                if (has_flag(sf::HookFlag_BlockKbmInput))  record_active_hook_flag(sf::HookFlag_BlockKbmInput);
+                hook_log("Installed full RawInput HID isolation + RIDEV_INPUTSINK hooks.");
+            }
+        }
+
+        if (has_flag(sf::HookFlag_RawInputFilter) && (state().cfg.blockedHidCount > 0 || !g_spoofedIg00PathLower.empty())) {
+            void* cfAddr = kb ? reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW")) : nullptr;
+            if (!cfAddr) {
+                HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+                cfAddr = k32 ? reinterpret_cast<void*>(GetProcAddress(k32, "CreateFileW")) : nullptr;
+            }
+            if (cfAddr && MH_CreateHook(cfAddr, reinterpret_cast<void*>(&Detour_CreateFileW),
+                                        reinterpret_cast<void**>(&g_origCreateFileW)) == MH_OK) {
+                hook_log("Installed CreateFileW HID gamepad path filter.");
+            }
+        }
+    }
+
+    return true;
+}
+
+}  // namespace sf::hook

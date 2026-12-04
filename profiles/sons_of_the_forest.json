@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "sons_of_the_forest",
+  "name": "Sons Of The Forest",
+  "steam_app_id": 1326470,
+  "executable_name": "SonsOfTheForest.exe",
+  "engine": "unity",
+  "launch_args": [
+    "-screen-width", "{WIDTH}",
+    "-screen-height", "{HEIGHT}",
+    "-screen-fullscreen", "0",
+    "-popupwindow"
+  ],
+  "launch_delay_ms": 0,
+  "check_firewall": true,
+  "hooks": {
+    "enable_xinput_isolation": true,
+    "enable_rawinput_filter": true,
+    "block_kbm_for_gamepad": true,
+    "enable_fake_focus": true,
+    "enable_window_clamp": true,
+    "enable_cursor_clip_clamp": true,
+    "enable_path_redirect": true,
+    "enable_audio_route": true,
+    "enable_crash_handler": true,
+    "enable_mutex_isolate": true,
+    "enable_game_reg_isolate": true,
+    "enable_dxgi_no_fullscreen": true,
+    "strip_borders": true,
+    "window_guardian": true
+  },
+  "workspace": {
+    "copy_files": [],
+    "copy_dirs": [],
+    "exclude_names": [
+      "UnityCrashHandler64.exe",
+      "steamclient64.dll",
+      "steamclient.dll",
+      "steam_appid.txt"
+    ]
+  },
+  "steam_emu": {
+    "enabled": true,
+    "mode": "coldclient",
+    "allow_external_internet": true,
+    "require_steam_closed": true,
+    "steam_api_rel_path": "SonsOfTheForest_Data/Plugins/x86_64/steam_api64.dll",
+    "base_steam_id": 76561197960287930,
+    "listen_port_base": 47584,
+    "custom_broadcasts": [
+      "127.0.0.1"
+    ],
+    "offline": false
+  },
+  "seed_files": [
+    {
+      "scope": "redirect_local_low",
+      "relative_path": "Endnight/SonsOfTheForest/SonsGameSettings.cfg"
+    }
+  ],
+  "config_patches": [
+    {
+      "type": "json",
+      "scope": "redirect_local_low",
+      "target": "Endnight/SonsOfTheForest/SonsGameSettings.cfg",
+      "operations": [
+        {
+          "array_path": "_settings",
+          "match_key": "Name",
+          "match_value": "Display.Resolution",
+          "set_fields": {
+            "SettingType": 3,
+            "StringValue": "{WIDTH} x {HEIGHT} ({ASPECT})"
+          }
+        },
+        {
+          "array_path": "_settings",
+          "match_key": "Name",
+          "match_value": "Display.Fullscreen",
+          "set_fields": {
+            "SettingType": 3,
+            "StringValue": "Windowed"
+          }
+        },
+        {
+          "array_path": "_settings",
+          "match_key": "Name",
+          "match_value": "Multiplayer.ServerName",
+          "set_fields": {
+            "SettingType": 3,
+            "StringValue": "{PLAYER_NAME} LAN"
+          }
+        }
+      ]
+    }
+  ]
+}

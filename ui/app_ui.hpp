@@ -1,0 +1,262 @@
+#pragma once
+
+#include "core/input/device_manager.hpp"
+#include "core/launcher/preflight.hpp"
+#include "core/launcher/session_manager.hpp"
+#include "core/library/game_library.hpp"
+#include "core/network/direct_tunnel.hpp"
+#include "core/network/lan_network.hpp"
+#include "core/profile/game_profile.hpp"
+#include "core/retrobat/retrobat_sync.hpp"
+#include "core/window/window_manager.hpp"
+#include "shared/layout_math.hpp"
+#include "ui/texture_manager.hpp"
+
+#include <d3d11.h>
+#include <imgui.h>
+#include <windows.h>
+
+#include <array>
+#include <atomic>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace sf {
+
+struct UiFonts {
+    ImFont* regular = nullptr;
+    ImFont* bold    = nullptr;
+    ImFont* heading = nullptr;
+    ImFont* title   = nullptr;
+    ImFont* small   = nullptr;
+};
+
+enum class MainNavView {
+    Library  = 0,
+    Network  = 1,
+    Settings = 2,
+    Logs     = 3,
+};
+
+enum class GameSubTab {
+    Session = 0,
+    Profile = 1,
+};
+
+struct RetroBatLaunchRequest {
+    bool              active       = false;
+    RetroBatGameEntry entry{};
+    std::string       mode         = "quick";  // "quick", "2p_auto".."6p_auto", "gui"
+};
+
+class SplitForgeApp {
+public:
+    ~SplitForgeApp();
+
+    // Non-blocking fast init (~10 ms): sets paths, loads brand logo texture, kicks off background startup worker
+    bool init(HWND hostHwnd,
+              ID3D11Device* d3dDevice,
+              const UiFonts& fonts,
+              float uiScale = 1.0f,
+              const RetroBatLaunchRequest& retrobatReq = {});
+    void on_device_reset(ID3D11Device* newDevice);
+    void shutdown();
+
+    void on_hotkey(int hotkeyId);
+    void on_raw_input(LPARAM lParam);
+    void on_user_activity();
+    void on_window_minimized(bool minimized);
+    void poll_background_tasks();
+    void tick_background_session();
+    bool needs_active_rendering() const;
+    bool is_low_power_mode() const { return settings_.lowPowerMode; }
+    bool is_session_running() const { return sessionMgr_.is_running(); }
+    bool wants_exit() const { return wantsExit_.load(); }
+    void render_frame();
+
+private:
+    struct StartupPayload {
+        AppSettings                    settings;
+        std::vector<GameProfile>       profiles;
+        std::vector<GameEntry>         games;
+        std::vector<MonitorInfo>       monitors;
+        std::vector<AudioOutputDevice> audioDevices;
+        std::vector<HidGamepadInfo>    hidGamepads;
+        std::array<XInputSlotState, 4> xinputSlots{};
+        std::vector<NetworkAdapterInfo> networkAdapters;
+        std::vector<std::filesystem::path> steamCacheDirs;
+        std::unordered_map<std::string, GameArtPaths> artByGameId;
+        std::unordered_map<std::string, std::filesystem::path> sidebarIconExeByGameId;
+        int                            recoveredBackups = 0;
+    };
+
+    void begin_async_startup(bool isRescan = false);
+    void begin_async_art_fetch();
+    void poll_async_tasks();
+    void begin_async_preflight();
+    void begin_async_launch();
+    void begin_async_stop();
+
+    LoadedTexture get_game_sidebar_icon(const GameEntry& game);
+    void auto_pair_player_controllers();
+    void select_game(int index);
+    int  max_allowed_players() const;
+    int  count_players_on_monitor(int monIdx) const;
+    void ensure_monitor_state_valid();
+    void apply_monitor_distribution(const std::vector<int>& countsPerMonitor);
+    void distribute_players_evenly();
+    void recompute_slot_rects();
+
+    // Rendering views
+    void draw_splash_loading_screen();
+    void draw_retrobat_quick_launch();
+    void handle_retrobat_gamepad_nav();
+    void draw_busy_modal_overlay();
+    void draw_sidebar();
+    void draw_game_detail_view();
+    void draw_hero_banner(const GameEntry& game);
+    void draw_action_strip(const GameEntry& game);
+    void draw_session_workspace();
+    void draw_player_panel(int index);
+    void draw_monitor_preview();
+    void draw_preset_picker();
+    void draw_preflight_and_telemetry();
+    void draw_profile_subtab(const GameEntry& game);
+    void draw_network_view();
+    void draw_settings_view();
+    void draw_logs_view();
+
+    std::filesystem::path browse_exe_dialog();
+    std::filesystem::path browse_folder_dialog(const wchar_t* title);
+
+    float s(float px) const { return px * uiScale_; }
+
+    HWND           hostHwnd_  = nullptr;
+    ID3D11Device*  d3dDevice_ = nullptr;
+    UiFonts        fonts_{};
+    float          uiScale_   = 1.0f;
+    TextureManager textures_;
+    LoadedTexture  brandLogoTex_{};
+
+    std::filesystem::path exeDir_;
+    std::filesystem::path appDataDir_;
+    std::filesystem::path settingsPath_;
+    std::filesystem::path hookDllPath_;
+
+    AppSettings                                   settings_;
+    GameLibrary                                   library_;
+    ProfileManager                                profileMgr_;
+    DeviceManager                                 deviceMgr_;
+    SessionManager                                sessionMgr_;
+    DirectTunnel                                  directTunnel_;
+    std::thread                                   directNetThread_;
+    std::atomic<bool>                             directNetBusy_{false};
+    std::string                                   directNetLastErr_;
+    char                                          directInviteInBuf_[320]{};
+    char                                          directPunchInBuf_[256]{};
+    int                                           directGamePort_ = 0;
+
+    std::vector<GameEntry>                        games_;
+    std::vector<GameProfile>                      profiles_;
+    std::vector<MonitorInfo>                      monitors_;
+    std::vector<AudioOutputDevice>                audioDevices_;
+    std::vector<HidGamepadInfo>                   hidGamepads_;
+    std::array<XInputSlotState, 4>                xinputSlots_{};
+    std::vector<NetworkAdapterInfo>               networkAdapters_;
+    std::vector<std::filesystem::path>            steamCacheDirs_;
+    std::unordered_map<std::string, GameArtPaths> artByGameId_;
+    std::unordered_map<std::string, std::filesystem::path> sidebarIconExeByGameId_;
+
+    int             selectedGameIdx_   = -1;
+    GameProfile     activeProfile_;
+    PreflightReport preflight_;
+
+    // Navigation
+    MainNavView     navView_           = MainNavView::Library;
+    GameSubTab      gameSubTab_        = GameSubTab::Session;
+
+    // Split-screen options (up to 6 players per monitor, up to kMaxTotalPlayers across multiple monitors)
+    int                             playerCount_       = 2;
+    LayoutPreset                    layoutPreset_      = LayoutPreset::TwoHorizontal;
+    AspectFitMode                   aspectFitMode_     = AspectFitMode::Fit16x9;
+    int                             primaryMonitorIdx_ = 0;
+    bool                            coverTaskbar_      = true;
+    bool                            minimizeOnLaunch_  = true;
+    int                             gapPx_             = 0;
+    std::vector<MonitorSplitLayout> perMonitorLayouts_;
+    std::vector<PlayerSlotConfig>   playerSlots_;
+
+    // Async state (eliminates ALL UI freezes and white/spinning-cursor screens!)
+    std::atomic<bool>  startupComplete_{false};
+    std::atomic<bool>  startupInProgress_{false};
+    std::atomic<bool>  startupReadyToApply_{false};
+    std::atomic<bool>  stopRequested_{false};
+    std::atomic<bool>  wantsExit_{false};
+    std::thread        startupThread_;
+    StartupPayload     pendingStartup_;
+    std::thread        artFetchThread_;
+    std::atomic<bool>  artFetchReady_{false};
+    std::unordered_map<std::string, GameArtPaths> pendingArtUpdates_;
+    mutable std::mutex asyncMu_;
+    std::string        startupStageText_ = "Inicializando SplitForge...";
+    float              startupProgress_  = 0.08f;
+
+    // Async Preflight
+    std::atomic<uint64_t> preflightGen_{0};
+    std::atomic<bool>     preflightReady_{false};
+    uint64_t              preflightReadyGen_ = 0;
+    PreflightReport       pendingPreflight_;
+
+    // Async Launch / Stop
+    std::atomic<bool>  busyOverlayActive_{false};
+    std::atomic<bool>  busyTaskFinished_{false};
+    bool               busyTaskIsLaunch_  = true;
+    bool               busyTaskSucceeded_ = false;
+    std::string        busyTitle_;
+    std::string        busyStepText_;
+    std::string        busyResultErr_;
+    float              busyProgress_      = 0.0f;
+    std::thread        sessionWorker_;
+
+    // Transient UI state
+    char        searchBuf_[128]{};
+    char        coldClientPathBuf_[512]{};
+    char        goldbergPathBuf_[512]{};
+    char        instanceRootBuf_[512]{};
+    char        launchArgsBuf_[512]{};
+    char        steamApiRelBuf_[260]{};
+    char        newPeerIpBuf_[64]{};
+    char        inviteCodeBuf_[128]{};
+    int         inviteOffsetChoice_ = 4;
+    std::string toastMessage_;
+    bool        toastIsError_      = false;
+    uint64_t    toastUntilTick_    = 0;
+    int         bindingPlayerIdx_  = -1;
+    std::wstring lastActiveHidPath_;
+    uint64_t    lastActiveHidTick_ = 0;
+    uint64_t    lastPollTick_      = 0;
+    uint64_t    lastSessionTick_   = 0;
+    uint64_t    lastActivityTick_  = 0;
+    bool        windowMinimized_   = false;
+    bool        logAutoScroll_     = true;
+    int         logMinLevel_       = 0;
+
+    // RetroBat integration & controller-driven Quick-Launch state
+    RetroBatLaunchRequest              retrobatReq_{};
+    bool                               retrobatQuickMode_            = false;
+    bool                               retrobatAutoLaunchPending_    = false;
+    bool                               retrobatAutoExitAfterSession_ = false;
+    bool                               sessionWasRunning_            = false;
+    int                                quickFocusRow_                = 3;  // 0=Players, 1=Layout, 2=Aspect, 3=Start, 4=FullGUI/Back
+    std::array<uint16_t, 4>            prevQuickPadButtons_{};
+    uint64_t                           lastQuickNavTick_             = 0;
+    std::vector<std::filesystem::path> detectedRetroBatRoots_;
+    std::thread                        retrobatWorker_;
+    std::atomic<bool>                  retrobatBusy_{false};
+};
+
+}  // namespace sf

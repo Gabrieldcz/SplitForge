@@ -1,0 +1,296 @@
+#include "core/launcher/preflight.hpp"
+
+#include "core/steam_emu/steam_emu_manager.hpp"
+#include "shared/utf8_util.hpp"
+
+#include <netfw.h>
+#include <oleauto.h>
+#include <tlhelp32.h>
+#include <windows.h>
+
+#include <mutex>
+#include <unordered_map>
+
+namespace sf {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const CLSID kClsidNetFwPolicy2 = {
+    0xE2B3C97F, 0x6AE1, 0x41AC, {0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD}};
+const IID kIidINetFwPolicy2 = {
+    0x98325047, 0xC671, 0x4174, {0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86}};
+const IID kIidINetFwRule = {
+    0xAF230D27, 0xBABA, 0x4E42, {0xAC, 0xED, 0xF5, 0x24, 0xF2, 0x2C, 0xFC, 0xE2}};
+
+}  // namespace
+
+bool PreflightChecker::is_process_running_by_name(const std::wstring& exeName) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+
+    const std::wstring targetLower = to_lower_wide(exeName);
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (to_lower_wide(pe.szExeFile) == targetLower) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+PreflightItem PreflightChecker::check_firewall_for_exe(const fs::path& exePath) {
+    struct CachedFw {
+        PreflightItem item;
+        uint64_t      tickMs = 0;
+    };
+    static std::mutex s_fwMu;
+    static std::unordered_map<std::wstring, CachedFw> s_fwCache;
+
+    const std::wstring cacheKey = to_lower_wide(exePath.filename().wstring());
+    const uint64_t nowMs = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> lock(s_fwMu);
+        if (auto it = s_fwCache.find(cacheKey); it != s_fwCache.end() && (nowMs - it->second.tickMs) < 120000ULL) {
+            return it->second.item;
+        }
+    }
+
+    PreflightItem item{CheckSeverity::Ok, "Windows Firewall (Read-Only)", "Checked"};
+
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool didInit = SUCCEEDED(coHr);
+
+    INetFwPolicy2* policy = nullptr;
+    HRESULT hr = CoCreateInstance(
+        kClsidNetFwPolicy2, nullptr, CLSCTX_INPROC_SERVER,
+        kIidINetFwPolicy2, reinterpret_cast<void**>(&policy));
+    if (FAILED(hr) || !policy) {
+        item.severity = CheckSeverity::Warning;
+        item.detail   = "Could not query Windows Firewall policy (COM unavailable).";
+        if (didInit) CoUninitialize();
+        return item;
+    }
+
+    long currentProfiles = 0;
+    policy->get_CurrentProfileTypes(&currentProfiles);
+
+    VARIANT_BOOL fwPrivate = VARIANT_FALSE;
+    VARIANT_BOOL fwPublic  = VARIANT_FALSE;
+    policy->get_FirewallEnabled(NET_FW_PROFILE2_PRIVATE, &fwPrivate);
+    policy->get_FirewallEnabled(NET_FW_PROFILE2_PUBLIC, &fwPublic);
+
+    const std::wstring exeFilenameLower = to_lower_wide(exePath.filename().wstring());
+    bool foundAllowRule = false;
+    bool foundBlockRule = false;
+
+    INetFwRules* rules = nullptr;
+    if (SUCCEEDED(policy->get_Rules(&rules)) && rules) {
+        IUnknown* unk = nullptr;
+        if (SUCCEEDED(rules->get__NewEnum(&unk)) && unk) {
+            IEnumVARIANT* ev = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(IID_IEnumVARIANT, reinterpret_cast<void**>(&ev))) && ev) {
+                VARIANT var{};
+                VariantInit(&var);
+                ULONG fetched = 0;
+                while (ev->Next(1, &var, &fetched) == S_OK && fetched == 1) {
+                    if (var.vt == VT_DISPATCH && var.pdispVal) {
+                        INetFwRule* rule = nullptr;
+                        if (SUCCEEDED(var.pdispVal->QueryInterface(kIidINetFwRule, reinterpret_cast<void**>(&rule))) && rule) {
+                            VARIANT_BOOL enabled = VARIANT_FALSE;
+                            rule->get_Enabled(&enabled);
+                            if (enabled == VARIANT_TRUE) {
+                                BSTR appName = nullptr;
+                                if (SUCCEEDED(rule->get_ApplicationName(&appName)) && appName) {
+                                    const std::wstring appLower = to_lower_wide(appName);
+                                    if (!exeFilenameLower.empty() && appLower.find(exeFilenameLower) != std::wstring::npos) {
+                                        NET_FW_ACTION action = NET_FW_ACTION_ALLOW;
+                                        NET_FW_RULE_DIRECTION dir = NET_FW_RULE_DIR_IN;
+                                        rule->get_Action(&action);
+                                        rule->get_Direction(&dir);
+                                        if (dir == NET_FW_RULE_DIR_IN) {
+                                            if (action == NET_FW_ACTION_BLOCK) foundBlockRule = true;
+                                            else foundAllowRule = true;
+                                        }
+                                    }
+                                    SysFreeString(appName);
+                                }
+                            }
+                            rule->Release();
+                        }
+                    }
+                    VariantClear(&var);
+                }
+                ev->Release();
+            }
+            unk->Release();
+        }
+        rules->Release();
+    }
+
+    policy->Release();
+    if (didInit) CoUninitialize();
+
+    if (foundBlockRule) {
+        item.severity = CheckSeverity::Warning;
+        item.detail   = "An inbound Windows Firewall BLOCK rule matches " +
+                        wide_to_utf8(exePath.filename().wstring()) +
+                        " — local LAN discovery between instances may be blocked.";
+    } else if (foundAllowRule) {
+        item.severity = CheckSeverity::Ok;
+        item.detail   = "Inbound Windows Firewall allow rule found for " +
+                        wide_to_utf8(exePath.filename().wstring()) + ".";
+    } else if (fwPrivate == VARIANT_TRUE || fwPublic == VARIANT_TRUE) {
+        item.severity = CheckSeverity::Warning;
+        item.detail   = "Windows Firewall is active and no explicit inbound rule was found for " +
+                        wide_to_utf8(exePath.filename().wstring()) +
+                        ". Accept the Windows Firewall prompt if it appears on first LAN host.";
+    } else {
+        item.severity = CheckSeverity::Ok;
+        item.detail   = "Windows Firewall is disabled on active profile (local LAN open).";
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_fwMu);
+        s_fwCache[cacheKey] = CachedFw{item, GetTickCount64()};
+    }
+    return item;
+}
+
+PreflightReport PreflightChecker::run_checks(const GameEntry& game,
+                                             const GameProfile& profile,
+                                             const AppSettings& settings,
+                                             const fs::path& hookDllPath,
+                                             int playerCount,
+                                             bool includeSlowFirewallCheck) {
+    PreflightReport rep;
+    std::error_code ec;
+
+    // 1. Target executable existence & architecture
+    if (game.executablePath.empty() || !fs::exists(game.executablePath, ec)) {
+        rep.items.push_back({CheckSeverity::Blocker, "Game Executable", "Executable not found on disk."});
+    } else {
+        const PeArch arch = detect_pe_arch(game.executablePath);
+        if (arch == PeArch::X64) {
+            rep.items.push_back({CheckSeverity::Ok, "Executable (x64)", wide_to_utf8(game.executablePath.filename().wstring())});
+        } else if (arch == PeArch::X86) {
+            rep.items.push_back({CheckSeverity::Warning, "Executable (x86 32-bit)",
+                "Game is 32-bit x86; splitforge_hook64.dll will be skipped (window layout & workspace isolation still work)."});
+        } else {
+            rep.items.push_back({CheckSeverity::Warning, "Executable Arch", "Unable to detect PE architecture."});
+        }
+    }
+
+    // 2. Hook DLL availability
+    if (!fs::exists(hookDllPath, ec)) {
+        rep.items.push_back({CheckSeverity::Blocker, "Hook DLL", "Missing splitforge_hook64.dll next to SplitForge.exe."});
+    } else {
+        rep.items.push_back({CheckSeverity::Ok, "Hook DLL", "splitforge_hook64.dll ready."});
+    }
+
+    // 3. Steam running check (only when profile requires Steam closed)
+    if (profile.steamEmu.enabled && profile.steamEmu.requireSteamClosed) {
+        if (is_process_running_by_name(L"steam.exe")) {
+            rep.items.push_back({CheckSeverity::Warning, "Steam Running",
+                "steam.exe is running. Close Steam before launching to prevent LAN/Goldberg conflicts."});
+        } else {
+            rep.items.push_back({CheckSeverity::Ok, "Steam Closed", "steam.exe is not running (ready for LAN emulator)."});
+        }
+    }
+
+    // 3b. Valve SteamStub (.bind) DRM check (explains & prevents Steam Error: Application load error 3:0000065432)
+    if (game.hasSteamStubDrm && !game.hasOnlineFix) {
+        if (profile.steamEmu.enabled) {
+            rep.items.push_back({CheckSeverity::Warning, "SteamStub DRM (.bind) Detectado",
+                "Este executavel usa Valve SteamStub (.bind). O Emulador Steam LAN (ColdClient) causa 'Application load error 3:0000065432' (codigo 51). "
+                "Desative o Emulador Steam LAN e ative 'Executar na pasta original (in-place)' na aba Avancado com a Steam real aberta."});
+        } else if (!profile.workspace.launchInPlace) {
+            rep.items.push_back({CheckSeverity::Warning, "SteamStub DRM (.bind) — Caminho da Pasta",
+                "Ative 'Executar na pasta original (in-place)' na aba Avancado para que a Steam valide o caminho real do executavel sem erro 3:0000065432."});
+        } else if (!is_process_running_by_name(L"steam.exe")) {
+            rep.items.push_back({CheckSeverity::Warning, "SteamStub DRM (.bind) — Abra a Steam",
+                "Modo nativo in-place ativo, mas steam.exe nao esta rodando. Abra a Steam logada na sua conta para evitar erro 3:0000065432."});
+        } else {
+            rep.items.push_back({CheckSeverity::Ok, "Modo Nativo SteamStub (In-Place)",
+                "Executando na pasta real da Steam sem ColdClient (evita erro 3:0000065432) mantendo saves, controles, foco e janelas isolados."});
+        }
+    }
+
+    // 4. Steam LAN Emulator validation (ColdClient gbe_fork vs classic replace_api)
+    if (profile.steamEmu.enabled) {
+        const bool useColdClient = (to_lower_ascii(profile.steamEmu.mode) != "replace_api");
+        if (useColdClient) {
+            const auto val = SteamEmuManager::validate_coldclient_files(settings.coldClientDir, settings.goldbergDir);
+            if (val.ok && !val.exportMismatchWarn) {
+                rep.items.push_back({CheckSeverity::Ok, "Runtime Steam LAN (Embutido)", val.message});
+            } else if (val.ok && val.exportMismatchWarn) {
+                rep.items.push_back({CheckSeverity::Warning, "Runtime Steam LAN (Embutido)", val.message});
+            } else {
+                rep.items.push_back({CheckSeverity::Blocker, "Runtime Steam LAN (Embutido)", val.message});
+            }
+        } else {
+            const fs::path origApi = game.installDir / utf8_to_wide(profile.steamEmu.steamApiRelPath);
+            const auto val = SteamEmuManager::validate_emulator_files(settings.goldbergDir, origApi);
+            if (val.ok && !val.exportMismatchWarn) {
+                rep.items.push_back({CheckSeverity::Ok, "Steam LAN (replace_api)", val.message});
+            } else if (val.ok && val.exportMismatchWarn) {
+                rep.items.push_back({CheckSeverity::Warning, "Steam LAN (SDK 1.58+)", val.message});
+            } else {
+                rep.items.push_back({CheckSeverity::Blocker, "Steam LAN (replace_api)", val.message});
+            }
+        }
+    }
+
+    // 5. Embedded Photon Server + Cloud SDK / OnlineFix guidance + Remote Friends status
+    if (profile.steamEmu.enableLocalPhotonServer) {
+        const bool isGuest = (settings.steamAccountOffset > 0 && !settings.remotePeerIps.empty());
+        if (isGuest) {
+            rep.items.push_back({CheckSeverity::Ok, "Servidor Photon (Modo Convidado)",
+                "DNS Photon redirecionado por processo para o Host " + settings.remotePeerIps.front() +
+                    ":5058 (sem Steam, sem erro 32755)."});
+        } else {
+            rep.items.push_back({CheckSeverity::Ok, "Servidor Photon Local Embutido",
+                "NameServer/Master/Game embutido (UDP 5058/5055/5056 + TCP 4533/4530/4531) — funciona sem Steam, corrige erro 32755 e aceita amigos remotos via VPN."});
+        }
+    } else if (game.hasPhotonSdk) {
+        rep.items.push_back({CheckSeverity::Warning, "SDK Photon Detectado",
+            "Este jogo usa Photon Cloud. Ative 'Servidor Photon Local Embutido' nas Opcoes para jogar sem Steam e sem erro 32755."});
+    } else if (game.hasEosSdk) {
+        rep.items.push_back({CheckSeverity::Warning, "Epic Online Services (EOS) / Login Online",
+            "Este jogo usa EOSSDK/RedpointEOS. Recursos online exigem ticket/login valido na conta Steam/Epic (o SplitForge nao burla autenticacao online). "
+            "Para jogos Unreal com modo LAN nativo, teste '-OnlineSubsystem=Null' na aba Avancado."});
+    } else if (game.hasOnlineFix || game.hasCloudNetSdk) {
+        if (profile.steamEmu.enabled && !profile.steamEmu.allowExternalInternet) {
+            rep.items.push_back({CheckSeverity::Warning, "Rede Externa Bloqueada",
+                "Este jogo usa EOS/OnlineFix. Ative 'Permitir internet externa' no perfil para evitar travar em 'Conectando...'."});
+        }
+    }
+
+    if (profile.steamEmu.enabled && (!settings.remotePeerIps.empty() || settings.steamAccountOffset > 0)) {
+        rep.items.push_back({CheckSeverity::Ok, "Rede Remota (Multi-PC)",
+            std::to_string(settings.remotePeerIps.size()) + " amigo(s) remoto(s) na lista • Offset de conta +" +
+                std::to_string(settings.steamAccountOffset) + " (UDP " +
+                std::to_string(profile.steamEmu.listenPortBase) + ")."});
+    }
+
+    // 6. Optional Read-only Firewall check (skipped during rapid UI selection to keep UI instant)
+    if (includeSlowFirewallCheck && profile.checkFirewall && !game.executablePath.empty()) {
+        rep.items.push_back(check_firewall_for_exe(game.executablePath));
+    }
+
+    // 6. Player count sanity (up to 6 players per monitor, up to kMaxTotalPlayers across multi-monitor setups)
+    if (playerCount < 1 || playerCount > kMaxTotalPlayers) {
+        rep.items.push_back({CheckSeverity::Blocker, "Player Count",
+                             "Selecione entre 1 e " + std::to_string(kMaxTotalPlayers) + " jogadores (ate 6 por monitor)."});
+    }
+
+    return rep;
+}
+
+}  // namespace sf

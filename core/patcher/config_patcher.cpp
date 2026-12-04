@@ -1,0 +1,428 @@
+#include "core/patcher/config_patcher.hpp"
+
+#include "core/diagnostics/logger.hpp"
+#include "shared/utf8_util.hpp"
+
+#include <nlohmann/json.hpp>
+#include <shlobj.h>
+#include <windows.h>
+
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace sf {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::vector<std::string> split_dot_path(const std::string& path) {
+    std::vector<std::string> parts;
+    std::string cur;
+    for (char c : path) {
+        if (c == '.') {
+            if (!cur.empty()) parts.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+    return parts;
+}
+
+nlohmann::json* navigate_or_create_path(nlohmann::json& root, const std::string& dotPath) {
+    const auto parts = split_dot_path(dotPath);
+    if (parts.empty()) return nullptr;
+    nlohmann::json* cur = &root;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (!cur->is_object()) *cur = nlohmann::json::object();
+        cur = &((*cur)[parts[i]]);
+    }
+    return cur;
+}
+
+std::string trim_ws(std::string_view s) {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return std::string(s.substr(a, b - a));
+}
+
+fs::path get_host_known_folder(const std::string& scope) {
+    const KNOWNFOLDERID* fid = nullptr;
+    if (scope == "redirect_local_low")      fid = &FOLDERID_LocalAppDataLow;
+    else if (scope == "redirect_app_data")  fid = &FOLDERID_RoamingAppData;
+    else if (scope == "redirect_local_app_data") fid = &FOLDERID_LocalAppData;
+    else if (scope == "redirect_documents") fid = &FOLDERID_Documents;
+    if (!fid) return {};
+
+    PWSTR raw = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(*fid, 0, nullptr, &raw)) && raw) {
+        fs::path p(raw);
+        CoTaskMemFree(raw);
+        return p;
+    }
+    return {};
+}
+
+fs::path resolve_scope_dir(const std::string& scope, const PatchScopeDirs& dirs) {
+    if (scope == "instance_file")           return dirs.instanceDir;
+    if (scope == "redirect_local_low")      return dirs.redirectLocalAppDataLow;
+    if (scope == "redirect_app_data")       return dirs.redirectAppData;
+    if (scope == "redirect_local_app_data") return dirs.redirectLocalAppData;
+    if (scope == "redirect_documents")      return dirs.redirectDocuments;
+    return {};
+}
+
+// Reads text file cleanly whether stored as plain UTF-8, UTF-8 with BOM (Unity/C#), or UTF-16 LE with BOM (Unreal INI)
+bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le) {
+    outUtf8.clear();
+    outWasUtf16Le = false;
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) return false;
+    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (raw.size() >= 3 &&
+        static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF) {
+        outUtf8 = raw.substr(3);
+        return true;
+    }
+    if (raw.size() >= 2 &&
+        static_cast<unsigned char>(raw[0]) == 0xFF &&
+        static_cast<unsigned char>(raw[1]) == 0xFE) {
+        outWasUtf16Le = true;
+        const size_t wlen = (raw.size() - 2) / 2;
+        if (wlen > 0) {
+            std::wstring ws(wlen, L'\0');
+            std::memcpy(ws.data(), raw.data() + 2, wlen * sizeof(wchar_t));
+            outUtf8 = wide_to_utf8(ws);
+        }
+        return true;
+    }
+    outUtf8 = std::move(raw);
+    return true;
+}
+
+}  // namespace
+
+bool ConfigPatcher::patch_json_file(const fs::path& filePath,
+                                    const std::vector<PatchOperation>& ops,
+                                    const TemplateVars& vars,
+                                    std::string* outErr) {
+    nlohmann::json root = nlohmann::json::object();
+    std::error_code ec;
+    if (fs::exists(filePath, ec)) {
+        std::string text;
+        bool wasUtf16 = false;
+        if (!read_text_file_normalized(filePath, text, wasUtf16)) {
+            if (outErr) *outErr = "Unable to open JSON file: " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
+        if (!trim_ws(text).empty()) {
+            try {
+                root = nlohmann::json::parse(text);
+                if (!root.is_object()) root = nlohmann::json::object();
+            } catch (const std::exception& e) {
+                if (outErr) *outErr = std::string("Invalid JSON in ") + wide_to_utf8(filePath.wstring()) + ": " + e.what();
+                return false;
+            }
+        }
+    }
+
+    for (const auto& op : ops) {
+        if (!op.arrayPath.empty() && !op.matchKey.empty()) {
+            nlohmann::json* arr = navigate_or_create_path(root, op.arrayPath);
+            if (!arr) continue;
+            if (!arr->is_array()) *arr = nlohmann::json::array();
+
+            const std::string wantedMatch = expand_template_string(op.matchValue, vars);
+            const nlohmann::json expandedFields = expand_template_json(op.setFields, vars);
+
+            nlohmann::json* targetObj = nullptr;
+            for (auto& item : *arr) {
+                if (item.is_object() && item.contains(op.matchKey)) {
+                    const auto& mk = item[op.matchKey];
+                    const std::string mkStr = mk.is_string() ? mk.get<std::string>() : mk.dump();
+                    if (mkStr == wantedMatch) {
+                        targetObj = &item;
+                        break;
+                    }
+                }
+            }
+
+            if (!targetObj) {
+                nlohmann::json newObj = nlohmann::json::object();
+                newObj[op.matchKey] = wantedMatch;
+                arr->push_back(std::move(newObj));
+                targetObj = &arr->back();
+            }
+
+            if (expandedFields.is_object()) {
+                for (auto it = expandedFields.begin(); it != expandedFields.end(); ++it) {
+                    (*targetObj)[it.key()] = it.value();
+                }
+            }
+        } else if (!op.path.empty()) {
+            nlohmann::json* slot = navigate_or_create_path(root, op.path);
+            if (slot) {
+                *slot = expand_template_json(op.value, vars);
+            }
+        }
+    }
+
+    fs::create_directories(filePath.parent_path(), ec);
+    const fs::path tmpPath = filePath.wstring() + L".sf_tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            if (outErr) *outErr = "Failed to write patched JSON: " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
+        ofs << root.dump(2) << "\n";
+    }
+    if (!MoveFileExW(tmpPath.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        fs::remove(tmpPath, ec);
+        if (outErr) *outErr = "Atomic replace failed for JSON file: " + format_win32_error(GetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
+                                   const std::vector<PatchOperation>& ops,
+                                   const TemplateVars& vars,
+                                   std::string* outErr) {
+    std::vector<std::string> lines;
+    bool wasUtf16Le = false;
+    std::error_code ec;
+    if (fs::exists(filePath, ec)) {
+        std::string text;
+        if (!read_text_file_normalized(filePath, text, wasUtf16Le)) {
+            if (outErr) *outErr = "Unable to open INI file: " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
+        std::istringstream iss(text);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(std::move(line));
+        }
+    }
+
+    for (const auto& op : ops) {
+        if (op.key.empty()) continue;
+        const std::string wantSection = to_lower_ascii(trim_ws(op.section));
+        const std::string wantKey     = to_lower_ascii(trim_ws(op.key));
+        const std::string newVal      = expand_template_string(op.iniValue, vars);
+        const std::string newLine     = op.key + "=" + newVal;
+
+        std::string currentSection;
+        int sectionStartIdx = -1;
+        int sectionEndIdx   = static_cast<int>(lines.size());
+        bool updated        = false;
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string t = trim_ws(lines[i]);
+            if (t.empty() || t[0] == ';' || t[0] == '#') continue;
+
+            if (t.front() == '[' && t.back() == ']') {
+                if (sectionStartIdx >= 0 && currentSection == wantSection) {
+                    sectionEndIdx = static_cast<int>(i);
+                    break;
+                }
+                currentSection = to_lower_ascii(trim_ws(t.substr(1, t.size() - 2)));
+                if (currentSection == wantSection) {
+                    sectionStartIdx = static_cast<int>(i);
+                }
+                continue;
+            }
+
+            if (currentSection == wantSection) {
+                const size_t eq = lines[i].find('=');
+                if (eq != std::string::npos) {
+                    const std::string k = to_lower_ascii(trim_ws(lines[i].substr(0, eq)));
+                    if (k == wantKey) {
+                        lines[i] = newLine;
+                        updated  = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!updated) {
+            if (wantSection.empty()) {
+                lines.insert(lines.begin(), newLine);
+            } else if (sectionStartIdx >= 0) {
+                lines.insert(lines.begin() + sectionEndIdx, newLine);
+            } else {
+                if (!lines.empty() && !lines.back().empty()) lines.push_back("");
+                lines.push_back("[" + op.section + "]");
+                lines.push_back(newLine);
+            }
+        }
+    }
+
+    fs::create_directories(filePath.parent_path(), ec);
+    const fs::path tmpPath = filePath.wstring() + L".sf_tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            if (outErr) *outErr = "Failed to write patched INI: " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
+        if (wasUtf16Le) {
+            const uint8_t bom[2] = {0xFF, 0xFE};
+            ofs.write(reinterpret_cast<const char*>(bom), 2);
+            std::string joined;
+            for (const auto& l : lines) {
+                joined += l;
+                joined += "\r\n";
+            }
+            const std::wstring wOut = utf8_to_wide(joined);
+            if (!wOut.empty()) {
+                ofs.write(reinterpret_cast<const char*>(wOut.data()),
+                          static_cast<std::streamsize>(wOut.size() * sizeof(wchar_t)));
+            }
+        } else {
+            for (const auto& l : lines) {
+                ofs << l << "\r\n";
+            }
+        }
+    }
+    if (!MoveFileExW(tmpPath.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        fs::remove(tmpPath, ec);
+        if (outErr) *outErr = "Atomic replace failed for INI file: " + format_win32_error(GetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool ConfigPatcher::patch_hkcu_registry(const std::string& subkey,
+                                        const std::vector<PatchOperation>& ops,
+                                        const TemplateVars& vars,
+                                        BackupJournal& journal,
+                                        std::string* outErr) {
+    if (!BackupJournal::is_safe_hkcu_subkey(subkey)) {
+        if (outErr) *outErr = "Refused unsafe HKCU registry target: " + subkey;
+        return false;
+    }
+
+    HKEY hKey = nullptr;
+    const std::wstring wSub = utf8_to_wide(subkey);
+    DWORD disp = 0;
+    const LONG openRc = RegCreateKeyExW(
+        HKEY_CURRENT_USER, wSub.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_READ, nullptr, &hKey, &disp);
+    if (openRc != ERROR_SUCCESS) {
+        if (outErr) *outErr = "Failed opening HKCU\\" + subkey + ": " + format_win32_error(static_cast<DWORD>(openRc));
+        return false;
+    }
+
+    bool ok = true;
+    for (const auto& op : ops) {
+        if (op.regValueName.empty()) continue;
+        if (!journal.record_hkcu_value(subkey, op.regValueName, outErr)) {
+            ok = false;
+            break;
+        }
+
+        const std::wstring wName = utf8_to_wide(op.regValueName);
+        const std::string expanded = expand_template_string(op.regValue, vars);
+        const std::string typeLower = to_lower_ascii(op.regValueType);
+
+        if (typeLower == "dword") {
+            DWORD val = 0;
+            try {
+                val = static_cast<DWORD>(std::stoul(expanded));
+            } catch (...) {
+                val = 0;
+            }
+            const LONG rc = RegSetValueExW(hKey, wName.c_str(), 0, REG_DWORD,
+                                           reinterpret_cast<const BYTE*>(&val), sizeof(val));
+            if (rc != ERROR_SUCCESS) {
+                if (outErr) *outErr = "Failed setting REG_DWORD " + op.regValueName;
+                ok = false;
+                break;
+            }
+        } else {
+            const std::wstring wVal = utf8_to_wide(expanded);
+            const LONG rc = RegSetValueExW(
+                hKey, wName.c_str(), 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(wVal.c_str()),
+                static_cast<DWORD>((wVal.size() + 1) * sizeof(wchar_t)));
+            if (rc != ERROR_SUCCESS) {
+                if (outErr) *outErr = "Failed setting REG_SZ " + op.regValueName;
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    RegCloseKey(hKey);
+    return ok;
+}
+
+void ConfigPatcher::seed_isolated_files(const GameProfile& profile, const PatchScopeDirs& dirs) {
+    std::error_code ec;
+    for (const auto& rule : profile.seedFiles) {
+        const fs::path hostBase   = get_host_known_folder(rule.scope);
+        const fs::path targetBase = resolve_scope_dir(rule.scope, dirs);
+        if (hostBase.empty() || targetBase.empty()) continue;
+
+        const fs::path src = hostBase / utf8_to_wide(rule.relativePath);
+        const fs::path dst = targetBase / utf8_to_wide(rule.relativePath);
+        if (fs::exists(src, ec) && !fs::exists(dst, ec)) {
+            fs::create_directories(dst.parent_path(), ec);
+            fs::copy_file(src, dst, fs::copy_options::none, ec);
+            if (!ec) {
+                Logger::instance().info("Patcher", "Seeded player config from host: " + rule.relativePath);
+            }
+        }
+    }
+}
+
+bool ConfigPatcher::apply_profile_patches(const GameProfile& profile,
+                                          const PatchScopeDirs& dirs,
+                                          const TemplateVars& vars,
+                                          BackupJournal& journal,
+                                          std::string* outErr) {
+    for (const auto& rule : profile.configPatches) {
+        const std::string t = to_lower_ascii(rule.type);
+        if (t == "registry" || rule.scope == "hkcu") {
+            if (!patch_hkcu_registry(rule.target, rule.operations, vars, journal, outErr)) {
+                return false;
+            }
+            continue;
+        }
+
+        fs::path targetPath;
+        bool isHostFile = false;
+        if (rule.scope == "host_file") {
+            targetPath = utf8_to_wide(expand_template_string(rule.target, vars));
+            isHostFile = true;
+        } else {
+            const fs::path base = resolve_scope_dir(rule.scope, dirs);
+            if (base.empty()) continue;
+            targetPath = base / utf8_to_wide(rule.target);
+        }
+
+        if (isHostFile) {
+            if (!journal.record_file(targetPath, outErr)) return false;
+        }
+
+        if (t == "json") {
+            if (!patch_json_file(targetPath, rule.operations, vars, outErr)) return false;
+        } else if (t == "ini") {
+            if (!patch_ini_file(targetPath, rule.operations, vars, outErr)) return false;
+        } else {
+            Logger::instance().warn("Patcher", "Unknown config patch type: " + rule.type);
+        }
+    }
+    return true;
+}
+
+}  // namespace sf

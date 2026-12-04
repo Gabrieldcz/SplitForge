@@ -1,0 +1,1010 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include "core/launcher/session_manager.hpp"
+
+#include "core/diagnostics/logger.hpp"
+#include "core/launcher/injector.hpp"
+#include "core/patcher/config_patcher.hpp"
+#include "core/steam_emu/steam_emu_manager.hpp"
+#include "shared/utf8_util.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <map>
+#include <set>
+#include <thread>
+
+namespace sf {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::wstring quote_arg(const std::wstring& arg) {
+    if (arg.find_first_of(L" \t\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    for (wchar_t c : arg) {
+        if (c == L'"') out += L"\\\"";
+        else out.push_back(c);
+    }
+    out += L"\"";
+    return out;
+}
+
+// Builds a per-child-process Unicode environment block (never modifies global Windows env vars!)
+std::vector<wchar_t> build_child_environment_block(const std::map<std::wstring, std::wstring>& overrides) {
+    struct CiLess {
+        bool operator()(const std::wstring& a, const std::wstring& b) const {
+            return _wcsicmp(a.c_str(), b.c_str()) < 0;
+        }
+    };
+
+    std::map<std::wstring, std::wstring, CiLess> envMap;
+    if (LPWCH raw = GetEnvironmentStringsW()) {
+        const wchar_t* p = raw;
+        while (*p != L'\0') {
+            const std::wstring entry(p);
+            p += entry.size() + 1;
+            const size_t eq = entry.find(L'=');
+            if (eq != std::wstring::npos && eq > 0) {
+                envMap[entry.substr(0, eq)] = entry.substr(eq + 1);
+            }
+        }
+        FreeEnvironmentStringsW(raw);
+    }
+
+    for (const auto& [k, v] : overrides) {
+        envMap[k] = v;
+    }
+
+    std::vector<wchar_t> block;
+    for (const auto& [k, v] : envMap) {
+        block.insert(block.end(), k.begin(), k.end());
+        block.push_back(L'=');
+        block.insert(block.end(), v.begin(), v.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');  // Double-NUL terminator required by CreateProcessW
+    return block;
+}
+
+std::wstring sanitize_profile_id_w(const std::string& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (std::isalnum(c) || c == '_' || c == '-') {
+            out.push_back(static_cast<wchar_t>(c));
+        } else {
+            out.push_back(L'_');
+        }
+        if (out.size() >= 48) break;
+    }
+    return out.empty() ? L"default" : out;
+}
+
+uint32_t build_hook_flags(const GameProfile& profile, const PlayerSlotConfig& slot, bool useColdClient, bool usePhotonRedirect) {
+    uint32_t flags = HookFlag_None;
+    if (profile.hooks.enableXInputIsolation) {
+        flags |= HookFlag_XInputIsolation;
+        flags |= HookFlag_RawInputFilter;
+        flags |= HookFlag_BlockWinRtGamepad;
+        flags |= HookFlag_DirectInputFilter;
+    } else if (profile.hooks.enableRawInputFilter) {
+        flags |= HookFlag_RawInputFilter;
+    }
+    if (profile.hooks.blockKbmForGamepadSlots && is_gamepad_input_slot(slot.xinputSlot)) flags |= HookFlag_BlockKbmInput;
+    if (profile.hooks.enableFakeFocus)       flags |= HookFlag_FakeFocus;
+    if (profile.hooks.enableWindowClamp) {
+        flags |= HookFlag_WindowClamp;
+        flags |= HookFlag_VirtualDisplay;
+    }
+    if (profile.hooks.enableCursorClipClamp) flags |= HookFlag_CursorClipClamp;
+    if (profile.hooks.enablePathRedirect)    flags |= HookFlag_PathRedirect;
+    if (profile.hooks.enableAudioRoute && !slot.audioDeviceId.empty()) flags |= HookFlag_AudioRoute;
+    if (profile.hooks.enableCrashHandler)    flags |= HookFlag_CrashHandler;
+    if (profile.hooks.enableMutexIsolate)    flags |= HookFlag_MutexIsolate;
+    if (profile.hooks.enableGameRegIsolate)  flags |= HookFlag_GameRegIsolate;
+    if (profile.hooks.enableDxgiNoFullscreen)   flags |= HookFlag_DxgiNoFullscreen;
+    if (profile.hooks.enableLanSocketBridge)    flags |= HookFlag_LanSocketBridge;
+    if (profile.hooks.enableVirtualLoopbackIp)  flags |= HookFlag_VirtualLoopbackIp;
+    if (profile.hooks.enableIdentityIsolate)    flags |= HookFlag_IdentityIsolate;
+    if (useColdClient)                          flags |= HookFlag_SteamColdClient;
+    if (usePhotonRedirect)                   flags |= HookFlag_PhotonRedirect;
+    return flags;
+}
+
+}  // namespace
+
+SessionManager::SessionManager() = default;
+
+SessionManager::~SessionManager() {
+    if (running_) {
+        stop_session();
+    }
+}
+
+bool SessionManager::start_session(const GameEntry& game,
+                                   const GameProfile& profile,
+                                   const AppSettings& settings,
+                                   const std::vector<PlayerSlotConfig>& players,
+                                   const std::vector<HidGamepadInfo>& allConnectedGamepads,
+                                   bool coverTaskbar,
+                                   const fs::path& hookDllPath,
+                                   HWND hostHwnd,
+                                   std::string* outErr,
+                                   const ProgressCallback& progressCb) {
+    auto report = [&](const std::string& msg, float frac) {
+        if (progressCb) progressCb(msg, frac);
+    };
+    if (running_) {
+        if (outErr) *outErr = "A split-screen session is already running.";
+        return false;
+    }
+    if (players.empty()) {
+        if (outErr) *outErr = "No player slots configured.";
+        return false;
+    }
+    report("Preparando sessao e registro de backup...", 0.05f);
+
+    hostHwnd_      = hostHwnd;
+    keepSaves_     = settings.keepPlayerSaves;
+    useGuardian_   = profile.hooks.windowGuardian;
+    topmostActive_ = coverTaskbar;
+    aspectToggled_ = false;
+    kbmUnlocked_   = false;
+    backdropShown_ = false;
+    backdropMonitors_.clear();
+
+    // Collect deduplicated monitor full rects overlapped by the players' slots (for pure-black session backdrop)
+    {
+        const auto allMons = WindowManager::enumerate_monitors();
+        for (const auto& mon : allMons) {
+            bool overlapsAny = false;
+            for (const auto& p : players) {
+                const SharedRect& r = p.fullSlotRect.valid() ? p.fullSlotRect : p.targetRect;
+                const int mR = mon.fullRect.x + mon.fullRect.width;
+                const int mB = mon.fullRect.y + mon.fullRect.height;
+                if (r.x < mR && (r.x + r.width) > mon.fullRect.x &&
+                    r.y < mB && (r.y + r.height) > mon.fullRect.y) {
+                    overlapsAny = true;
+                    break;
+                }
+            }
+            if (overlapsAny) {
+                backdropMonitors_.push_back(mon.fullRect);
+            }
+        }
+    }
+
+    const std::string sessionId = Logger::now_timestamp_compact();
+    sessionLogDir_ = Logger::instance().create_session_log_dir();
+    journal_.init_session(sessionId);
+
+    Logger::instance().info(
+        "Session",
+        "Starting session " + sessionId + " for " + game.name +
+            " (" + std::to_string(players.size()) + " players, coverTaskbar=" +
+            (coverTaskbar ? "true" : "false") + ", steamEmu=" +
+            (profile.steamEmu.enabled ? profile.steamEmu.mode : "off") +
+            ", hidGamepads=" + std::to_string(allConnectedGamepads.size()) + "). Logs: " +
+            wide_to_utf8(sessionLogDir_.wstring()));
+
+    hJob_ = CreateJobObjectW(nullptr, nullptr);
+    if (hJob_) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob_, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
+    const PeArch targetArch = detect_pe_arch(game.executablePath);
+    const bool canInject64  = (targetArch == PeArch::X64) && fs::exists(hookDllPath);
+
+    // Merge SplitForge DirectNet virtual peers (127.10.0.X) automatically when DirectNet is running (zero Radmin/ZeroTier!)
+    AppSettings effectiveSettings = settings;
+    uint16_t directCtrlPort = 0;
+    bool directGuestActive  = false;
+    if (directTunnel_ && directTunnel_->is_running()) {
+        const auto dtStatus = directTunnel_->get_status();
+        directCtrlPort      = directTunnel_->control_rpc_port();
+        directGuestActive   = (dtStatus.mode == DirectTunnelMode::Guest);
+        for (const auto& vip : directTunnel_->active_virtual_peer_ips()) {
+            if (std::find(effectiveSettings.remotePeerIps.begin(), effectiveSettings.remotePeerIps.end(), vip) ==
+                effectiveSettings.remotePeerIps.end()) {
+                effectiveSettings.remotePeerIps.push_back(vip);
+            }
+        }
+        Logger::instance().info(
+            "DirectNet",
+            std::string("Session attached to DirectNet (") +
+                (directGuestActive ? "Guest -> Host 127.10.0.1" : "Host PC Server") +
+                ", ctrlRpcPort=" + std::to_string(directCtrlPort) + ").");
+    }
+
+    // Start embedded Photon Realtime/PUN2/Voice server on Host PC, or route Guest PC to Host's DirectNet/VPN IP!
+    std::string photonTargetIp;
+    if (profile.steamEmu.enableLocalPhotonServer) {
+        if (directGuestActive) {
+            photonTargetIp = "127.10.0.1";
+            Logger::instance().info("Photon", "DirectNet Guest mode: routing Photon DNS to encrypted tunnel 127.10.0.1:5058");
+        } else {
+            const bool isRemoteGuest = (effectiveSettings.steamAccountOffset > 0 && !settings.remotePeerIps.empty());
+            if (isRemoteGuest) {
+                photonTargetIp = settings.remotePeerIps.front();
+                Logger::instance().info("Photon", "Guest mode: routing Photon DNS to remote Host " + photonTargetIp + ":5058");
+            } else {
+                report("Iniciando servidor Photon local embutido (UDP 5058/5055/5056 + TCP 4533/4530/4531)...", 0.08f);
+                std::string photonErr;
+                photon::PhotonServerConfig pcfg;
+                if (photonServer_.start(pcfg, &photonErr)) {
+                    photonTargetIp = "127.0.0.1";
+                } else {
+                    Logger::instance().warn("Photon", "Could not start embedded Photon server: " + photonErr +
+                                                      " (falling back to external Photon Cloud)");
+                }
+            }
+        }
+    }
+
+    instances_.clear();
+    instances_.reserve(players.size());
+
+    const uint64_t tLaunchBegin = GetTickCount64();
+    const bool doSimultaneous = settings.simultaneousLaunch || (profile.launchDelayMs <= 0);
+    const std::wstring profileIdW = sanitize_profile_id_w(profile.id.empty() ? game.id : profile.id);
+
+    // Phase 0: Deterministically pre-assign unique HID controllers across players (zero lock contention)
+    struct PreparedSlot {
+        PlayerSlotConfig     slot;
+        uint64_t             steamId = 0;
+        std::wstring         allowedHidLower;
+        uint16_t             allowedVid = 0;
+        uint16_t             allowedPid = 0;
+        InstanceWorkspace    workspace;
+        SteamEmuDeployResult emuDeploy;
+        std::vector<wchar_t> childEnvBlock;
+        DWORD                createFlags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+        std::wstring         cmdLine;
+        bool                 ok = false;
+        std::string          err;
+    };
+
+    std::vector<PreparedSlot> prepared(players.size());
+    std::set<std::wstring> claimedHidPaths;
+
+    for (size_t i = 0; i < players.size(); ++i) {
+        auto& ps = prepared[i];
+        ps.slot = players[i];
+        if (!ps.slot.fullSlotRect.valid()) {
+            ps.slot.fullSlotRect = ps.slot.targetRect;
+        }
+        if (!ps.slot.safeMenuRect.valid()) {
+            ps.slot.safeMenuRect = fit_rect_to_aspect(ps.slot.fullSlotRect, AspectFitMode::Fit16x9);
+        }
+        ps.steamId = profile.steamEmu.baseSteamId +
+                     static_cast<uint64_t>(settings.steamAccountOffset + ps.slot.playerIndex);
+
+        ps.allowedHidLower = to_lower_wide(ps.slot.hidDevicePath);
+        ps.allowedVid      = ps.slot.hidVid;
+        ps.allowedPid      = ps.slot.hidPid;
+
+        if (is_gamepad_input_slot(ps.slot.xinputSlot)) {
+            const bool alreadyClaimed = !ps.allowedHidLower.empty() && claimedHidPaths.count(ps.allowedHidLower) > 0;
+            if ((ps.allowedHidLower.empty() || alreadyClaimed) && !allConnectedGamepads.empty()) {
+                const HidGamepadInfo* pick = nullptr;
+                if (ps.slot.xinputSlot >= 0) {
+                    for (const auto& gp : allConnectedGamepads) {
+                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
+                        if (claimedHidPaths.count(gpLow) == 0 && gp.igIndex == ps.slot.xinputSlot) {
+                            pick = &gp;
+                            break;
+                        }
+                    }
+                } else {
+                    // HID/DirectInput-only slot (P5..P12): prefer non-XInput HID/DInput gamepads first
+                    for (const auto& gp : allConnectedGamepads) {
+                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
+                        if (claimedHidPaths.count(gpLow) == 0 && gp.igIndex < 0) {
+                            pick = &gp;
+                            break;
+                        }
+                    }
+                }
+                if (!pick) {
+                    for (const auto& gp : allConnectedGamepads) {
+                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
+                        if (claimedHidPaths.count(gpLow) == 0) {
+                            pick = &gp;
+                            break;
+                        }
+                    }
+                }
+                if (pick) {
+                    if (alreadyClaimed) {
+                        Logger::instance().warn("Session", "Auto-reassigned duplicate HID gamepad for " +
+                                                           ps.slot.nickname + " to " + pick->productName);
+                    }
+                    ps.allowedHidLower = to_lower_wide(pick->devicePath);
+                    ps.allowedVid      = pick->vid;
+                    ps.allowedPid      = pick->pid;
+                }
+            }
+            if (!ps.allowedHidLower.empty()) {
+                claimedHidPaths.insert(ps.allowedHidLower);
+            }
+        }
+    }
+
+    // Phase 1: Prepare ALL players' NTFS workspaces, ColdClient/SteamEmu, and config patches in PARALLEL!
+    report("Preparando " + std::to_string(players.size()) + " instancias em paralelo (NTFS + Steam LAN)...", 0.15f);
+
+    auto prepare_one = [&](PreparedSlot& ps) {
+        std::string localErr;
+        if (!WorkspaceBuilder::build_instance_workspace(
+                game.installDir, game.executablePath, profile, settings.customInstanceRoot,
+                ps.slot.playerIndex, ps.workspace, &localErr)) {
+            ps.err = "Workspace build failed (" + ps.slot.nickname + "): " + localErr;
+            return;
+        }
+
+        ps.emuDeploy.ok = true;
+        if (profile.steamEmu.enabled) {
+            ps.emuDeploy = SteamEmuManager::deploy_for_instance(
+                effectiveSettings, profile, ps.workspace, game.steamAppId,
+                ps.slot.playerIndex, ps.slot.nickname, ps.steamId);
+            if (!ps.emuDeploy.ok) {
+                ps.err = "Steam LAN deploy failed (" + ps.slot.nickname + "): " + ps.emuDeploy.error;
+                return;
+            }
+        }
+
+        PatchScopeDirs scopeDirs{
+            ps.workspace.gameLinkDir,
+            ps.workspace.appDataDir,
+            ps.workspace.localAppDataDir,
+            ps.workspace.localAppDataLowDir,
+            ps.workspace.documentsDir,
+        };
+        ConfigPatcher::seed_isolated_files(profile, scopeDirs);
+
+        TemplateVars tv;
+        tv.width       = ps.slot.targetRect.width;
+        tv.height      = ps.slot.targetRect.height;
+        tv.x           = ps.slot.targetRect.x;
+        tv.y           = ps.slot.targetRect.y;
+        tv.playerIndex = ps.slot.playerIndex;
+        tv.playerName  = ps.slot.nickname;
+        tv.steamId     = ps.steamId;
+        tv.instanceDir = wide_to_utf8(ps.workspace.gameLinkDir.wstring());
+        tv.saveDir     = wide_to_utf8(ps.workspace.profileDir.wstring());
+
+        if (!ConfigPatcher::apply_profile_patches(profile, scopeDirs, tv, journal_, &localErr)) {
+            ps.err = "Config patch failed (" + ps.slot.nickname + "): " + localErr;
+            return;
+        }
+
+        ps.createFlags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+        if (profile.steamEmu.enabled && ps.emuDeploy.effectiveAppId != 0) {
+            const std::wstring appIdW = std::to_wstring(ps.emuDeploy.effectiveAppId);
+            std::map<std::wstring, std::wstring> envOverrides{
+                {L"SteamAppId",         appIdW},
+                {L"SteamGameId",        appIdW},
+                {L"SteamOverlayGameId", appIdW},
+                {L"SteamClientLaunch",  L"1"},
+                {L"SteamEnv",           L"1"},
+            };
+            ps.childEnvBlock = build_child_environment_block(envOverrides);
+            ps.createFlags  |= CREATE_UNICODE_ENVIRONMENT;
+        } else if (ps.workspace.inPlace && game.steamAppId != 0) {
+            // Documented Steamworks AppID env vars for real Steam client (no ColdClient HKCU hijack)
+            const std::wstring appIdW = std::to_wstring(game.steamAppId);
+            std::map<std::wstring, std::wstring> envOverrides{
+                {L"SteamAppId",  appIdW},
+                {L"SteamGameId", appIdW},
+            };
+            ps.childEnvBlock = build_child_environment_block(envOverrides);
+            ps.createFlags  |= CREATE_UNICODE_ENVIRONMENT;
+        }
+
+        ps.cmdLine = quote_arg(ps.workspace.executablePath.wstring());
+        for (const auto& arg : profile.launchArgs) {
+            ps.cmdLine += L" " + quote_arg(utf8_to_wide(expand_template_string(arg, tv)));
+        }
+        ps.ok = true;
+    };
+
+    if (prepared.size() > 1) {
+        std::vector<std::thread> prepThreads;
+        prepThreads.reserve(prepared.size());
+        for (auto& ps : prepared) {
+            prepThreads.emplace_back(prepare_one, std::ref(ps));
+        }
+        for (auto& t : prepThreads) {
+            if (t.joinable()) t.join();
+        }
+    } else {
+        prepare_one(prepared[0]);
+    }
+
+    for (auto& ps : prepared) {
+        if (!ps.ok) {
+            Logger::instance().error("Session", ps.err);
+            if (outErr) *outErr = ps.err;
+            // Register any partially built workspaces so stop_session cleans them up cleanly
+            for (auto& anyPs : prepared) {
+                if (!anyPs.workspace.rootDir.empty()) {
+                    ActiveInstance tmp;
+                    tmp.slot      = anyPs.slot;
+                    tmp.workspace = std::move(anyPs.workspace);
+                    instances_.push_back(std::move(tmp));
+                }
+            }
+            stop_session();
+            return false;
+        }
+    }
+
+    // Phase 2: Create all processes SUSPENDED + Shared Memory (IPC v7) + inject hooks
+    report("Injetando hooks nas " + std::to_string(players.size()) + " instancias...", 0.65f);
+    std::vector<HANDLE> suspendedThreads;
+    suspendedThreads.reserve(prepared.size());
+
+    auto close_pending_threads = [&]() {
+        for (HANDLE ht : suspendedThreads) {
+            if (ht) CloseHandle(ht);
+        }
+        suspendedThreads.clear();
+    };
+
+    for (size_t i = 0; i < prepared.size(); ++i) {
+        auto& ps = prepared[i];
+        ActiveInstance inst;
+        inst.slot      = ps.slot;
+        inst.workspace = std::move(ps.workspace);
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        const std::wstring workDir = inst.workspace.executablePath.parent_path().wstring();
+
+        std::vector<wchar_t> cmdBuf(ps.cmdLine.begin(), ps.cmdLine.end());
+        cmdBuf.push_back(L'\0');
+
+        const BOOL launched = CreateProcessW(
+            inst.workspace.executablePath.c_str(),
+            cmdBuf.data(),
+            nullptr, nullptr, FALSE,
+            ps.createFlags,
+            ps.childEnvBlock.empty() ? nullptr : ps.childEnvBlock.data(),
+            workDir.c_str(),
+            &si, &pi);
+
+        if (!launched) {
+            const std::string err = "CreateProcessW failed for P" + std::to_string(ps.slot.playerIndex + 1) +
+                                    ": " + format_win32_error(GetLastError());
+            Logger::instance().error("Session", err);
+            if (outErr) *outErr = err;
+            close_pending_threads();
+            instances_.push_back(std::move(inst));
+            stop_session();
+            return false;
+        }
+
+        if (hJob_) {
+            AssignProcessToJobObject(hJob_, pi.hProcess);
+        }
+
+        inst.pid      = pi.dwProcessId;
+        inst.hProcess = pi.hProcess;
+        inst.alive    = true;
+
+        // Shared Memory HookConfig (IPC v7) BEFORE injecting DLL
+        const std::wstring shmName = make_shared_mem_name(inst.pid);
+        inst.hSharedMem = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(HookConfig), shmName.c_str());
+        if (inst.hSharedMem) {
+            inst.sharedCfg = reinterpret_cast<HookConfig*>(
+                MapViewOfFile(inst.hSharedMem, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(HookConfig)));
+            if (inst.sharedCfg) {
+                std::memset(static_cast<void*>(inst.sharedCfg), 0, sizeof(HookConfig));
+                inst.sharedCfg->magic              = kIpcMagic;
+                inst.sharedCfg->version            = kIpcVersion;
+                inst.sharedCfg->structSize         = sizeof(HookConfig);
+                inst.sharedCfg->flags              = build_hook_flags(profile, ps.slot, ps.emuDeploy.usedColdClient, !photonTargetIp.empty());
+                inst.sharedCfg->hostPid            = GetCurrentProcessId();
+                inst.sharedCfg->targetPid          = inst.pid;
+                inst.sharedCfg->playerIndex        = ps.slot.playerIndex;
+                inst.sharedCfg->playerCount        = static_cast<int32_t>(players.size());
+                inst.sharedCfg->assignedXInputSlot = ps.slot.xinputSlot;
+                inst.sharedCfg->stripBorders       = profile.hooks.stripBorders ? 1u : 0u;
+                inst.sharedCfg->coverTaskbar       = coverTaskbar ? 1u : 0u;
+                inst.sharedCfg->topmostEnabled     = coverTaskbar ? 1 : 0;
+                inst.sharedCfg->allowedVid         = ps.allowedVid;
+                inst.sharedCfg->allowedPid         = ps.allowedPid;
+                inst.sharedCfg->steamAppId         = ps.emuDeploy.effectiveAppId;
+                write_live_target_rect(inst.sharedCfg, active_rect_for(inst.slot));
+
+                if (is_gamepad_input_slot(ps.slot.xinputSlot) && !ps.allowedHidLower.empty()) {
+                    safe_wcscpy(inst.sharedCfg->allowedHidPath, kMaxHidPathBuf, ps.allowedHidLower);
+                }
+
+                uint32_t blkIdx = 0;
+                for (const auto& gp : allConnectedGamepads) {
+                    if (blkIdx >= kMaxBlockedHids) break;
+                    const std::wstring gpLower = to_lower_wide(gp.devicePath);
+                    if (is_gamepad_input_slot(ps.slot.xinputSlot) && !ps.allowedHidLower.empty() && gpLower == ps.allowedHidLower) {
+                        continue;
+                    }
+                    safe_wcscpy(inst.sharedCfg->blockedHidPaths[blkIdx++], kMaxHidPathBuf, gpLower);
+                }
+                inst.sharedCfg->blockedHidCount = blkIdx;
+
+                safe_wcscpy(inst.sharedCfg->redirectAppData,         kMaxPathBuf, inst.workspace.appDataDir.wstring());
+                safe_wcscpy(inst.sharedCfg->redirectLocalAppData,    kMaxPathBuf, inst.workspace.localAppDataDir.wstring());
+                safe_wcscpy(inst.sharedCfg->redirectLocalAppDataLow, kMaxPathBuf, inst.workspace.localAppDataLowDir.wstring());
+                safe_wcscpy(inst.sharedCfg->redirectDocuments,       kMaxPathBuf, inst.workspace.documentsDir.wstring());
+
+                if (ps.emuDeploy.usedColdClient) {
+                    safe_wcscpy(inst.sharedCfg->steamClientDll64, kMaxPathBuf, ps.emuDeploy.deployedClient64.wstring());
+                    safe_wcscpy(inst.sharedCfg->steamClientDll32, kMaxPathBuf, ps.emuDeploy.deployedClient32.wstring());
+                    safe_wcscpy(inst.sharedCfg->steamPathDir,     kMaxPathBuf, inst.workspace.gameLinkDir.wstring());
+                    safe_wcscpy(inst.sharedCfg->steamExePath,     kMaxPathBuf, inst.workspace.executablePath.wstring());
+                }
+
+                safe_wcscpy(inst.sharedCfg->audioDeviceId,           256,         ps.slot.audioDeviceId);
+                if (!photonTargetIp.empty()) {
+                    std::strncpy(inst.sharedCfg->photonTargetIp, photonTargetIp.c_str(), sizeof(inst.sharedCfg->photonTargetIp) - 1);
+                    inst.sharedCfg->photonTargetIp[sizeof(inst.sharedCfg->photonTargetIp) - 1] = '\0';
+                }
+                uint32_t relayIdx = 0;
+                for (const auto& peerIp : effectiveSettings.remotePeerIps) {
+                    if (relayIdx >= kMaxLanRelayPeers) break;
+                    in_addr ad{};
+                    if (inet_pton(AF_INET, peerIp.c_str(), &ad) == 1 && ad.s_addr != 0) {
+                        inst.sharedCfg->lanRelayPeerIpsNet[relayIdx++] = ad.s_addr;
+                    }
+                }
+                inst.sharedCfg->lanRelayPeerCount    = relayIdx;
+                inst.sharedCfg->directTunnelCtrlPort = directCtrlPort;
+                inst.sharedCfg->steamListenPort      = profile.steamEmu.enabled
+                                                           ? (profile.steamEmu.listenPortBase ? profile.steamEmu.listenPortBase : 47584u)
+                                                           : 0u;
+                const uint32_t loopOctet = static_cast<uint32_t>(std::clamp(ps.slot.playerIndex + 1, 1, 31));
+                inst.sharedCfg->virtualLoopbackIpNet = htonl(0x7F000000u | loopOctet);  // 127.0.0.1 .. 127.0.0.31
+                safe_wcscpy(inst.sharedCfg->logDir,                  kMaxPathBuf, sessionLogDir_.wstring());
+                safe_wcscpy(inst.sharedCfg->instanceName,            64,          utf8_to_wide(ps.slot.nickname));
+                safe_wcscpy(inst.sharedCfg->gameProfileId,           64,          profileIdW);
+            }
+        }
+
+        if (canInject64 && inst.sharedCfg) {
+            std::string injErr;
+            if (inject_hook_dll_suspended(pi.hProcess, inst.pid, hookDllPath, inst.sharedCfg, &injErr)) {
+                inst.hookInjected = true;
+            } else {
+                Logger::instance().warn("Session", "Hook injection failed for P" + std::to_string(ps.slot.playerIndex + 1) +
+                                                   ": " + injErr);
+            }
+        }
+
+        Logger::instance().info(
+            "Session",
+            "Prepared " + ps.slot.nickname + " (PID=" + std::to_string(inst.pid) +
+                ", SteamID=" + std::to_string(ps.steamId) +
+                ", ColdClient=" + (ps.emuDeploy.usedColdClient ? "ON" : "OFF") +
+                ", XInputSlot=" + std::to_string(ps.slot.xinputSlot) +
+                ", BlockedHIDs=" + std::to_string(inst.sharedCfg ? inst.sharedCfg->blockedHidCount : 0u) +
+                ", Rect=" + std::to_string(ps.slot.targetRect.width) + "x" +
+                std::to_string(ps.slot.targetRect.height) + "@" +
+                std::to_string(ps.slot.targetRect.x) + "," + std::to_string(ps.slot.targetRect.y) + ").");
+
+        instances_.push_back(std::move(inst));
+
+        if (doSimultaneous) {
+            suspendedThreads.push_back(pi.hThread);
+        } else {
+            ResumeThread(pi.hThread);
+            CloseHandle(pi.hThread);
+            if (i + 1 < prepared.size() && profile.launchDelayMs > 0) {
+                report("Aguardando estabilizacao antes do proximo jogador...",
+                       0.65f + 0.30f * static_cast<float>(i + 1) / static_cast<float>(prepared.size()));
+                Sleep(static_cast<DWORD>(std::clamp(profile.launchDelayMs, 200, 15000)));
+            }
+        }
+    }
+
+    // Phase 3: Simultaneous burst release of ALL split-screen instances (tiny 80ms stagger eliminates microsecond
+    // D3D shader cache / gbe_fork UDP port-step bind races while staying visually simultaneous)!
+    if (doSimultaneous && !suspendedThreads.empty()) {
+        report("Abrindo todas as " + std::to_string(suspendedThreads.size()) + " telas simultaneamente...", 0.94f);
+        const uint64_t tResume = GetTickCount64();
+        for (size_t i = 0; i < suspendedThreads.size(); ++i) {
+            ResumeThread(suspendedThreads[i]);
+            CloseHandle(suspendedThreads[i]);
+            if (i + 1 < suspendedThreads.size()) {
+                Sleep(80);
+            }
+        }
+        suspendedThreads.clear();
+        Logger::instance().info(
+            "Session",
+            "Simultaneous launch: resumed " + std::to_string(instances_.size()) +
+                " instances in " + std::to_string(GetTickCount64() - tResume) +
+                " ms (total prep+launch=" + std::to_string(GetTickCount64() - tLaunchBegin) + " ms).");
+    }
+
+    report("Sessao iniciada com sucesso.", 1.0f);
+    running_          = true;
+    sessionStartTick_ = GetTickCount64();
+    lastEnforceTick_  = 0;
+    return true;
+}
+
+SharedRect SessionManager::active_rect_for(const PlayerSlotConfig& slot) const {
+    if (!aspectToggled_) {
+        return slot.targetRect;
+    }
+    const bool startedFull =
+        slot.fullSlotRect.valid() &&
+        slot.targetRect.width == slot.fullSlotRect.width &&
+        slot.targetRect.height == slot.fullSlotRect.height;
+    if (startedFull) {
+        return slot.safeMenuRect.valid() ? slot.safeMenuRect : slot.targetRect;
+    }
+    return slot.fullSlotRect.valid() ? slot.fullSlotRect : slot.targetRect;
+}
+
+void SessionManager::attach_ui_thread_hooks(HWND hostHwnd, const AppSettings& settings) {
+    hostHwnd_ = hostHwnd;
+    if (!running_) return;
+    windowMgr_.create_backdrops(backdropMonitors_, topmostActive_);
+    backdropShown_ = false;
+    if (useGuardian_) {
+        windowMgr_.start_guardian();
+    }
+    if (hostHwnd_) {
+        windowMgr_.register_session_hotkeys(
+            hostHwnd_, settings.repositionMod, settings.repositionVk, settings.stopAllMod, settings.stopAllVk);
+    }
+}
+
+void SessionManager::detach_ui_thread_hooks(HWND hostHwnd) {
+    windowMgr_.stop_guardian();
+    windowMgr_.clear_managed_windows();
+    windowMgr_.destroy_backdrops();
+    backdropShown_ = false;
+    HWND h = hostHwnd ? hostHwnd : hostHwnd_;
+    if (h) {
+        windowMgr_.unregister_session_hotkeys(h);
+    }
+}
+
+void SessionManager::tick() {
+    if (!running_) return;
+
+    bool anyAlive = false;
+    bool managedChanged = false;
+    std::vector<ManagedWindow> managedList;
+    std::vector<HWND> gameHwnds;
+
+    for (auto& inst : instances_) {
+        if (inst.alive && inst.hProcess) {
+            const DWORD wait = WaitForSingleObject(inst.hProcess, 0);
+            if (wait == WAIT_OBJECT_0) {
+                DWORD exitCode = 0;
+                GetExitCodeProcess(inst.hProcess, &exitCode);
+                inst.alive = false;
+                Logger::instance().info(
+                    "Session",
+                    inst.slot.nickname + " (PID=" + std::to_string(inst.pid) +
+                        ") exited with code " + std::to_string(exitCode) + ".");
+                if (exitCode == 51u) {
+                    Logger::instance().warn(
+                        "Session",
+                        "Exit code 51 (SteamStub Application load error 3:0000065432): este jogo usa protecao SteamStub (.bind). "
+                        "Desative 'Emulador Steam LAN', ative 'Executar na pasta original (in-place)' e mantenha a Steam real aberta e logada.");
+                }
+            } else {
+                anyAlive = true;
+            }
+        }
+
+        if (!inst.alive) continue;
+
+        const uint64_t tickNow = GetTickCount64();
+        const bool inStartupBurst = (tickNow - sessionStartTick_ < 12000ULL);
+        const bool haveLiveVisibleHwnd = (inst.hwnd && IsWindow(inst.hwnd) && IsWindowVisible(inst.hwnd));
+        HWND candidate = inst.hwnd;
+        // Fast probe during first 12s (when games swap splash/GLFW/Unity windows), low-frequency after settled!
+        const uint64_t probeInterval = inStartupBurst ? 500ULL : 3500ULL;
+        if (!haveLiveVisibleHwnd || (tickNow - inst.lastWindowProbeTick >= probeInterval)) {
+            inst.lastWindowProbeTick = tickNow;
+            HWND probed = WindowManager::find_main_window_for_pid(inst.pid);
+            if (!probed && inst.sharedCfg) {
+                const LONGLONG rawHwnd = InterlockedCompareExchange64(&inst.sharedCfg->mainHwnd, 0, 0);
+                HWND hRaw = reinterpret_cast<HWND>(rawHwnd);
+                if (hRaw && IsWindow(hRaw) && IsWindowVisible(hRaw)) {
+                    probed = hRaw;
+                }
+            }
+            if (probed) candidate = probed;
+        }
+        if (candidate && candidate != inst.hwnd) {
+            inst.hwnd = candidate;
+            inst.layoutApplied = false;
+            managedChanged = true;
+            Logger::instance().info(
+                "Window",
+                "Attached main window for " + inst.slot.nickname + " (PID=" + std::to_string(inst.pid) + ").");
+        }
+
+        if (inst.hwnd && IsWindow(inst.hwnd)) {
+            const SharedRect activeRect = active_rect_for(inst.slot);
+            const bool strip = inst.sharedCfg ? (inst.sharedCfg->stripBorders != 0) : true;
+            if (!minimized_ && !inst.layoutApplied) {
+                WindowManager::apply_window_layout(inst.hwnd, activeRect, strip, topmostActive_);
+                WindowManager::send_fake_focus_wakeup(inst.hwnd);
+                inst.layoutApplied = true;
+                managedChanged = true;
+            }
+            managedList.push_back(ManagedWindow{inst.pid, inst.hwnd, activeRect, strip, topmostActive_});
+            gameHwnds.push_back(inst.hwnd);
+        }
+    }
+
+    if (managedChanged) {
+        windowMgr_.set_managed_windows(managedList);
+    }
+
+    const bool hostFocused = (hostHwnd_ && GetForegroundWindow() == hostHwnd_);
+    const bool wantBackdrop = (!minimized_ && !hostFocused && topmostActive_ && !gameHwnds.empty());
+    if (managedChanged || wantBackdrop != backdropShown_) {
+        windowMgr_.update_backdrops_zorder(gameHwnds, wantBackdrop, topmostActive_);
+        backdropShown_ = wantBackdrop;
+    }
+
+    const uint64_t now = GetTickCount64();
+    const uint64_t enforceInterval = (now - sessionStartTick_ < 12000ULL) ? 400ULL : 1200ULL;
+    if (!minimized_ && useGuardian_ && now - lastEnforceTick_ >= enforceInterval) {
+        lastEnforceTick_ = now;
+        bool anyRepositioned = false;
+        for (const auto& mw : managedList) {
+            RECT r{};
+            const bool isTopmost = (GetWindowLongPtrW(mw.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            const bool needTopmostFix = (!hostFocused && topmostActive_ && !isTopmost);
+            if (GetWindowRect(mw.hwnd, &r)) {
+                const int w = r.right - r.left;
+                const int h = r.bottom - r.top;
+                const bool drifted =
+                    std::abs(r.left - mw.targetRect.x) > 4 ||
+                    std::abs(r.top - mw.targetRect.y) > 4 ||
+                    std::abs(w - mw.targetRect.width) > 4 ||
+                    std::abs(h - mw.targetRect.height) > 4;
+                if (drifted || needTopmostFix) {
+                    WindowManager::apply_window_layout(mw.hwnd, mw.targetRect, mw.stripBorders, topmostActive_ && !hostFocused);
+                    anyRepositioned = true;
+                }
+            }
+        }
+        if (anyRepositioned && wantBackdrop) {
+            windowMgr_.update_backdrops_zorder(gameHwnds, true, topmostActive_);
+        }
+    }
+
+    if (!anyAlive && !instances_.empty()) {
+        Logger::instance().info("Session", "All game instances exited; restoring backups and cleaning up.");
+        windowMgr_.destroy_backdrops();
+        backdropShown_ = false;
+        stop_session();
+    }
+}
+
+void SessionManager::reposition_all() {
+    if (!running_) return;
+    if (minimized_) {
+        minimized_ = false;
+        windowMgr_.set_guardian_paused(false);
+    }
+    Logger::instance().info("Window", "Repositioning all active split-screen instances & re-asserting Fake Focus.");
+    std::vector<ManagedWindow> managedList;
+    std::vector<HWND> gameHwnds;
+    for (auto& inst : instances_) {
+        if (!inst.alive) continue;
+        HWND h = WindowManager::find_main_window_for_pid(inst.pid);
+        if (h) inst.hwnd = h;
+        const SharedRect activeRect = active_rect_for(inst.slot);
+        if (inst.sharedCfg) {
+            InterlockedExchange(&inst.sharedCfg->minimized, 0);
+            write_live_target_rect(inst.sharedCfg, activeRect);
+            InterlockedExchange(&inst.sharedCfg->topmostEnabled, topmostActive_ ? 1 : 0);
+        }
+        if (inst.hwnd && IsWindow(inst.hwnd)) {
+            if (IsIconic(inst.hwnd)) {
+                ShowWindow(inst.hwnd, SW_RESTORE);
+            }
+            const bool strip = inst.sharedCfg ? (inst.sharedCfg->stripBorders != 0) : true;
+            WindowManager::apply_window_layout(inst.hwnd, activeRect, strip, topmostActive_);
+            WindowManager::send_fake_focus_wakeup(inst.hwnd);
+            inst.layoutApplied = true;
+            managedList.push_back(ManagedWindow{inst.pid, inst.hwnd, activeRect, strip, topmostActive_});
+            gameHwnds.push_back(inst.hwnd);
+        }
+    }
+    windowMgr_.set_managed_windows(managedList);
+    const bool showBd = topmostActive_ && !gameHwnds.empty();
+    windowMgr_.update_backdrops_zorder(gameHwnds, showBd, topmostActive_);
+    backdropShown_ = showBd;
+}
+
+void SessionManager::toggle_minimize_all() {
+    if (!running_) return;
+    minimized_ = !minimized_;
+    if (minimized_) {
+        windowMgr_.set_guardian_paused(true);
+        windowMgr_.update_backdrops_zorder({}, false, false);
+        backdropShown_ = false;
+        ClipCursor(nullptr);
+        for (auto& inst : instances_) {
+            if (!inst.alive) continue;
+            if (inst.sharedCfg) {
+                InterlockedExchange(&inst.sharedCfg->minimized, 1);
+            }
+            if (inst.hwnd && IsWindow(inst.hwnd)) {
+                SetWindowPos(inst.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                ShowWindow(inst.hwnd, SW_MINIMIZE);
+            }
+        }
+        Logger::instance().info("Window", "Minimized all split-screen windows (Ctrl+Down). Press Ctrl+Down again to restore.");
+    } else {
+        Logger::instance().info("Window", "Restoring all split-screen windows (Ctrl+Down).");
+        reposition_all();
+    }
+}
+
+void SessionManager::toggle_topmost() {
+    if (!running_) return;
+    topmostActive_ = !topmostActive_;
+    Logger::instance().info("Window", std::string("Toggled Topmost (Hide Taskbar): ") + (topmostActive_ ? "ON" : "OFF"));
+    reposition_all();
+}
+
+void SessionManager::toggle_menu_aspect_mode() {
+    if (!running_) return;
+    aspectToggled_ = !aspectToggled_;
+    Logger::instance().info(
+        "Window",
+        std::string("Toggled live Aspect Fit mode (Ctrl+M): ") +
+            (aspectToggled_ ? "Alternate (Full <-> 16:9)" : "Primary"));
+    reposition_all();
+}
+
+void SessionManager::toggle_kbm_unlock() {
+    if (!running_) return;
+    kbmUnlocked_ = !kbmUnlocked_;
+    for (auto& inst : instances_) {
+        if (inst.sharedCfg) {
+            InterlockedExchange(&inst.sharedCfg->kbmUnlocked, kbmUnlocked_ ? 1 : 0);
+        }
+    }
+    if (kbmUnlocked_) {
+        ClipCursor(nullptr);  // Release any active cursor clip so mouse moves freely between split screens
+    }
+    Logger::instance().info(
+        "Input",
+        std::string("Toggled live Keyboard/Mouse Unlock (Ctrl+Home): ") +
+            (kbmUnlocked_ ? "UNLOCKED (click any screen to type codes/chat)" : "LOCKED (gamepad isolation active)"));
+}
+
+void SessionManager::cleanup_instance_handles(ActiveInstance& inst) {
+    if (inst.sharedCfg) {
+        UnmapViewOfFile(inst.sharedCfg);
+        inst.sharedCfg = nullptr;
+    }
+    if (inst.hSharedMem) {
+        CloseHandle(inst.hSharedMem);
+        inst.hSharedMem = nullptr;
+    }
+    if (inst.hProcess) {
+        CloseHandle(inst.hProcess);
+        inst.hProcess = nullptr;
+    }
+}
+
+void SessionManager::stop_session() {
+    Logger::instance().info("Session", "Stopping session and restoring state...");
+    minimized_ = false;
+    windowMgr_.set_guardian_paused(false);
+    photonServer_.stop();
+    windowMgr_.stop_guardian();
+    windowMgr_.clear_managed_windows();
+    if (hostHwnd_) {
+        windowMgr_.unregister_session_hotkeys(hostHwnd_);
+    }
+
+    std::vector<HANDLE> runningProcs;
+    for (auto& inst : instances_) {
+        if (inst.sharedCfg) {
+            InterlockedExchange(&inst.sharedCfg->shutdownRequested, 1);
+        }
+        if (inst.alive && inst.hwnd && IsWindow(inst.hwnd)) {
+            PostMessageW(inst.hwnd, WM_CLOSE, 0, 0);
+        }
+        if (inst.alive && inst.hProcess) {
+            runningProcs.push_back(inst.hProcess);
+        }
+    }
+
+    if (!runningProcs.empty()) {
+        WaitForMultipleObjects(static_cast<DWORD>(runningProcs.size()), runningProcs.data(), TRUE, 3500);
+    }
+    if (hJob_) {
+        TerminateJobObject(hJob_, 0);
+        CloseHandle(hJob_);
+        hJob_ = nullptr;
+    }
+
+    for (auto& inst : instances_) {
+        if (inst.hProcess) {
+            WaitForSingleObject(inst.hProcess, 2500);
+        }
+        cleanup_instance_handles(inst);
+    }
+
+    for (auto& inst : instances_) {
+        std::string err;
+        if (!WorkspaceBuilder::cleanup_workspace(inst.workspace, keepSaves_, &err)) {
+            Logger::instance().warn("Workspace", "Cleanup warning for " + inst.slot.nickname + ": " + err);
+        }
+    }
+    instances_.clear();
+
+    std::string restErr;
+    if (!journal_.restore_all(&restErr)) {
+        Logger::instance().error("Backup", "Restore issue: " + restErr);
+    } else {
+        Logger::instance().info("Backup", "Session backup journal restored cleanly.");
+    }
+
+    running_ = false;
+    Logger::instance().info("Session", "Session stopped cleanly.");
+}
+
+std::vector<InstanceTelemetry> SessionManager::get_telemetry() const {
+    std::vector<InstanceTelemetry> out;
+    out.reserve(instances_.size());
+    for (const auto& inst : instances_) {
+        InstanceTelemetry t;
+        t.playerIndex  = inst.slot.playerIndex;
+        t.nickname     = inst.slot.nickname;
+        t.pid          = inst.pid;
+        t.alive        = inst.alive;
+        t.hookInjected = inst.hookInjected;
+        t.windowFound  = (inst.hwnd != nullptr && IsWindow(inst.hwnd));
+        if (inst.sharedCfg) {
+            t.activeHooks       = static_cast<uint32_t>(InterlockedCompareExchange(&inst.sharedCfg->activeHooksMask, 0, 0));
+            t.xinputCalls       = InterlockedCompareExchange(&inst.sharedCfg->xinputCallsCount, 0, 0);
+            t.rawInputDrops     = InterlockedCompareExchange(&inst.sharedCfg->rawInputDroppedCount, 0, 0);
+            t.winrtBlocks       = InterlockedCompareExchange(&inst.sharedCfg->winrtBlockedCount, 0, 0);
+            t.dinputFilters     = InterlockedCompareExchange(&inst.sharedCfg->dinputFilteredCount, 0, 0);
+            t.focusSpoofs       = InterlockedCompareExchange(&inst.sharedCfg->focusSpoofCount, 0, 0);
+            t.wndProcBlocks     = InterlockedCompareExchange(&inst.sharedCfg->wndProcFocusBlocks, 0, 0);
+            t.pathRedirects     = InterlockedCompareExchange(&inst.sharedCfg->pathRedirectCount, 0, 0);
+            t.audioRoutes       = InterlockedCompareExchange(&inst.sharedCfg->audioRouteCount, 0, 0);
+            t.steamRegRedirects    = InterlockedCompareExchange(&inst.sharedCfg->steamRegRedirects, 0, 0);
+            t.displaySpoofs        = InterlockedCompareExchange(&inst.sharedCfg->displaySpoofCount, 0, 0);
+            t.photonDnsRedirects   = InterlockedCompareExchange(&inst.sharedCfg->photonDnsRedirects, 0, 0);
+            t.mutexIsolations      = InterlockedCompareExchange(&inst.sharedCfg->mutexIsolations, 0, 0);
+            t.gameRegRedirects     = InterlockedCompareExchange(&inst.sharedCfg->gameRegRedirects, 0, 0);
+            t.dxgiFullscreenBlocks = InterlockedCompareExchange(&inst.sharedCfg->dxgiFullscreenBlocks, 0, 0);
+            t.lanReuseAddrFixes    = InterlockedCompareExchange(&inst.sharedCfg->lanReuseAddrFixes, 0, 0);
+            t.lanBroadcastRelays   = InterlockedCompareExchange(&inst.sharedCfg->lanBroadcastRelays, 0, 0);
+            t.virtualIpBinds       = InterlockedCompareExchange(&inst.sharedCfg->virtualIpBinds, 0, 0);
+            t.identitySpoofs       = InterlockedCompareExchange(&inst.sharedCfg->identitySpoofs, 0, 0);
+        }
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+}  // namespace sf
