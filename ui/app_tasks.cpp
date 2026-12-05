@@ -1,0 +1,481 @@
+// Tarefas em segundo plano: inicialização/rescan, arte da Steam, preflight, iniciar/parar sessão e aplicação dos resultados na UI.
+#include "ui/app_ui_internal.hpp"
+
+namespace sf {
+
+using namespace ui_detail;
+
+void SplitForgeApp::begin_async_startup(bool isRescan) {
+    if (startupInProgress_.exchange(true)) return;
+    if (startupThread_.joinable()) startupThread_.join();
+    startupReadyToApply_.store(false);
+
+    {
+        std::lock_guard<std::mutex> lock(asyncMu_);
+        startupStageText_ = isRescan ? "Atualizando biblioteca e dispositivos..." : "Verificando backups e configuracoes...";
+        startupProgress_  = 0.12f;
+    }
+
+    const fs::path exeDirCopy       = exeDir_;
+    const fs::path appDataDirCopy   = appDataDir_;
+    const fs::path settingsPathCopy = settingsPath_;
+
+    startupThread_ = std::thread([this, isRescan, exeDirCopy, appDataDirCopy, settingsPathCopy]() {
+        const uint64_t tBootStart = GetTickCount64();
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        StartupPayload payload;
+
+        auto set_progress = [&](const std::string& txt, float p) {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            startupStageText_ = txt;
+            startupProgress_  = p;
+        };
+
+        if (!isRescan) {
+            payload.recoveredBackups = BackupJournal::recover_pending_journals(appDataDirCopy / L"backups");
+        }
+
+        set_progress("Carregando perfis e biblioteca...", 0.30f);
+        GameLibrary libLocal;
+        libLocal.load_settings(settingsPathCopy, payload.settings);
+
+        ProfileManager pmLocal;
+        payload.profiles = pmLocal.load_all_profiles({
+            exeDirCopy / L"profiles",
+            appDataDirCopy / L"profiles",
+        });
+
+        set_progress("Detectando controles, monitores e rede...", 0.55f);
+        payload.monitors        = WindowManager::enumerate_monitors();
+        DeviceManager dmLocal;
+        payload.audioDevices    = dmLocal.enumerate_audio_outputs();
+        payload.hidGamepads     = dmLocal.enumerate_hid_gamepads();
+        payload.xinputSlots     = dmLocal.poll_xinput_slots();
+        payload.networkAdapters = LanNetwork::enumerate_ipv4_adapters();
+
+        set_progress(isRescan ? "Reescaneando biblioteca de jogos..." : "Carregando biblioteca de jogos...", 0.78f);
+        payload.games = libLocal.scan_all_games(payload.settings, {}, isRescan);
+        for (auto& g : payload.games) {
+            if (const auto* matched = ProfileManager::match_profile(payload.profiles, g)) {
+                g.matchedProfileId = matched->id;
+            }
+        }
+
+        set_progress("Carregando capas...", 0.92f);
+        payload.steamCacheDirs = TextureManager::discover_steam_cache_dirs();
+        int heroesFound = 0, logosFound = 0, iconsFound = 0;
+        for (const auto& g : payload.games) {
+            bool hasSteamIco = false;
+            if (g.steamAppId != 0 && g.steamAppId != 480) {
+                auto art = TextureManager::find_steam_art(g.steamAppId, payload.steamCacheDirs);
+                if (!art.heroPath.empty()) ++heroesFound;
+                if (!art.logoPath.empty()) ++logosFound;
+                if (!art.iconPath.empty()) { ++iconsFound; hasSteamIco = true; }
+                if (!art.heroPath.empty() || !art.logoPath.empty() || !art.headerPath.empty() || !art.iconPath.empty()) {
+                    payload.artByGameId[g.id] = std::move(art);
+                }
+            }
+            if (!hasSteamIco) {
+                // Resolve antes o exe do ícone FORA da thread de UI para o draw_sidebar() fazer ZERO I/O de disco por frame!
+                fs::path iconExe = find_preferred_icon_exe(g.installDir, g.executablePath);
+                payload.sidebarIconExeByGameId[g.id] = iconExe.empty() ? g.executablePath : std::move(iconExe);
+            }
+        }
+
+        Logger::instance().info(
+            "App",
+            std::string(isRescan ? "Rescan" : "Startup") + " finished in " +
+                std::to_string(GetTickCount64() - tBootStart) + " ms (art: " +
+                std::to_string(heroesFound) + " heroes, " + std::to_string(logosFound) +
+                " logos, " + std::to_string(iconsFound) + " Steam icons).");
+
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            pendingStartup_   = std::move(payload);
+            startupStageText_ = "Pronto.";
+            startupProgress_  = 1.0f;
+        }
+        startupReadyToApply_.store(true);
+        startupInProgress_.store(false);
+        CoUninitialize();
+    });
+}
+
+void SplitForgeApp::begin_async_art_fetch() {
+    struct MissingArtJob {
+        std::string  gameId;
+        uint32_t     steamAppId = 0;
+        GameArtPaths currentArt;
+    };
+    std::vector<MissingArtJob> jobs;
+    for (const auto& g : games_) {
+        if (g.steamAppId == 0 || g.steamAppId == 480) continue;
+        GameArtPaths cur{};
+        if (auto it = artByGameId_.find(g.id); it != artByGameId_.end()) {
+            cur = it->second;
+        }
+        if (cur.heroPath.empty() || cur.logoPath.empty()) {
+            jobs.push_back({g.id, g.steamAppId, std::move(cur)});
+        }
+    }
+    if (jobs.empty()) return;
+
+    if (artFetchThread_.joinable()) artFetchThread_.join();
+    const fs::path cacheRoot = default_art_cache_dir();
+    artFetchThread_ = std::thread([this, jobs = std::move(jobs), cacheRoot]() mutable {
+        std::unordered_map<std::string, GameArtPaths> updated;
+        for (auto& job : jobs) {
+            if (stopRequested_.load()) break;
+            if (fetch_missing_steam_cdn_art(job.steamAppId, cacheRoot, job.currentArt, &stopRequested_)) {
+                Logger::instance().info("Art", "Cached official Steam artwork for external AppID " +
+                                                   std::to_string(job.steamAppId) + ".");
+                updated[job.gameId] = job.currentArt;
+            }
+        }
+        if (!updated.empty() && !stopRequested_.load()) {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            for (auto& [k, v] : updated) pendingArtUpdates_[k] = std::move(v);
+            artFetchReady_.store(true);
+        }
+    });
+}
+
+void SplitForgeApp::on_user_activity() {
+    lastActivityTick_ = GetTickCount64();
+}
+
+void SplitForgeApp::on_window_minimized(bool minimized) {
+    windowMinimized_ = minimized;
+    if (minimized) {
+        textures_.evict_large_textures();
+    } else {
+        lastActivityTick_ = GetTickCount64();
+    }
+}
+
+void SplitForgeApp::poll_background_tasks() {
+    poll_async_tasks();
+}
+
+void SplitForgeApp::tick_background_session() {
+    if (!sessionMgr_.is_running()) {
+        if (sessionWasRunning_) {
+            sessionWasRunning_ = false;
+            if (retrobatAutoExitAfterSession_) {
+                Logger::instance().info("RetroBat", "Session ended; returning cleanly to RetroBat.");
+                wantsExit_.store(true);
+            }
+        }
+        return;
+    }
+    sessionWasRunning_ = true;
+    if (busyOverlayActive_.load()) return;
+    const uint64_t now = GetTickCount64();
+    if (now - lastSessionTick_ >= 250) {
+        lastSessionTick_ = now;
+        sessionMgr_.tick();
+        if (!sessionMgr_.is_running() && sessionWasRunning_) {
+            sessionWasRunning_ = false;
+            if (retrobatAutoExitAfterSession_) {
+                Logger::instance().info("RetroBat", "All instances closed; returning cleanly to RetroBat.");
+                wantsExit_.store(true);
+            }
+        }
+    }
+}
+
+bool SplitForgeApp::needs_active_rendering() const {
+    if (windowMinimized_) return false;
+    if (!startupComplete_.load() || startupInProgress_.load() || busyOverlayActive_.load()) return true;
+    if (bindingPlayerIdx_ >= 0 || retrobatQuickMode_) return true;
+    const uint64_t now = GetTickCount64();
+    if (!toastMessage_.empty() && now < toastUntilTick_) return true;
+    if (now - lastActivityTick_ < 1200) return true;
+    return false;
+}
+
+LoadedTexture SplitForgeApp::get_game_sidebar_icon(const GameEntry& game) {
+    if (auto it = artByGameId_.find(game.id); it != artByGameId_.end() && !it->second.iconPath.empty()) {
+        LoadedTexture tex = textures_.get_or_load_image(it->second.iconPath, 64, 64, true);
+        if (tex.valid()) return tex;
+    }
+    if (auto it = sidebarIconExeByGameId_.find(game.id); it != sidebarIconExeByGameId_.end() && !it->second.empty()) {
+        LoadedTexture tex = textures_.get_or_load_exe_icon(it->second);
+        if (tex.valid()) return tex;
+    }
+    return textures_.get_or_load_exe_icon(game.executablePath);
+}
+
+void SplitForgeApp::begin_async_preflight() {
+    if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) {
+        preflight_ = PreflightReport{};
+        return;
+    }
+
+    const uint64_t gen   = ++preflightGen_;
+    const GameEntry game = games_[selectedGameIdx_];
+    const GameProfile prof = activeProfile_;
+    const AppSettings set  = settings_;
+    const fs::path dll     = hookDllPath_;
+    const int pCount       = playerCount_;
+
+    std::thread([this, gen, game, prof, set, dll, pCount]() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        PreflightReport rep = PreflightChecker::run_checks(game, prof, set, dll, pCount);
+        if (preflightGen_.load() == gen) {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            pendingPreflight_  = std::move(rep);
+            preflightReadyGen_ = gen;
+            preflightReady_.store(true);
+        }
+        CoUninitialize();
+    }).detach();
+}
+
+void SplitForgeApp::begin_async_launch() {
+    if (busyOverlayActive_.load() || sessionMgr_.is_running()) return;
+    if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) return;
+
+    if (sessionWorker_.joinable()) sessionWorker_.join();
+
+    // Atualiza os gamepads HID de forma síncrona (rápido, < 2ms) logo antes de criar o worker
+    hidGamepads_ = deviceMgr_.enumerate_hid_gamepads();
+
+    const GameEntry game       = games_[selectedGameIdx_];
+    const GameProfile prof     = activeProfile_;
+    const AppSettings set      = settings_;
+    const auto allGamepads     = hidGamepads_;
+    const bool coverTb         = coverTaskbar_;
+    const fs::path dllPath     = hookDllPath_;
+    const HWND hwndCopy        = hostHwnd_;
+    std::vector<PlayerSlotConfig> activeSlots(playerSlots_.begin(), playerSlots_.begin() + playerCount_);
+
+    {
+        std::lock_guard<std::mutex> lock(asyncMu_);
+        busyTitle_         = "Iniciando " + game.name;
+        busyStepText_      = "Preparando instancias...";
+        busyResultErr_.clear();
+        busyProgress_      = 0.05f;
+        busyTaskIsLaunch_  = true;
+        busyTaskSucceeded_ = false;
+    }
+    busyTaskFinished_.store(false);
+    busyOverlayActive_.store(true);
+
+    sessionWorker_ = std::thread([this, game, prof, set, activeSlots, allGamepads, coverTb, dllPath, hwndCopy]() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::string err;
+        const bool ok = sessionMgr_.start_session(
+            game, prof, set, activeSlots, allGamepads, coverTb, dllPath, hwndCopy, &err,
+            [this](const std::string& step, float frac) {
+                std::lock_guard<std::mutex> lock(asyncMu_);
+                busyStepText_ = step;
+                busyProgress_ = frac;
+            });
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            busyTaskSucceeded_ = ok;
+            busyResultErr_     = err;
+        }
+        busyTaskFinished_.store(true);
+        CoUninitialize();
+    });
+}
+
+void SplitForgeApp::begin_async_stop() {
+    if (busyOverlayActive_.load() || !sessionMgr_.is_running()) return;
+    if (sessionWorker_.joinable()) sessionWorker_.join();
+
+    // Desconecta o WinEventHook e as hotkeys com segurança na thread de UI ANTES de o worker encerrar os processos!
+    sessionMgr_.detach_ui_thread_hooks(hostHwnd_);
+
+    {
+        std::lock_guard<std::mutex> lock(asyncMu_);
+        busyTitle_         = "Encerrando sessao";
+        busyStepText_      = "Fechando instancias e restaurando backups...";
+        busyResultErr_.clear();
+        busyProgress_      = 0.45f;
+        busyTaskIsLaunch_  = false;
+        busyTaskSucceeded_ = true;
+    }
+    busyTaskFinished_.store(false);
+    busyOverlayActive_.store(true);
+
+    sessionWorker_ = std::thread([this]() {
+        sessionMgr_.stop_session();
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            busyStepText_      = "Backups restaurados com seguranca.";
+            busyProgress_      = 1.0f;
+            busyTaskSucceeded_ = true;
+        }
+        busyTaskFinished_.store(true);
+    });
+}
+
+void SplitForgeApp::poll_async_tasks() {
+    // 1. Aplica o resultado concluído da inicialização/nova varredura na thread de UI
+    if (startupReadyToApply_.exchange(false)) {
+        if (startupThread_.joinable()) startupThread_.join();
+        StartupPayload p;
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            p = std::move(pendingStartup_);
+        }
+
+        const std::string prevSelectedId =
+            (selectedGameIdx_ >= 0 && selectedGameIdx_ < static_cast<int>(games_.size()))
+                ? games_[selectedGameIdx_].id
+                : "";
+
+        settings_       = std::move(p.settings);
+        profiles_       = std::move(p.profiles);
+        games_          = std::move(p.games);
+        monitors_       = std::move(p.monitors);
+        audioDevices_   = std::move(p.audioDevices);
+        hidGamepads_     = std::move(p.hidGamepads);
+        xinputSlots_     = p.xinputSlots;
+        networkAdapters_ = std::move(p.networkAdapters);
+        steamCacheDirs_  = std::move(p.steamCacheDirs);
+        artByGameId_    = std::move(p.artByGameId);
+        sidebarIconExeByGameId_ = std::move(p.sidebarIconExeByGameId);
+        lastActivityTick_ = GetTickCount64();
+
+        copy_to_buf(coldClientPathBuf_, sizeof(coldClientPathBuf_), wide_to_utf8(settings_.coldClientDir.wstring()));
+        copy_to_buf(goldbergPathBuf_,   sizeof(goldbergPathBuf_),   wide_to_utf8(settings_.goldbergDir.wstring()));
+        copy_to_buf(instanceRootBuf_,   sizeof(instanceRootBuf_),   wide_to_utf8(settings_.customInstanceRoot.wstring()));
+        aspectFitMode_ = static_cast<AspectFitMode>(std::clamp(settings_.aspectFitMode, 0, 4));
+
+        if (primaryMonitorIdx_ >= static_cast<int>(monitors_.size())) primaryMonitorIdx_ = 0;
+        detectedRetroBatRoots_ = RetroBatSync::find_connected_retrobat_roots();
+
+        // Se foi aberto pelo RetroBat para um jogo específico, garante que ele exista em games_ e o seleciona!
+        int retrobatPick = -1;
+        if (retrobatReq_.active && retrobatReq_.entry.action == "launch_game") {
+            const std::string wantId  = retrobatReq_.entry.gameId;
+            const std::string wantExe = to_lower_ascii(wide_to_utf8(retrobatReq_.entry.executablePath.wstring()));
+            for (size_t i = 0; i < games_.size(); ++i) {
+                if ((!wantId.empty() && games_[i].id == wantId) ||
+                    (!wantExe.empty() && to_lower_ascii(wide_to_utf8(games_[i].executablePath.wstring())) == wantExe)) {
+                    retrobatPick = static_cast<int>(i);
+                    break;
+                }
+            }
+            std::error_code ec;
+            if (retrobatPick < 0 && !retrobatReq_.entry.executablePath.empty() &&
+                fs::is_regular_file(retrobatReq_.entry.executablePath, ec)) {
+                GameEntry directEntry = library_.build_entry_from_exe(retrobatReq_.entry.executablePath);
+                if (!retrobatReq_.entry.name.empty()) directEntry.name = retrobatReq_.entry.name;
+                if (retrobatReq_.entry.steamAppId != 0) directEntry.steamAppId = retrobatReq_.entry.steamAppId;
+                if (const auto* matched = ProfileManager::match_profile(profiles_, directEntry)) {
+                    directEntry.matchedProfileId = matched->id;
+                }
+                if (directEntry.steamAppId != 0 && directEntry.steamAppId != 480) {
+                    artByGameId_[directEntry.id] = TextureManager::find_steam_art(directEntry.steamAppId, steamCacheDirs_);
+                }
+                retrobatPick = static_cast<int>(games_.size());
+                games_.push_back(std::move(directEntry));
+            }
+        }
+
+        auto_pair_player_controllers();
+        recompute_slot_rects();
+
+        if (!games_.empty()) {
+            int pick = retrobatPick;
+            if (pick < 0 && !prevSelectedId.empty()) {
+                for (size_t i = 0; i < games_.size(); ++i) {
+                    if (games_[i].id == prevSelectedId) { pick = static_cast<int>(i); break; }
+                }
+            }
+            if (pick < 0) {
+                pick = 0;
+                for (size_t i = 0; i < games_.size(); ++i) {
+                    if (!games_[i].matchedProfileId.empty()) { pick = static_cast<int>(i); break; }
+                }
+            }
+            select_game(pick);
+        } else {
+            selectedGameIdx_ = -1;
+        }
+
+        if (p.recoveredBackups > 0) {
+            show_toast("Recuperado(s) " + std::to_string(p.recoveredBackups) + " backup(s) pendente(s).", false, 6500);
+        }
+        startupComplete_.store(true);
+        begin_async_art_fetch();
+
+        if (retrobatAutoLaunchPending_ && selectedGameIdx_ >= 0) {
+            retrobatAutoLaunchPending_ = false;
+            recompute_slot_rects();
+            begin_async_launch();
+        }
+    }
+
+    // 1a. Toast publicado por alguma thread de trabalho (ex.: sincronização do RetroBat)
+    {
+        std::lock_guard<std::mutex> lock(asyncMu_);
+        if (pendingToastReady_) {
+            pendingToastReady_ = false;
+            show_toast(std::move(pendingToastMessage_), pendingToastIsError_, pendingToastMs_);
+        }
+    }
+
+    // 1b. Aplica qualquer arte da CDN do Steam baixada em segundo plano para jogos externos (sem bloquear)
+    if (artFetchReady_.exchange(false)) {
+        std::unordered_map<std::string, GameArtPaths> updates;
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            updates.swap(pendingArtUpdates_);
+        }
+        for (auto& [gid, art] : updates) {
+            artByGameId_[gid] = std::move(art);
+        }
+    }
+
+    // 2. Aplica a checagem de preflight assíncrona concluída
+    if (preflightReady_.exchange(false)) {
+        std::lock_guard<std::mutex> lock(asyncMu_);
+        if (preflightReadyGen_ == preflightGen_.load()) {
+            preflight_ = std::move(pendingPreflight_);
+        }
+    }
+
+    // 3. Finaliza na thread de UI a tarefa assíncrona de iniciar ou parar que terminou
+    if (busyTaskFinished_.exchange(false)) {
+        if (sessionWorker_.joinable()) sessionWorker_.join();
+        bool isLaunch = false, ok = false;
+        std::string err;
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            isLaunch = busyTaskIsLaunch_;
+            ok       = busyTaskSucceeded_;
+            err      = busyResultErr_;
+        }
+        busyOverlayActive_.store(false);
+
+        if (isLaunch) {
+            if (ok) {
+                sessionWasRunning_ = true;
+                sessionMgr_.attach_ui_thread_hooks(hostHwnd_, settings_);
+                show_toast("Sessao ativa — Ctrl+Home teclado/mouse | Ctrl+M 16:9 | Ctrl+R ajusta | Ctrl+Q encerra", false, 7500);
+                if (minimizeOnLaunch_ && hostHwnd_) {
+                    textures_.evict_large_textures();
+                    ShowWindow(hostHwnd_, SW_MINIMIZE);
+                }
+            } else {
+                show_toast("Falha ao iniciar: " + err, true, 12000);
+            }
+        } else {
+            sessionWasRunning_ = false;
+            if (retrobatAutoExitAfterSession_) {
+                wantsExit_.store(true);
+            } else {
+                if (hostHwnd_ && IsIconic(hostHwnd_)) ShowWindow(hostHwnd_, SW_RESTORE);
+                show_toast("Sessao encerrada e backups restaurados.", false, 5000);
+            }
+        }
+    }
+}
+
+}  // namespace sf

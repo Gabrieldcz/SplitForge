@@ -196,6 +196,13 @@ endif()
 add_executable(SplitForge WIN32
     ui/main.cpp
     ui/app_ui.cpp
+    ui/app_tasks.cpp
+    ui/view_library.cpp
+    ui/view_session.cpp
+    ui/view_profile.cpp
+    ui/view_network.cpp
+    ui/view_settings_logs.cpp
+    ui/view_retrobat.cpp
     ui/texture_manager.cpp
     ui/splitforge.rc
 )

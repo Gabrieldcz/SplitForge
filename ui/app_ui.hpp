@@ -130,6 +130,10 @@ private:
     void draw_settings_view();
     void draw_logs_view();
 
+    // Notificação no canto inferior direito. show_toast só na thread da UI; threads de trabalho usam post_toast_from_worker.
+    void show_toast(std::string message, bool isError, uint32_t durationMs);
+    void post_toast_from_worker(std::string message, bool isError, uint32_t durationMs);
+
     std::filesystem::path browse_exe_dialog();
     std::filesystem::path browse_folder_dialog(const wchar_t* title);
 
@@ -149,7 +153,6 @@ private:
 
     AppSettings                                   settings_;
     GameLibrary                                   library_;
-    ProfileManager                                profileMgr_;
     DeviceManager                                 deviceMgr_;
     SessionManager                                sessionMgr_;
     DirectTunnel                                  directTunnel_;
@@ -235,6 +238,11 @@ private:
     std::string toastMessage_;
     bool        toastIsError_      = false;
     uint64_t    toastUntilTick_    = 0;
+    // Toast vindo de thread de trabalho (protegido por asyncMu_), aplicado no poll_async_tasks
+    bool        pendingToastReady_ = false;
+    std::string pendingToastMessage_;
+    bool        pendingToastIsError_ = false;
+    uint32_t    pendingToastMs_    = 0;
     int         bindingPlayerIdx_  = -1;
     std::wstring lastActiveHidPath_;
     uint64_t    lastActiveHidTick_ = 0;
@@ -243,7 +251,7 @@ private:
     uint64_t    lastActivityTick_  = 0;
     bool        windowMinimized_   = false;
     bool        logAutoScroll_     = true;
-    int         logMinLevel_       = 0;
+    int         logMinLevel_       = 0;  // Nível mínimo exibido na tela de logs (0=Depuração .. 3=Erro)
 
     // Integração com o RetroBat e estado do Início Rápido guiado por controle
     RetroBatLaunchRequest              retrobatReq_{};
