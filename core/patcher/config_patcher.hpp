@@ -14,6 +14,8 @@ struct PatchScopeDirs {
     std::filesystem::path redirectLocalAppData;
     std::filesystem::path redirectLocalAppDataLow;
     std::filesystem::path redirectDocuments;
+    // Verdadeiro no modo in-place: instanceDir é a instalação REAL do jogo (patches instance_file vão para o journal)
+    bool                  instanceIsRealInstall = false;
 };
 
 class ConfigPatcher {

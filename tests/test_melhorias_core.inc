@@ -113,6 +113,32 @@ void test_melhorias_core(const fs::path& tempRoot) {
                  mc_read_all(ws2.gameLinkDir / L"Mods" / L"Sub" / L"mod.txt") == "MOD_ORIGINAL",
              "MC: alterar copy_dir do Player1 nao muda original nem Player2");
 
+    // 6. Alvo instance_file vira cópia própria mesmo dentro de uma pasta que seria junção
+    SF_CHECK(mc_is_real_dir(ws1.gameLinkDir / L"Data") && mc_link_count(ws1.gameLinkDir / L"Data" / L"game.ini") == 1 &&
+                 mc_is_reparse(ws1.gameLinkDir / L"Data" / L"Deep"),
+             "MC: alvo instance_file (Data/game.ini) e copia propria; Data/Deep continua juncao");
+    {
+        sf::BackupJournal pj(base / L"PatchJournal");
+        pj.init_session("mc_patch");
+        sf::PatchScopeDirs dirs{ws1.gameLinkDir, ws1.appDataDir, ws1.localAppDataDir, ws1.localAppDataLowDir,
+                                ws1.documentsDir, false};
+        sf::TemplateVars tv;
+        tv.width = 1280;
+        std::string perr;
+        SF_CHECK(sf::ConfigPatcher::apply_profile_patches(prof, dirs, tv, pj, &perr), "MC: patch instance_file aplicado: " + perr);
+        SF_CHECK(mc_read_all(ws1.gameLinkDir / L"Data" / L"game.ini").find("Width=1280") != std::string::npos &&
+                     mc_read_all(gameDir / L"Data" / L"game.ini").find("Width=1920") != std::string::npos,
+                 "MC: patch instance_file mudou so a copia do jogador (original intacto)");
+        // Alvo dentro de junção: o patch é recusado em vez de alterar a instalação real
+        sf::GameProfile badProf = prof;
+        badProf.configPatches[0].target = "HeavyAssets/evil.ini";
+        perr.clear();
+        SF_CHECK(!sf::ConfigPatcher::apply_profile_patches(badProf, dirs, tv, pj, &perr) &&
+                     !fs::exists(gameDir / L"HeavyAssets" / L"evil.ini"),
+                 "MC: patch instance_file dentro de juncao e recusado (nada gravado na instalacao real)");
+        pj.restore_all();
+    }
+
     // 3. Save gravado na pasta do jogo sobrevive entre sessões (keepPlayerSaves=true)
     mc_write(ws1.gameLinkDir / L"progress.dat", "P1_ROOT_SAVE");
     SF_CHECK(sf::WorkspaceBuilder::cleanup_workspace(ws1, true, &err), "MC: limpeza do Player1 mantendo saves");
@@ -145,6 +171,69 @@ void test_melhorias_core(const fs::path& tempRoot) {
     sf::WorkspaceBuilder::cleanup_workspace(ws2, false, &err);
     SF_CHECK(fs::exists(gameDir / L"Saves" / L"slot1.sav") && fs::exists(gameDir / L"Content" / L"Paks" / L"pak0.pak"),
              "MC: limpeza total preservou a instalacao real");
+
+    // 8. Journal restaura mesmo sem journal.json (e com journal.json corrompido)
+    {
+        const fs::path hostFile = base / L"host_cfg.txt";
+        mc_write(hostFile, "HOST_ORIGINAL");
+        sf::BackupJournal j(base / L"JournalNoFile");
+        j.init_session("mc_nofile");
+        SF_CHECK(j.record_file(hostFile), "MC: backup do arquivo do host registrado");
+        mc_write(hostFile, "HOST_PATCHED");
+        const fs::path jf = base / L"JournalNoFile" / L"journal_mc_nofile" / L"journal.json";
+        SF_CHECK(fs::exists(jf), "MC: journal.json gravado em disco");
+        fs::remove(jf, ec);
+        SF_CHECK(j.restore_all() && mc_read_all(hostFile) == "HOST_ORIGINAL",
+                 "MC: restore_all usa as entradas em memoria quando journal.json sumiu");
+
+        sf::BackupJournal j2(base / L"JournalCorrupt");
+        j2.init_session("mc_corrupt");
+        j2.record_file(hostFile);
+        mc_write(hostFile, "HOST_PATCHED_2");
+        mc_write(base / L"JournalCorrupt" / L"journal_mc_corrupt" / L"journal.json", "{ corrompido");
+        SF_CHECK(j2.restore_all() && mc_read_all(hostFile) == "HOST_ORIGINAL",
+                 "MC: restore_all restaura com journal.json corrompido");
+
+        // Journal corrompido de um crash anterior: nunca apaga os .bak sem restaurar
+        const fs::path orphanDir = base / L"JournalOrphan" / L"journal_old";
+        mc_write(orphanDir / L"journal.json", "{ lixo");
+        mc_write(orphanDir / L"file_0.bak", "BACKUP_DATA");
+        sf::BackupJournal::recover_pending_journals(base / L"JournalOrphan");
+        SF_CHECK(fs::exists(orphanDir / L"file_0.bak"), "MC: journal corrompido mantem os .bak em disco");
+    }
+
+    // 7. Patches paralelos no MESMO arquivo: tmp único + mutex por caminho (nenhuma chave se perde)
+    {
+        const fs::path shared = base / L"parallel" / L"shared.json";
+        std::vector<std::thread> th;
+        std::atomic<int> okCount{0};
+        for (int i = 0; i < 8; ++i) {
+            th.emplace_back([&, i]() {
+                sf::PatchOperation op;
+                op.path  = "players.p" + std::to_string(i);
+                op.value = i;
+                sf::TemplateVars tv;
+                if (sf::ConfigPatcher::patch_json_file(shared, {op}, tv)) okCount++;
+            });
+        }
+        for (auto& t : th) t.join();
+        bool allKeys = false;
+        try {
+            const auto jj = nlohmann::json::parse(mc_read_all(shared));
+            allKeys = true;
+            for (int i = 0; i < 8; ++i) {
+                if (!jj["players"].contains("p" + std::to_string(i))) allKeys = false;
+            }
+        } catch (...) {
+            allKeys = false;
+        }
+        bool leftovers = false;
+        for (const auto& e : fs::directory_iterator(shared.parent_path(), ec)) {
+            if (e.path().wstring().find(L".sf_tmp") != std::wstring::npos) leftovers = true;
+        }
+        SF_CHECK(okCount.load() == 8 && allKeys && !leftovers,
+                 "MC: 8 patches paralelos no mesmo JSON sem perder chaves nem deixar .sf_tmp");
+    }
 
     // 4. Sem hook (jogo x86) com 2 jogadores: preflight bloqueia e a sessão é recusada com mensagem em português
     {

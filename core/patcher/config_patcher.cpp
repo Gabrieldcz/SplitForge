@@ -9,6 +9,9 @@
 
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <sstream>
 
 namespace sf {
@@ -77,6 +80,43 @@ fs::path resolve_scope_dir(const std::string& scope, const PatchScopeDirs& dirs)
     return {};
 }
 
+// Tmp único por processo+thread: patches paralelos (um por jogador) nunca disputam o mesmo arquivo temporário
+fs::path unique_tmp_path(const fs::path& target) {
+    return target.wstring() + L".sf_tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
+           std::to_wstring(GetCurrentThreadId());
+}
+
+// Mutex por caminho de destino (minúsculo): serializa ler-alterar-gravar do MESMO arquivo entre threads
+std::mutex& mutex_for_path(const fs::path& target) {
+    static std::mutex mapMu;
+    static std::map<std::wstring, std::unique_ptr<std::mutex>> locks;
+    std::error_code ec;
+    fs::path norm = fs::weakly_canonical(target, ec);
+    if (ec) norm = target.lexically_normal();
+    const std::wstring key = to_lower_wide(norm.wstring());
+    std::lock_guard<std::mutex> lock(mapMu);
+    auto& slot = locks[key];
+    if (!slot) slot = std::make_unique<std::mutex>();
+    return *slot;
+}
+
+// Verdadeiro se algum componente entre 'base' (exclusivo) e o diretório de 'target' for junção/symlink
+// (gravar ali alteraria a instalação real do jogo, compartilhada entre jogadores)
+bool crosses_reparse_point(const fs::path& base, const fs::path& target) {
+    std::error_code ec;
+    const fs::path rel = fs::relative(target.parent_path(), base, ec);
+    if (ec) return true;
+    fs::path cur = base;
+    for (const auto& part : rel) {
+        if (part == L"." ) continue;
+        if (part == L"..") return true;
+        cur /= part;
+        const DWORD a = GetFileAttributesW(cur.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+    }
+    return false;
+}
+
 // Lê o arquivo de texto corretamente esteja ele em UTF-8 puro, UTF-8 com BOM (Unity/C#) ou UTF-16 LE com BOM (INI da Unreal)
 bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le) {
     outUtf8.clear();
@@ -113,6 +153,7 @@ bool ConfigPatcher::patch_json_file(const fs::path& filePath,
                                     const std::vector<PatchOperation>& ops,
                                     const TemplateVars& vars,
                                     std::string* outErr) {
+    std::lock_guard<std::mutex> pathLock(mutex_for_path(filePath));
     nlohmann::json root = nlohmann::json::object();
     std::error_code ec;
     if (fs::exists(filePath, ec)) {
@@ -175,18 +216,26 @@ bool ConfigPatcher::patch_json_file(const fs::path& filePath,
     }
 
     fs::create_directories(filePath.parent_path(), ec);
-    const fs::path tmpPath = filePath.wstring() + L".sf_tmp";
+    const fs::path tmpPath = unique_tmp_path(filePath);
     {
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs) {
-            if (outErr) *outErr = "Failed to write patched JSON: " + wide_to_utf8(filePath.wstring());
+            if (outErr) *outErr = "Nao foi possivel gravar o JSON alterado: " + wide_to_utf8(filePath.wstring());
             return false;
         }
         ofs << root.dump(2) << "\n";
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmpPath, ec);
+            if (outErr) *outErr = "Falha ao gravar o JSON alterado (disco cheio?): " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
     }
     if (!MoveFileExW(tmpPath.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        const DWORD mvErr = GetLastError();
         fs::remove(tmpPath, ec);
-        if (outErr) *outErr = "Atomic replace failed for JSON file: " + format_win32_error(GetLastError());
+        if (outErr) *outErr = "Falha ao substituir o JSON " + wide_to_utf8(filePath.wstring()) + ": " + format_win32_error(mvErr);
         return false;
     }
     return true;
@@ -196,6 +245,7 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
                                    const std::vector<PatchOperation>& ops,
                                    const TemplateVars& vars,
                                    std::string* outErr) {
+    std::lock_guard<std::mutex> pathLock(mutex_for_path(filePath));
     std::vector<std::string> lines;
     bool wasUtf16Le = false;
     std::error_code ec;
@@ -268,11 +318,11 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
     }
 
     fs::create_directories(filePath.parent_path(), ec);
-    const fs::path tmpPath = filePath.wstring() + L".sf_tmp";
+    const fs::path tmpPath = unique_tmp_path(filePath);
     {
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs) {
-            if (outErr) *outErr = "Failed to write patched INI: " + wide_to_utf8(filePath.wstring());
+            if (outErr) *outErr = "Nao foi possivel gravar o INI alterado: " + wide_to_utf8(filePath.wstring());
             return false;
         }
         if (wasUtf16Le) {
@@ -293,10 +343,18 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
                 ofs << l << "\r\n";
             }
         }
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmpPath, ec);
+            if (outErr) *outErr = "Falha ao gravar o INI alterado (disco cheio?): " + wide_to_utf8(filePath.wstring());
+            return false;
+        }
     }
     if (!MoveFileExW(tmpPath.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        const DWORD mvErr = GetLastError();
         fs::remove(tmpPath, ec);
-        if (outErr) *outErr = "Atomic replace failed for INI file: " + format_win32_error(GetLastError());
+        if (outErr) *outErr = "Falha ao substituir o INI " + wide_to_utf8(filePath.wstring()) + ": " + format_win32_error(mvErr);
         return false;
     }
     return true;
@@ -308,7 +366,7 @@ bool ConfigPatcher::patch_hkcu_registry(const std::string& subkey,
                                         BackupJournal& journal,
                                         std::string* outErr) {
     if (!BackupJournal::is_safe_hkcu_subkey(subkey)) {
-        if (outErr) *outErr = "Refused unsafe HKCU registry target: " + subkey;
+        if (outErr) *outErr = "Chave de registro recusada por seguranca (HKCU\\" + subkey + ").";
         return false;
     }
 
@@ -400,17 +458,30 @@ bool ConfigPatcher::apply_profile_patches(const GameProfile& profile,
         }
 
         fs::path targetPath;
-        bool isHostFile = false;
+        bool needsBackup = false;
         if (rule.scope == "host_file") {
-            targetPath = utf8_to_wide(expand_template_string(rule.target, vars));
-            isHostFile = true;
+            targetPath  = utf8_to_wide(expand_template_string(rule.target, vars));
+            needsBackup = true;
         } else {
             const fs::path base = resolve_scope_dir(rule.scope, dirs);
             if (base.empty()) continue;
             targetPath = base / utf8_to_wide(rule.target);
+            if (rule.scope == "instance_file") {
+                if (dirs.instanceIsRealInstall) {
+                    // Modo in-place: o alvo é um arquivo da instalação REAL. Faz backup no journal (restaurado no fim da sessão)
+                    needsBackup = true;
+                    Logger::instance().warn("Patcher", "In-place instance_file patch touches the real game file (backed up in journal): " +
+                                                       rule.target);
+                } else if (crosses_reparse_point(base, targetPath)) {
+                    // Dentro de uma junção: gravar aqui mudaria a instalação real sem backup. Recusa.
+                    if (outErr) *outErr = "O arquivo \"" + rule.target + "\" do perfil fica dentro de uma pasta compartilhada "
+                                          "com a instalacao real do jogo; o patch foi recusado para nao alterar o jogo original.";
+                    return false;
+                }
+            }
         }
 
-        if (isHostFile) {
+        if (needsBackup) {
             if (!journal.record_file(targetPath, outErr)) return false;
         }
 

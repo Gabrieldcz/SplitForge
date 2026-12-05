@@ -46,6 +46,14 @@ private:
     void init_session_locked(const std::string& sessionId);
     bool persist_locked(std::string* outErr);
     static bool restore_from_file(const std::filesystem::path& journalFile, std::string* outErr);
+    // Restaura a partir de entradas já carregadas (do journal.json ou da memória da sessão atual)
+    static bool restore_entries(const std::vector<FileBackupEntry>& files,
+                                const std::vector<RegBackupEntry>& regs,
+                                std::string* outErr);
+    static bool parse_journal_file(const std::filesystem::path& journalFile,
+                                   std::vector<FileBackupEntry>& outFiles,
+                                   std::vector<RegBackupEntry>& outRegs,
+                                   std::string* outErr);
 
     mutable std::mutex           mu_;
     std::filesystem::path        rootDir_;

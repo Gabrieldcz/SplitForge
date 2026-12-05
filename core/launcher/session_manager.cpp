@@ -386,6 +386,7 @@ bool SessionManager::start_session(const GameEntry& game,
             ps.workspace.localAppDataDir,
             ps.workspace.localAppDataLowDir,
             ps.workspace.documentsDir,
+            ps.workspace.inPlace,
         };
         ConfigPatcher::seed_isolated_files(profile, scopeDirs);
 

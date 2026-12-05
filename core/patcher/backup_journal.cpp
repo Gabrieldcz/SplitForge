@@ -109,7 +109,7 @@ bool BackupJournal::record_file(const fs::path& targetFile, std::string* outErr)
         entry.backupCopyPath = sessionDir_ / utf8_to_wide("file_" + std::to_string(nextCopyIdx_++) + ".bak");
         fs::copy_file(targetFile, entry.backupCopyPath, fs::copy_options::overwrite_existing, ec);
         if (ec) {
-            if (outErr) *outErr = "Failed to copy backup file: " + ec.message();
+            if (outErr) *outErr = "Nao foi possivel fazer backup de " + wide_to_utf8(targetFile.wstring()) + ": " + ec.message();
             return false;
         }
     }
@@ -119,7 +119,7 @@ bool BackupJournal::record_file(const fs::path& targetFile, std::string* outErr)
 
 bool BackupJournal::record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr) {
     if (!is_safe_hkcu_subkey(subkey)) {
-        if (outErr) *outErr = "Blocked unsafe HKCU registry path: " + subkey;
+        if (outErr) *outErr = "Chave de registro recusada por seguranca (HKCU\\" + subkey + ").";
         return false;
     }
     std::lock_guard<std::mutex> lock(mu_);
@@ -186,110 +186,184 @@ bool BackupJournal::persist_locked(std::string* outErr) {
     {
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs) {
-            if (outErr) *outErr = "Failed to write backup journal";
+            if (outErr) *outErr = "Nao foi possivel gravar o registro de backup (journal) em " + wide_to_utf8(sessionDir_.wstring());
             return false;
         }
         ofs << j.dump(2);
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmpPath, ec);
+            if (outErr) *outErr = "Falha ao gravar o registro de backup (disco cheio?) em " + wide_to_utf8(sessionDir_.wstring());
+            return false;
+        }
     }
-    MoveFileExW(tmpPath.c_str(), journalFile_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    // Sem o journal gravado em disco, um crash no meio da sessão deixaria arquivos alterados sem como desfazer: aborta o patch
+    if (!MoveFileExW(tmpPath.c_str(), journalFile_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
+        fs::remove(tmpPath, ec);
+        if (outErr) *outErr = "Falha ao salvar o registro de backup (journal): " + format_win32_error(err);
+        return false;
+    }
     return true;
 }
 
-bool BackupJournal::restore_from_file(const fs::path& journalFile, std::string* outErr) {
+bool BackupJournal::parse_journal_file(const fs::path& journalFile,
+                                       std::vector<FileBackupEntry>& outFiles,
+                                       std::vector<RegBackupEntry>& outRegs,
+                                       std::string* outErr) {
+    outFiles.clear();
+    outRegs.clear();
     std::ifstream ifs(journalFile, std::ios::binary);
-    if (!ifs) return true;
-
-    nlohmann::json j;
+    if (!ifs) {
+        if (outErr) *outErr = "Journal file missing";
+        return false;
+    }
     try {
-        j = nlohmann::json::parse(ifs);
+        const nlohmann::json j = nlohmann::json::parse(ifs);
+        if (j.contains("files") && j["files"].is_array()) {
+            for (const auto& it : j["files"]) {
+                FileBackupEntry e;
+                e.originalPath   = utf8_to_wide(it.value("original_path", ""));
+                e.backupCopyPath = utf8_to_wide(it.value("backup_path", ""));
+                e.existedBefore  = it.value("existed", false);
+                outFiles.push_back(std::move(e));
+            }
+        }
+        if (j.contains("registry_hkcu") && j["registry_hkcu"].is_array()) {
+            for (const auto& it : j["registry_hkcu"]) {
+                RegBackupEntry r;
+                r.subkey        = it.value("subkey", "");
+                r.valueName     = it.value("value_name", "");
+                r.existedBefore = it.value("existed", false);
+                r.valueType     = it.value("type", 0u);
+                r.rawBytes      = hex_decode(it.value("hex_bytes", ""));
+                outRegs.push_back(std::move(r));
+            }
+        }
     } catch (const std::exception& e) {
         if (outErr) *outErr = std::string("Corrupt backup journal: ") + e.what();
         return false;
     }
+    return true;
+}
 
+bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
+                                    const std::vector<RegBackupEntry>& regs,
+                                    std::string* outErr) {
     bool allOk = true;
     std::error_code ec;
 
-    if (j.contains("files") && j["files"].is_array()) {
-        const auto& arr = j["files"];
-        for (auto it = arr.rbegin(); it != arr.rend(); ++it) {
-            const fs::path orig = utf8_to_wide(it->value("original_path", ""));
-            const fs::path bak  = utf8_to_wide(it->value("backup_path", ""));
-            const bool existed  = it->value("existed", false);
-            if (orig.empty()) continue;
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+        const fs::path& orig = it->originalPath;
+        const fs::path& bak  = it->backupCopyPath;
+        if (orig.empty()) continue;
 
-            if (existed) {
-                if (!bak.empty() && fs::exists(bak, ec)) {
-                    fs::create_directories(orig.parent_path(), ec);
-                    fs::copy_file(bak, orig, fs::copy_options::overwrite_existing, ec);
-                    if (ec) {
-                        Logger::instance().error("Backup", "Failed restoring file " + wide_to_utf8(orig.wstring()) + ": " + ec.message());
-                        allOk = false;
-                    }
-                }
-            } else {
-                fs::remove(orig, ec);
+        if (it->existedBefore) {
+            if (bak.empty() || !fs::exists(bak, ec)) {
+                // Sem a cópia de backup não há como restaurar: mantém o journal para investigação
+                Logger::instance().error("Backup", "Backup copy missing for " + wide_to_utf8(orig.wstring()));
+                allOk = false;
+                continue;
             }
+            fs::create_directories(orig.parent_path(), ec);
+            fs::copy_file(bak, orig, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                Logger::instance().error("Backup", "Failed restoring file " + wide_to_utf8(orig.wstring()) + ": " + ec.message());
+                allOk = false;
+            }
+        } else {
+            fs::remove(orig, ec);
         }
     }
 
-    if (j.contains("registry_hkcu") && j["registry_hkcu"].is_array()) {
-        const auto& arr = j["registry_hkcu"];
-        for (auto it = arr.rbegin(); it != arr.rend(); ++it) {
-            const std::string subkey = it->value("subkey", "");
-            const std::string valName = it->value("value_name", "");
-            const bool existed = it->value("existed", false);
-            if (!is_safe_hkcu_subkey(subkey)) continue;
-
-            HKEY hKey = nullptr;
-            const std::wstring wSub = utf8_to_wide(subkey);
-            const std::wstring wVal = utf8_to_wide(valName);
-            if (existed) {
-                DWORD disp = 0;
-                if (RegCreateKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, &disp) == ERROR_SUCCESS) {
-                    const uint32_t type = it->value("type", 0u);
-                    const auto bytes = hex_decode(it->value("hex_bytes", ""));
-                    const LONG rc = RegSetValueExW(
-                        hKey, wVal.c_str(), 0, type,
-                        bytes.empty() ? nullptr : bytes.data(),
-                        static_cast<DWORD>(bytes.size()));
-                    RegCloseKey(hKey);
-                    if (rc != ERROR_SUCCESS) {
-                        Logger::instance().error("Backup", "Failed restoring HKCU\\" + subkey + "\\" + valName);
-                        allOk = false;
-                    }
-                } else {
+    for (auto it = regs.rbegin(); it != regs.rend(); ++it) {
+        if (!is_safe_hkcu_subkey(it->subkey)) continue;
+        HKEY hKey = nullptr;
+        const std::wstring wSub = utf8_to_wide(it->subkey);
+        const std::wstring wVal = utf8_to_wide(it->valueName);
+        if (it->existedBefore) {
+            DWORD disp = 0;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, &disp) == ERROR_SUCCESS) {
+                const LONG rc = RegSetValueExW(
+                    hKey, wVal.c_str(), 0, it->valueType,
+                    it->rawBytes.empty() ? nullptr : it->rawBytes.data(),
+                    static_cast<DWORD>(it->rawBytes.size()));
+                RegCloseKey(hKey);
+                if (rc != ERROR_SUCCESS) {
+                    Logger::instance().error("Backup", "Failed restoring HKCU\\" + it->subkey + "\\" + it->valueName);
                     allOk = false;
                 }
             } else {
-                if (RegOpenKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
-                    RegDeleteValueW(hKey, wVal.c_str());
-                    RegCloseKey(hKey);
-                }
+                allOk = false;
+            }
+        } else {
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+                RegDeleteValueW(hKey, wVal.c_str());
+                RegCloseKey(hKey);
             }
         }
     }
 
-    if (allOk) {
-        fs::remove_all(journalFile.parent_path(), ec);
-    } else if (outErr) {
-        *outErr = "One or more backup items failed to restore; journal kept on disk.";
+    if (!allOk && outErr) {
+        *outErr = "Um ou mais itens de backup nao puderam ser restaurados; o journal foi mantido em disco.";
     }
     return allOk;
+}
+
+bool BackupJournal::restore_from_file(const fs::path& journalFile, std::string* outErr) {
+    std::error_code ec;
+    if (!fs::exists(journalFile, ec)) return true;
+    std::vector<FileBackupEntry> files;
+    std::vector<RegBackupEntry> regs;
+    if (!parse_journal_file(journalFile, files, regs, outErr)) {
+        return false;  // Corrompido: NUNCA apaga os .bak sem conseguir restaurar
+    }
+    const bool ok = restore_entries(files, regs, outErr);
+    if (ok) {
+        fs::remove_all(journalFile.parent_path(), ec);
+    }
+    return ok;
 }
 
 bool BackupJournal::restore_all(std::string* outErr) {
     std::lock_guard<std::mutex> lock(mu_);
     if (journalFile_.empty()) return true;
     std::error_code ec;
-    if (!fs::exists(journalFile_, ec)) {
-        fs::remove_all(sessionDir_, ec);
-        fileEntries_.clear();
-        regEntries_.clear();
-        return true;
+
+    // A sessão atual tem as entradas em memória: elas valem mesmo se o journal.json sumiu ou corrompeu
+    std::vector<FileBackupEntry> files = fileEntries_;
+    std::vector<RegBackupEntry>  regs  = regEntries_;
+    if (files.empty() && regs.empty() && fs::exists(journalFile_, ec)) {
+        std::string parseErr;
+        if (!parse_journal_file(journalFile_, files, regs, &parseErr)) {
+            if (outErr) *outErr = parseErr + " (backups mantidos em " + wide_to_utf8(sessionDir_.wstring()) + ")";
+            return false;
+        }
     }
-    const bool ok = restore_from_file(journalFile_, outErr);
+
+    if (files.empty() && regs.empty()) {
+        // Nada para restaurar: só apaga a pasta se ela não tiver nenhuma cópia de backup órfã
+        bool hasBak = false;
+        for (const auto& e : fs::directory_iterator(sessionDir_, ec)) {
+            std::error_code fec;
+            if (e.is_regular_file(fec) && e.path().extension() == L".bak") {
+                hasBak = true;
+                break;
+            }
+        }
+        if (!hasBak) {
+            fs::remove_all(sessionDir_, ec);
+        } else if (outErr) {
+            *outErr = "Ha copias de backup sem registro em " + wide_to_utf8(sessionDir_.wstring()) + "; elas foram mantidas.";
+        }
+        journalFile_.clear();
+        return !hasBak;
+    }
+
+    const bool ok = restore_entries(files, regs, outErr);
     if (ok) {
+        fs::remove_all(sessionDir_, ec);
         fileEntries_.clear();
         regEntries_.clear();
         journalFile_.clear();
