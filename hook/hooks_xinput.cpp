@@ -56,7 +56,7 @@ DWORD WINAPI Detour_XInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) {
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return fn(dwUserIndex, pState);
     }
-    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->xinputCallsCount);
+    bump_telemetry(Telemetry_XInputCalls);
     const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
     if (mapped < 0) {
         if (pState) std::memset(pState, 0, sizeof(XINPUT_STATE));
@@ -72,7 +72,7 @@ DWORD WINAPI Detour_XInputGetStateEx(DWORD dwUserIndex, void* pState) {
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return fn(dwUserIndex, pState);
     }
-    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->xinputCallsCount);
+    bump_telemetry(Telemetry_XInputCalls);
     const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
     if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
     return fn(static_cast<DWORD>(mapped), pState);
@@ -472,7 +472,7 @@ UINT WINAPI Detour_GetRawInputDeviceList(PRAWINPUTDEVICELIST pList, PUINT puiNum
     UINT writeIdx = 0;
     for (UINT i = 0; i < rc; ++i) {
         if (pList[i].dwType == RIM_TYPEHID && classify_raw_hid_handle(pList[i].hDevice) == -1) {
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            bump_telemetry(Telemetry_RawInputDropped);
             continue;
         }
         pList[writeIdx++] = pList[i];
@@ -546,7 +546,7 @@ UINT WINAPI Detour_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID p
     if (has_flag(sf::HookFlag_RawInputFilter) && raw->header.dwType == RIM_TYPEHID) {
         if (classify_raw_hid_handle(raw->header.hDevice) == -1) {
             logic::zero_raw_input_payload(raw, avail);
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            bump_telemetry(Telemetry_RawInputDropped);
             return 0;
         }
     }
@@ -574,7 +574,7 @@ UINT WINAPI Detour_GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSize
     logic::filter_raw_input_buffer(pData, count, capacity, [&](const RAWINPUT& ev) -> bool {
         if (ev.header.dwType == RIM_TYPEHID) {
             if (filterHid && classify_raw_hid_handle(ev.header.hDevice) == -1) {
-                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+                bump_telemetry(Telemetry_RawInputDropped);
                 return true;
             }
             return false;
@@ -601,7 +601,7 @@ HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWOR
         const std::wstring lower = normalize_hid_path_lower(lpFileName);
         const auto hid = hid_config();
         if (path_matches_blocked_hid(*hid, lower)) {
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+            bump_telemetry(Telemetry_RawInputDropped);
             SetLastError(ERROR_ACCESS_DENIED);
             return INVALID_HANDLE_VALUE;
         }

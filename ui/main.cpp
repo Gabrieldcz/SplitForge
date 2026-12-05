@@ -474,6 +474,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     bool done = false;
     bool didMinimizeTrim = false;
     bool closing = false;
+    uint64_t lastRenderedSignature = 0;
     uint64_t closeDeadline = 0;
     constexpr uint64_t kCloseWaitMs = 4000;  // Tempo máximo mostrando "Fechando conexões..." antes de esconder a janela
     while (!done) {
@@ -541,14 +542,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             app.poll_background_tasks();
             app.tick_background_session();
             if (app.wants_exit() && !closing) continue;
-            // Acorda instantaneamente (<1 ms) com QUALQUER evento de mouse/tecla/janela/hotkey; atualização periódica de ~5 Hz quando parado
+            // Acorda instantaneamente (<1 ms) com QUALQUER evento de mouse/tecla/janela/hotkey
             const DWORD wr = MsgWaitForMultipleObjects(0, nullptr, FALSE, 220u, QS_ALLINPUT);
             if (wr == WAIT_OBJECT_0) {
                 continue;  // Processa a mensagem de entrada que chegou logo antes de renderizar!
             }
+            // Estourou o tempo sem eventos: só desenha se algo visível mudou (resultado aplicado, toast,
+            // controle conectado) ou se há atividade ao vivo (sessão, rede, progresso). Parado = 0 quadros.
+            if (!sf::ui_logic::should_render_on_idle_timeout(app.has_live_activity(), lastRenderedSignature,
+                                                             app.idle_signature())) {
+                continue;
+            }
         }
 
         const HRESULT hr = render_one_frame(lowPowerIdle ? 0 : 1);
+        lastRenderedSignature = app.idle_signature();
         if (hr == DXGI_STATUS_OCCLUDED) {
             g_swapChainOccluded = true;
         } else if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {

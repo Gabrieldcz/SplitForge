@@ -82,6 +82,10 @@ public:
     void poll_background_tasks();
     void tick_background_session();
     bool needs_active_rendering() const;
+    // Modo econômico: quando o MsgWaitForMultipleObjects estoura o tempo sem eventos, main.cpp só desenha
+    // se has_live_activity() ou se idle_signature() mudou desde o último quadro desenhado.
+    bool     has_live_activity() const;
+    uint64_t idle_signature();
     bool is_low_power_mode() const { return settings_.lowPowerMode; }
     bool is_session_running() const { return sessionMgr_.is_running(); }
     bool wants_exit() const { return wantsExit_.load(); }
@@ -294,6 +298,9 @@ private:
     uint64_t    lastPollTick_      = 0;
     uint64_t    lastSessionTick_   = 0;
     uint64_t    lastActivityTick_  = 0;
+    uint64_t    uiDirtySeq_        = 0;  // Sobe a cada resultado aplicado na UI (varredura, arte, preflight, toast...)
+    uint64_t    lastIdlePadCheckTick_ = 0;
+    uint64_t    idlePadMask_       = 0;  // Controles XInput conectados na última checagem do modo econômico
     bool        windowMinimized_   = false;
     bool        logAutoScroll_     = true;
     int         logMinLevel_       = 0;  // Nível mínimo exibido na tela de logs (0=Depuração .. 3=Erro)

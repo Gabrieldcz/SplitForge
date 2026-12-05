@@ -368,6 +368,7 @@ void SplitForgeApp::show_toast(std::string message, bool isError, uint32_t durat
     toastMessage_   = std::move(message);
     toastIsError_   = isError;
     toastUntilTick_ = GetTickCount64() + durationMs;
+    ++uiDirtySeq_;
 }
 
 void SplitForgeApp::post_toast_from_worker(std::string message, bool isError, uint32_t durationMs) {

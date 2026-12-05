@@ -49,5 +49,13 @@ void test_melhorias_ui(const fs::path& tempRoot) {
              "Preferência 125% multiplica o DPI do monitor");
     SF_CHECK(ul::clamp_ui_scale(0.1f) == ul::kMinUiScale && ul::clamp_ui_scale(9.0f) == ul::kMaxUiScale,
              "clamp_ui_scale respeita os dois limites");
+
+    // --- Modo econômico: renderizar no timeout só se algo mudou ---
+    const uint64_t sigA = ul::mix_signature(ul::mix_signature(0, 1), 2);
+    const uint64_t sigB = ul::mix_signature(ul::mix_signature(0, 1), 3);
+    SF_CHECK(sigA != sigB, "Assinatura muda quando um estado visível muda");
+    SF_CHECK(!ul::should_render_on_idle_timeout(false, sigA, sigA), "Parado e sem mudança: não renderiza no timeout");
+    SF_CHECK(ul::should_render_on_idle_timeout(false, sigA, sigB), "Parado com mudança: renderiza no timeout");
+    SF_CHECK(ul::should_render_on_idle_timeout(true, sigA, sigA), "Com sessão/rede ativa: continua renderizando");
 }
 

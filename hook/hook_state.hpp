@@ -71,11 +71,51 @@ inline LONG load_acquire(const volatile LONG* p) {
 inline bool is_active() {
     auto& st = state();
     if (!st.hooksActive.load(std::memory_order_acquire)) return false;
-    if (st.sharedCfg && InterlockedCompareExchange(&st.sharedCfg->shutdownRequested, 0, 0) != 0) {
+    if (st.sharedCfg && load_acquire(&st.sharedCfg->shutdownRequested) != 0) {
         st.hooksActive.store(false, std::memory_order_release);
         return false;
     }
     return true;
+}
+
+// Contador de telemetria para hooks quentes (XInputGetState, GetForegroundWindow, GetSystemMetrics...):
+// acumula localmente na memória da DLL e publica no HookConfig compartilhado no máximo a cada ~250 ms ou 64 eventos,
+// evitando um lock xadd por chamada na página compartilhada com o host. O primeiro evento é publicado na hora,
+// e flush_telemetry_counters() (chamado no DLL_PROCESS_DETACH) publica o resto.
+struct BatchedCounter {
+    std::atomic<LONG>      pending{0};
+    std::atomic<ULONGLONG> lastFlushMs{0};
+
+    void flush_to(volatile LONG* shared, ULONGLONG nowMs) {
+        const LONG v = pending.exchange(0, std::memory_order_acq_rel);
+        if (v != 0 && shared) InterlockedExchangeAdd(shared, v);
+        lastFlushMs.store(nowMs, std::memory_order_relaxed);
+    }
+
+    void add(volatile LONG* shared) {
+        if (!shared) return;
+        const LONG p = pending.fetch_add(1, std::memory_order_relaxed) + 1;
+        const ULONGLONG now = GetTickCount64();
+        if (p >= 64 || now - lastFlushMs.load(std::memory_order_relaxed) >= 250) {
+            flush_to(shared, now);
+        }
+    }
+};
+
+enum TelemetryCounterId : int {
+    Telemetry_XInputCalls = 0,
+    Telemetry_FocusSpoof,
+    Telemetry_DisplaySpoof,
+    Telemetry_RawInputDropped,
+    Telemetry_Count,
+};
+
+BatchedCounter& telemetry_counter(TelemetryCounterId id);
+volatile LONG*  telemetry_shared_field(TelemetryCounterId id);
+void            flush_telemetry_counters();
+
+inline void bump_telemetry(TelemetryCounterId id) {
+    telemetry_counter(id).add(telemetry_shared_field(id));
 }
 
 inline bool has_flag(uint32_t flag) {
@@ -86,7 +126,7 @@ bool is_own_window_real_foreground();  // Implementado em hooks_focus.cpp usando
 
 inline bool is_kbm_unlocked_live() {
     auto& st = state();
-    return st.sharedCfg && InterlockedCompareExchange(&st.sharedCfg->kbmUnlocked, 0, 0) != 0;
+    return st.sharedCfg && load_acquire(&st.sharedCfg->kbmUnlocked) != 0;
 }
 
 inline bool should_block_kbm_now(bool allowClickToFocus = false) {
@@ -107,6 +147,11 @@ inline bool should_block_kbm_now(bool allowClickToFocus = false) {
 // de GPU/áudio em %SystemRoot%\ ou DriverStore\, para que o SplitForge NUNCA corrompa partes internas do SO, deixando
 // EXEs de jogo, DLLs de engine e código JIT/Mono/.NET (mod == nullptr) 100% isolados.
 bool is_caller_os_or_driver_module(bool skipShellThunks = false);
+
+// Igual ao anterior, mas com cache por endereço de retorno (o chamador imediato do hook): quando o módulo do chamador
+// imediato já decide (jogo ou SO/driver) o resultado fica guardado e as próximas chamadas do mesmo ponto não fazem
+// RtlCaptureStackBackTrace + GetModuleHandleExW. Se o chamador imediato for um thunk do Win32, cai na versão completa.
+bool is_caller_os_or_driver_module_cached(void* returnAddress);
 
 void hook_log(const char* fmt, ...);
 void record_active_hook_flag(uint32_t flag);

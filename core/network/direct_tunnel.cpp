@@ -23,6 +23,13 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef BCRYPT_ALG_HANDLE_HMAC_FLAG
+#define BCRYPT_ALG_HANDLE_HMAC_FLAG 0x00000008
+#endif
+#ifndef BCRYPT_HASH_REUSABLE_FLAG
+#define BCRYPT_HASH_REUSABLE_FLAG 0x00000020
+#endif
+
 namespace sf {
 
 namespace {
@@ -41,6 +48,8 @@ constexpr size_t   kMaxUdpRepliesPerPeer = 64;
 constexpr uint64_t kUdpReplyIdleMs     = 15000;
 constexpr size_t   kMaxRetiredNonces   = 64;
 constexpr uint64_t kPunchIntervalMs    = 300;
+constexpr uint64_t kIdleWaitNoPeersMs  = 500;
+constexpr uint64_t kIdleWaitPeersMs    = 250;
 constexpr uint16_t kSteamPortSpan      = 31;  // gbe/Goldberg move cada instância para a próxima porta (47584, 47585, ...)
 
 // Layout do cabeçalho v3
@@ -95,34 +104,6 @@ bool sha256_raw(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
     return ok;
 }
 
-bool hmac_sha256(const std::array<uint8_t, 32>& key, const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
-    std::array<uint8_t, 64> kPad{};
-    std::memcpy(kPad.data(), key.data(), 32);
-
-    std::vector<uint8_t> inner(64 + len);
-    for (size_t i = 0; i < 64; ++i) inner[i] = kPad[i] ^ 0x36u;
-    if (len > 0) std::memcpy(inner.data() + 64, data, len);
-
-    std::array<uint8_t, 32> innerHash{};
-    if (!sha256_raw(inner.data(), inner.size(), innerHash)) return false;
-
-    uint8_t outer[64 + 32]{};
-    for (size_t i = 0; i < 64; ++i) outer[i] = kPad[i] ^ 0x5Cu;
-    std::memcpy(outer + 64, innerHash.data(), 32);
-    return sha256_raw(outer, sizeof(outer), out);
-}
-
-// Confere só o HMAC (serve para qualquer versão do protocolo: o tag sempre cobre tudo menos os 16 bytes finais)
-bool verify_tag_raw(const std::array<uint8_t, 32>& macKey, const uint8_t* pkt, size_t len) {
-    if (!pkt || len < 4 + kTagSize) return false;
-    const size_t macOff = len - kTagSize;
-    std::array<uint8_t, 32> expect{};
-    if (!hmac_sha256(macKey, pkt, macOff, expect)) return false;
-    uint8_t diff = 0;
-    for (size_t i = 0; i < kTagSize; ++i) diff |= static_cast<uint8_t>(expect[i] ^ pkt[macOff + i]);
-    return diff == 0;
-}
-
 bool hex_to_bytes16(const std::string& hex, std::array<uint8_t, 16>& out) {
     if (hex.size() != 32) return false;
     auto nib = [](char c) -> int {
@@ -147,6 +128,146 @@ uint64_t initial_tx_counter() {
     GetSystemTimeAsFileTime(&ft);
     return (uint64_t(ft.dwHighDateTime) << 32) | uint64_t(ft.dwLowDateTime);
 }
+
+// Contexto de criptografia aberto uma única vez por sessão (antes era aberto a cada pacote).
+// Protegido por mutex: o túnel só cifra na thread de trabalho, mas os helpers públicos podem ser chamados de outras.
+class DirectCipher {
+public:
+    DirectCipher() = default;
+    DirectCipher(const DirectCipher&) = delete;
+    DirectCipher& operator=(const DirectCipher&) = delete;
+    ~DirectCipher() { close(); }
+
+    bool init(const std::array<uint8_t, 32>& encKey, const std::array<uint8_t, 32>& macKey) {
+        std::lock_guard<std::mutex> lk(mu_);
+        close_locked();
+        if (BCryptOpenAlgorithmProvider(&aes_, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) {
+            aes_ = nullptr;
+            return false;
+        }
+        if (BCryptSetProperty(aes_, BCRYPT_CHAINING_MODE,
+                              reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)),
+                              static_cast<ULONG>(sizeof(BCRYPT_CHAIN_MODE_CBC)), 0) != 0 ||
+            BCryptGenerateSymmetricKey(aes_, &key_, nullptr, 0, const_cast<PUCHAR>(encKey.data()), 32, 0) != 0) {
+            key_ = nullptr;
+            close_locked();
+            return false;
+        }
+        if (BCryptOpenAlgorithmProvider(&hmacAlg_, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) {
+            hmacAlg_ = nullptr;
+            close_locked();
+            return false;
+        }
+        if (BCryptCreateHash(hmacAlg_, &hmac_, nullptr, 0, const_cast<PUCHAR>(macKey.data()), 32,
+                             BCRYPT_HASH_REUSABLE_FLAG) != 0) {
+            hmac_ = nullptr;
+            close_locked();
+            return false;
+        }
+        return true;
+    }
+
+    bool ready() const { return hmac_ != nullptr && key_ != nullptr; }
+
+    bool seal(uint8_t msgType, uint8_t dir, uint64_t counter, const uint8_t* plain, size_t plainLen,
+              std::vector<uint8_t>& out) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!key_ || !hmac_) return false;
+        uint8_t iv[16]{};
+        if (BCryptGenRandom(nullptr, iv, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
+        uint8_t ivWork[16];
+        std::memcpy(ivWork, iv, 16);
+
+        uint8_t dummy = 0;
+        PUCHAR inPtr = (plain && plainLen > 0) ? const_cast<PUCHAR>(plain) : &dummy;
+        // AES-CBC com PKCS#7: o tamanho cifrado é sempre o próximo múltiplo de 16 acima de plainLen
+        const size_t cipherLen = (plainLen / 16 + 1) * 16;
+        out.resize(kHdrSize + cipherLen + kTagSize);
+        out[0] = 'S';
+        out[1] = 'F';
+        out[2] = kProtoVer;
+        out[3] = msgType;
+        out[kHdrDirOff] = dir;
+        wr64(out.data() + kHdrCtrOff, counter);
+        std::memcpy(out.data() + kHdrIvOff, iv, 16);
+
+        ULONG cbOut = 0;
+        if (BCryptEncrypt(key_, inPtr, static_cast<ULONG>(plainLen), nullptr, ivWork, 16,
+                          out.data() + kHdrSize, static_cast<ULONG>(cipherLen), &cbOut, BCRYPT_BLOCK_PADDING) != 0 ||
+            cbOut != cipherLen) {
+            return false;
+        }
+        std::array<uint8_t, 32> tag{};
+        if (!mac_locked(out.data(), kHdrSize + cipherLen, tag)) return false;
+        std::memcpy(out.data() + kHdrSize + cipherLen, tag.data(), kTagSize);
+        return true;
+    }
+
+    // Confere só o HMAC (serve para qualquer versão do protocolo: o tag sempre cobre tudo menos os 16 bytes finais)
+    bool verify_tag(const uint8_t* pkt, size_t len) {
+        std::lock_guard<std::mutex> lk(mu_);
+        return verify_locked(pkt, len);
+    }
+
+    bool open(const uint8_t* pkt, size_t len, uint8_t& msgType, uint8_t& dir, uint64_t& counter,
+              std::vector<uint8_t>& out) {
+        if (!pkt || len < kHdrSize + 16 + kTagSize) return false;
+        if (pkt[0] != 'S' || pkt[1] != 'F' || pkt[2] != kProtoVer) return false;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!key_ || !hmac_) return false;
+        if (!verify_locked(pkt, len)) return false;
+
+        const size_t cipherLen = len - kHdrSize - kTagSize;
+        if (cipherLen == 0 || (cipherLen % 16) != 0) return false;
+        uint8_t ivWork[16];
+        std::memcpy(ivWork, pkt + kHdrIvOff, 16);
+        out.resize(cipherLen);
+        ULONG cbPlain = 0;
+        if (BCryptDecrypt(key_, const_cast<PUCHAR>(pkt + kHdrSize), static_cast<ULONG>(cipherLen), nullptr,
+                          ivWork, 16, out.data(), static_cast<ULONG>(out.size()), &cbPlain, BCRYPT_BLOCK_PADDING) != 0) {
+            return false;
+        }
+        out.resize(cbPlain);
+        msgType = pkt[3];
+        dir     = pkt[kHdrDirOff];
+        counter = rd64(pkt + kHdrCtrOff);
+        return true;
+    }
+
+private:
+    bool mac_locked(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
+        if (BCryptHashData(hmac_, const_cast<PUCHAR>(data), static_cast<ULONG>(len), 0) != 0) return false;
+        return BCryptFinishHash(hmac_, out.data(), 32, 0) == 0;
+    }
+
+    bool verify_locked(const uint8_t* pkt, size_t len) {
+        if (!hmac_ || !pkt || len < 4 + kTagSize) return false;
+        const size_t macOff = len - kTagSize;
+        std::array<uint8_t, 32> expect{};
+        if (!mac_locked(pkt, macOff, expect)) return false;
+        uint8_t diff = 0;
+        for (size_t i = 0; i < kTagSize; ++i) diff |= static_cast<uint8_t>(expect[i] ^ pkt[macOff + i]);
+        return diff == 0;
+    }
+
+    void close() {
+        std::lock_guard<std::mutex> lk(mu_);
+        close_locked();
+    }
+
+    void close_locked() {
+        if (hmac_)    { BCryptDestroyHash(hmac_);                  hmac_    = nullptr; }
+        if (hmacAlg_) { BCryptCloseAlgorithmProvider(hmacAlg_, 0); hmacAlg_ = nullptr; }
+        if (key_)     { BCryptDestroyKey(key_);                    key_     = nullptr; }
+        if (aes_)     { BCryptCloseAlgorithmProvider(aes_, 0);     aes_     = nullptr; }
+    }
+
+    std::mutex         mu_;
+    BCRYPT_ALG_HANDLE  aes_     = nullptr;
+    BCRYPT_KEY_HANDLE  key_     = nullptr;
+    BCRYPT_ALG_HANDLE  hmacAlg_ = nullptr;
+    BCRYPT_HASH_HANDLE hmac_    = nullptr;
+};
 
 void set_nonblocking(SOCKET s) {
     u_long nb = 1;
@@ -358,55 +479,8 @@ bool direct_crypto_seal_ex(const std::array<uint8_t, 32>& encKey,
                            const uint8_t* plain,
                            size_t plainLen,
                            std::vector<uint8_t>& outPacket) {
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) return false;
-    if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
-                          reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)),
-                          static_cast<ULONG>(sizeof(BCRYPT_CHAIN_MODE_CBC)), 0) != 0) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    BCRYPT_KEY_HANDLE hKey = nullptr;
-    bool ok = false;
-    if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0,
-                                   const_cast<PUCHAR>(encKey.data()), 32, 0) == 0) {
-        uint8_t ivOrig[16]{};
-        BCryptGenRandom(nullptr, ivOrig, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-        uint8_t ivWork[16]{};
-        std::memcpy(ivWork, ivOrig, 16);
-
-        uint8_t dummy = 0;
-        PUCHAR inPtr = (plain && plainLen > 0) ? const_cast<PUCHAR>(plain) : &dummy;
-        ULONG cbCipher = 0;
-        if (BCryptEncrypt(hKey, inPtr, static_cast<ULONG>(plainLen), nullptr, ivWork, 16,
-                          nullptr, 0, &cbCipher, BCRYPT_BLOCK_PADDING) == 0) {
-            outPacket.resize(kHdrSize + cbCipher + kTagSize);
-            outPacket[0] = 'S';
-            outPacket[1] = 'F';
-            outPacket[2] = kProtoVer;
-            outPacket[3] = msgType;
-            outPacket[kHdrDirOff] = direction;
-            wr64(outPacket.data() + kHdrCtrOff, counter);
-            std::memcpy(outPacket.data() + kHdrIvOff, ivOrig, 16);
-            std::memcpy(ivWork, ivOrig, 16);
-
-            ULONG cbOut = 0;
-            if (BCryptEncrypt(hKey, inPtr, static_cast<ULONG>(plainLen), nullptr, ivWork, 16,
-                              outPacket.data() + kHdrSize, cbCipher, &cbOut, BCRYPT_BLOCK_PADDING) == 0) {
-                outPacket.resize(kHdrSize + cbOut + kTagSize);
-                // O HMAC cobre o cabeçalho inteiro (versão, tipo, direção e contador), não só o conteúdo
-                std::array<uint8_t, 32> tag{};
-                if (hmac_sha256(macKey, outPacket.data(), kHdrSize + cbOut, tag)) {
-                    std::memcpy(outPacket.data() + kHdrSize + cbOut, tag.data(), kTagSize);
-                    ok = true;
-                }
-            }
-        }
-        BCryptDestroyKey(hKey);
-    }
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return ok;
+    DirectCipher c;
+    return c.init(encKey, macKey) && c.seal(msgType, direction, counter, plain, plainLen, outPacket);
 }
 
 bool direct_crypto_open_ex(const std::array<uint8_t, 32>& encKey,
@@ -418,42 +492,8 @@ bool direct_crypto_open_ex(const std::array<uint8_t, 32>& encKey,
                            uint64_t& outCounter,
                            std::vector<uint8_t>& outPlain) {
     if (!packet || packetLen < kHdrSize + 16 + kTagSize) return false;
-    if (packet[0] != 'S' || packet[1] != 'F' || packet[2] != kProtoVer) return false;
-    if (!verify_tag_raw(macKey, packet, packetLen)) return false;
-
-    const size_t cipherLen = packetLen - kHdrSize - kTagSize;
-    if (cipherLen == 0 || (cipherLen % 16) != 0) return false;
-
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) return false;
-    if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
-                          reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)),
-                          static_cast<ULONG>(sizeof(BCRYPT_CHAIN_MODE_CBC)), 0) != 0) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    BCRYPT_KEY_HANDLE hKey = nullptr;
-    bool ok = false;
-    if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0,
-                                   const_cast<PUCHAR>(encKey.data()), 32, 0) == 0) {
-        uint8_t ivWork[16]{};
-        std::memcpy(ivWork, packet + kHdrIvOff, 16);
-        outPlain.resize(cipherLen);
-        ULONG cbPlain = 0;
-        if (BCryptDecrypt(hKey, const_cast<PUCHAR>(packet + kHdrSize), static_cast<ULONG>(cipherLen),
-                          nullptr, ivWork, 16, outPlain.data(), static_cast<ULONG>(outPlain.size()),
-                          &cbPlain, BCRYPT_BLOCK_PADDING) == 0) {
-            outPlain.resize(cbPlain);
-            outMsgType   = packet[3];
-            outDirection = packet[kHdrDirOff];
-            outCounter   = rd64(packet + kHdrCtrOff);
-            ok = true;
-        }
-        BCryptDestroyKey(hKey);
-    }
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return ok;
+    DirectCipher c;
+    return c.init(encKey, macKey) && c.open(packet, packetLen, outMsgType, outDirection, outCounter, outPlain);
 }
 
 bool direct_crypto_seal(const std::array<uint8_t, 32>& encKey,
@@ -548,6 +588,7 @@ struct DirectTunnel::Impl {
 
     std::array<uint8_t, 32> encKey{};
     std::array<uint8_t, 32> macKey{};
+    DirectCipher            cipher;
     uint64_t                txCounter = 0;
     uint8_t                 myDir     = kDirectDirFromHost;
     DirectReplayWindow      guestHostRx;  // Guest: janela do Host (um único remetente legítimo)
@@ -622,7 +663,7 @@ struct DirectTunnel::Impl {
 
     bool send_raw_encrypted(const EndpointAddr& ep, uint8_t msgType, const uint8_t* plain, size_t plainLen) {
         std::vector<uint8_t> pkt;
-        if (!direct_crypto_seal_ex(encKey, macKey, msgType, myDir, ++txCounter, plain, plainLen, pkt)) return false;
+        if (!cipher.seal(msgType, myDir, ++txCounter, plain, plainLen, pkt)) return false;
         int sent = SOCKET_ERROR;
         if (ep.isIpv6 && udp6 != INVALID_SOCKET) {
             sent = sendto(udp6, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
@@ -807,10 +848,10 @@ struct DirectTunnel::Impl {
         uint8_t  dir     = 0;
         uint64_t ctr     = 0;
         std::vector<uint8_t> plain;
-        if (!direct_crypto_open_ex(encKey, macKey, raw, ulen, msgType, dir, ctr, plain)) {
+        if (!cipher.open(raw, ulen, msgType, dir, ctr, plain)) {
             // Pacote autêntico (mesma chave) mas de outra versão do protocolo: avisa com uma mensagem clara
             if (ulen >= 4 + kTagSize && raw[0] == 'S' && raw[1] == 'F' && raw[2] != kProtoVer && raw[2] < 16 &&
-                verify_tag_raw(macKey, raw, ulen)) {
+                cipher.verify_tag(raw, ulen)) {
                 set_problem("O outro PC está usando uma versão diferente do SplitForge (protocolo v" +
                             std::to_string(raw[2]) + ", este PC usa v" + std::to_string(kProtoVer) +
                             "). Atualizem os dois PCs para a mesma versão e gerem um convite novo.");
@@ -1359,6 +1400,26 @@ struct DirectTunnel::Impl {
         }
     }
 
+    // Quanto o select pode dormir: longo quando não há nada a fazer, curto só quando há prazo próximo
+    uint64_t compute_wait_ms(uint64_t nowMs) const {
+        uint64_t wait = peers.empty() ? kIdleWaitNoPeersMs : kIdleWaitPeersMs;
+        auto until = [&](uint64_t due) {
+            const uint64_t left = (due > nowMs) ? (due - nowMs) : 0;
+            wait = std::min(wait, left);
+        };
+        const bool punching = (mode == DirectTunnelMode::Guest)
+                                  ? (peers.find(1) == peers.end())
+                                  : (!punchTargets.empty() && nowMs < punchUntilMs);
+        if (punching) until(lastPunchMs + kPunchIntervalMs);
+        for (const auto& [slot, p] : peers) {
+            if (p.connected) until(p.lastPingMs + cfg.keepaliveMs);
+        }
+        for (const auto& [k, st] : tcpStreams) {
+            for (const auto& [seq, pc] : st.inFlight) until(pc.lastSentMs + kTcpRetransmitMs);
+        }
+        return std::max<uint64_t>(wait, 1);
+    }
+
     void sync_status_snapshot() {
         std::lock_guard<std::mutex> lk(statusMu);
         status.peers.clear();
@@ -1406,6 +1467,14 @@ struct DirectTunnel::Impl {
         if (udp6         != INVALID_SOCKET) { closesocket(udp6);         udp6         = INVALID_SOCKET; }
         if (udp4         != INVALID_SOCKET) { closesocket(udp4);         udp4         = INVALID_SOCKET; }
     }
+
+    // Inicializa a criptografia da sessão (uma vez) e o contador de envio
+    bool init_crypto(const std::string& keyHex) {
+        if (!direct_crypto_derive_keys(keyHex, encKey, macKey)) return false;
+        if (!cipher.init(encKey, macKey)) return false;
+        txCounter = initial_tx_counter();
+        return true;
+    }
 };
 
 DirectTunnel::DirectTunnel() = default;
@@ -1437,13 +1506,12 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     if (impl->cfg.sessionKeyHex.size() != 32) {
         impl->cfg.sessionKeyHex = DirectNat::generate_random_hex_key_128();
     }
-    if (!direct_crypto_derive_keys(impl->cfg.sessionKeyHex, impl->encKey, impl->macKey)) {
+    if (!impl->init_crypto(impl->cfg.sessionKeyHex)) {
         delete impl;
         WSACleanup();
         if (outErr) *outErr = "Failed deriving DirectNet session keys.";
         return false;
     }
-    impl->txCounter = initial_tx_counter();
 
     // 1. Vincula o socket externo IPv6 (IPV6_V6ONLY=1 para o IPv4 vincular limpo na mesmíssima porta!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -1608,9 +1676,10 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                 }
             }
 
+            const uint64_t waitMs = im->compute_wait_ms(nowMs);
             timeval tv{};
-            tv.tv_sec  = 0;
-            tv.tv_usec = 12000;  // Tick de 12ms para RTT e retransmissão ágeis
+            tv.tv_sec  = static_cast<long>(waitMs / 1000);
+            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
             const int ready = select(0, &rfds, &wfds, nullptr, &tv);
             const uint64_t tickMs = GetTickCount64();
 
@@ -1821,7 +1890,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         impl->cfg.keepaliveMs = std::max<uint32_t>(200, impl->cfg.peerTimeoutMs / 4);
     }
 
-    if (!direct_crypto_derive_keys(invite.sessionKeyHex, impl->encKey, impl->macKey)) {
+    if (!impl->init_crypto(invite.sessionKeyHex)) {
         delete impl;
         WSACleanup();
         if (outErr) *outErr = "Invalid DirectNet session key in invite code.";
@@ -1831,7 +1900,6 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     if (impl->myClientNonce == 0) impl->myClientNonce = GetCurrentProcessId() ^ static_cast<uint32_t>(GetTickCount64());
     if (impl->myClientNonce == 0) impl->myClientNonce = 1;
-    impl->txCounter = initial_tx_counter();
 
     // Faz bind dos sockets UDP externos dual-stack (portas efêmeras por padrão no Guest!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -2004,9 +2072,10 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                 }
             }
 
+            const uint64_t waitMs = im->compute_wait_ms(nowMs);
             timeval tv{};
-            tv.tv_sec  = 0;
-            tv.tv_usec = 12000;
+            tv.tv_sec  = static_cast<long>(waitMs / 1000);
+            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
             const int ready = select(0, &rfds, &wfds, nullptr, &tv);
             const uint64_t tickMs = GetTickCount64();
 
@@ -2207,7 +2276,7 @@ void DirectTunnel::add_dynamic_game_port(uint16_t port) {
 void DirectTunnel::stop() {
     if (!running_.exchange(false)) return;
     stopFlag_.store(true);
-    if (worker_.joinable()) worker_.join();
+    if (worker_.joinable()) worker_.join();  // O laço dorme no máximo 500 ms
     ctrlRpcPort_.store(0);
     if (impl_) {
         // A remoção do mapeamento UPnP roda na thread de renovação; espera no máximo kStopWaitUpnpMs e depois a solta

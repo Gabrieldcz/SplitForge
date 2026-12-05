@@ -206,6 +206,42 @@ void SplitForgeApp::tick_background_session() {
     }
 }
 
+bool SplitForgeApp::has_live_activity() const {
+    // Coisas que mudam sozinhas na tela (ping, pacotes, telemetria, progresso, logs chegando):
+    // no modo econômico continuam atualizando a ~4,5 quadros/s mesmo sem mexer no mouse
+    if (sessionMgr_.is_running() || netTasksPending_.load() > 0 || directNetBusy_.load() || retrobatBusy_.load()) return true;
+    if (startupInProgress_.load() || busyOverlayActive_.load() || closing_) return true;
+    if (navView_ == MainNavView::Logs) return true;
+    return directTunnel_.get_status().running;
+}
+
+uint64_t SplitForgeApp::idle_signature() {
+    using ui_logic::mix_signature;
+    const uint64_t now = GetTickCount64();
+    // Conexão/desconexão de controle: confere no máximo 1x por segundo (o render_frame faz o polling completo)
+    if (!windowMinimized_ && !sessionMgr_.is_running() && now - lastIdlePadCheckTick_ >= 1000) {
+        lastIdlePadCheckTick_ = now;
+        const auto slots = deviceMgr_.poll_xinput_slots();
+        uint64_t padMask = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (slots[i].connected) padMask |= (1ULL << i);
+        }
+        idlePadMask_ = padMask;
+    }
+    uint64_t renderedPadMask = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (xinputSlots_[i].connected) renderedPadMask |= (1ULL << i);
+    }
+    uint64_t h = 0;
+    h = mix_signature(h, uiDirtySeq_);
+    h = mix_signature(h, (!toastMessage_.empty() && now < toastUntilTick_) ? 1 : 0);  // Toast apareceu/expirou
+    h = mix_signature(h, startupComplete_.load() ? 1 : 0);
+    h = mix_signature(h, static_cast<uint64_t>(navView_));
+    // Diferente do que está na tela = precisa desenhar (o render_frame vai repolar e atualizar)
+    h = mix_signature(h, idlePadMask_ ^ renderedPadMask);
+    return h;
+}
+
 bool SplitForgeApp::needs_active_rendering() const {
     if (closing_) return true;  // Anima o "Fechando conexões..."
     if (windowMinimized_) return false;
@@ -357,6 +393,7 @@ void SplitForgeApp::begin_async_stop() {
 void SplitForgeApp::poll_async_tasks() {
     // 1. Aplica o resultado concluído da inicialização/nova varredura na thread de UI
     if (startupReadyToApply_.exchange(false)) {
+        ++uiDirtySeq_;  // Algo visível mudou (usado pelo modo econômico)
         if (startupThread_.joinable()) startupThread_.join();
         StartupPayload p;
         {
@@ -485,6 +522,7 @@ void SplitForgeApp::poll_async_tasks() {
 
     // 1b. Aplica qualquer arte da CDN do Steam baixada em segundo plano para jogos externos (sem bloquear)
     if (artFetchReady_.exchange(false)) {
+        ++uiDirtySeq_;  // Algo visível mudou (usado pelo modo econômico)
         std::unordered_map<std::string, GameArtPaths> updates;
         {
             std::lock_guard<std::mutex> lock(asyncMu_);
@@ -497,6 +535,7 @@ void SplitForgeApp::poll_async_tasks() {
 
     // 2. Aplica a checagem de preflight assíncrona concluída (só se ainda for a do pedido mais recente)
     if (preflightReady_.exchange(false)) {
+        ++uiDirtySeq_;  // Algo visível mudou (usado pelo modo econômico)
         if (preflightThread_.joinable()) preflightThread_.join();
         preflightRunning_ = false;
         {
@@ -515,6 +554,7 @@ void SplitForgeApp::poll_async_tasks() {
 
     // 3. Finaliza na thread de UI a tarefa assíncrona de iniciar ou parar que terminou
     if (busyTaskFinished_.exchange(false)) {
+        ++uiDirtySeq_;  // Algo visível mudou (usado pelo modo econômico)
         if (sessionWorker_.joinable()) sessionWorker_.join();
         bool isLaunch = false, ok = false;
         std::string err;

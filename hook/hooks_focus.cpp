@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include <MinHook.h>
 #include <windows.h>
@@ -235,10 +236,12 @@ HWND get_or_find_own_hwnd() {
 bool is_topmost_requested() {
     auto& st = state();
     if (st.sharedCfg) {
-        return InterlockedCompareExchange(&st.sharedCfg->topmostEnabled, 0, 0) != 0;
+        return load_acquire(&st.sharedCfg->topmostEnabled) != 0;
     }
     return st.cfg.coverTaskbar != 0;
 }
+
+std::atomic<ULONGLONG> g_lastMainHwndEvalMs{0};
 
 void filter_message(LPMSG lpMsg) {
     if (!lpMsg || !is_active()) return;
@@ -246,7 +249,14 @@ void filter_message(LPMSG lpMsg) {
         notify_raw_input_device_change();
     }
     if (lpMsg->hwnd) {
-        capture_main_hwnd_if_valid(lpMsg->hwnd);
+        // Reavalia o HWND principal só em mensagens relevantes ou no máximo a cada 100 ms (não em toda mensagem de input)
+        const bool isMain = (lpMsg->hwnd == state().mainHwnd.load(std::memory_order_acquire));
+        const ULONGLONG now = GetTickCount64();
+        if (logic::should_evaluate_main_hwnd(isMain, lpMsg->message, now,
+                                             g_lastMainHwndEvalMs.load(std::memory_order_relaxed), 100)) {
+            g_lastMainHwndEvalMs.store(now, std::memory_order_relaxed);
+            capture_main_hwnd_if_valid(lpMsg->hwnd);
+        }
     }
 
     if (has_flag(sf::HookFlag_FakeFocus)) {
@@ -269,7 +279,7 @@ void filter_message(LPMSG lpMsg) {
         }
         if (dropFocusLoss) {
             lpMsg->message = WM_NULL;
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->focusSpoofCount);
+            bump_telemetry(Telemetry_FocusSpoof);
             return;
         }
     }
@@ -289,7 +299,7 @@ void filter_message(LPMSG lpMsg) {
 HWND WINAPI Detour_GetForegroundWindow() {
     if (is_active() && has_flag(sf::HookFlag_FakeFocus)) {
         if (HWND own = get_or_find_own_hwnd()) {
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->focusSpoofCount);
+            bump_telemetry(Telemetry_FocusSpoof);
             return own;
         }
     }
@@ -299,7 +309,7 @@ HWND WINAPI Detour_GetForegroundWindow() {
 HWND WINAPI Detour_GetActiveWindow() {
     if (is_active() && has_flag(sf::HookFlag_FakeFocus)) {
         if (HWND own = get_or_find_own_hwnd()) {
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->focusSpoofCount);
+            bump_telemetry(Telemetry_FocusSpoof);
             return own;
         }
     }
@@ -340,21 +350,24 @@ BOOL WINAPI Detour_GetMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT 
 }
 
 SHORT WINAPI Detour_GetAsyncKeyState(int vKey) {
-    if (is_active() && should_block_kbm_now(false) && !is_caller_os_or_driver_module()) {
+    if (is_active() && should_block_kbm_now(false) &&
+        !is_caller_os_or_driver_module_cached(__builtin_return_address(0))) {
         return 0;
     }
     return g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : 0;
 }
 
 SHORT WINAPI Detour_GetKeyState(int nVirtKey) {
-    if (is_active() && should_block_kbm_now(false) && !is_caller_os_or_driver_module()) {
+    if (is_active() && should_block_kbm_now(false) &&
+        !is_caller_os_or_driver_module_cached(__builtin_return_address(0))) {
         return 0;
     }
     return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : 0;
 }
 
 BOOL WINAPI Detour_GetKeyboardState(PBYTE lpKeyState) {
-    if (is_active() && should_block_kbm_now(false) && lpKeyState && !is_caller_os_or_driver_module()) {
+    if (is_active() && should_block_kbm_now(false) && lpKeyState &&
+        !is_caller_os_or_driver_module_cached(__builtin_return_address(0))) {
         std::memset(lpKeyState, 0, 256);
         return TRUE;
     }
@@ -419,7 +432,7 @@ LONG_PTR WINAPI Detour_SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLo
 bool is_minimized_live() {
     auto& st = state();
     if (st.sharedCfg) {
-        return InterlockedCompareExchange(&st.sharedCfg->minimized, 0, 0) != 0;
+        return load_acquire(&st.sharedCfg->minimized) != 0;
     }
     return false;
 }
@@ -532,12 +545,12 @@ int WINAPI Detour_GetSystemMetrics(int nIndex) {
                 case SM_CXSCREEN:
                 case SM_CXFULLSCREEN:
                 case SM_CXMAXIMIZED:
-                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+                    bump_telemetry(Telemetry_DisplaySpoof);
                     return tr.width;
                 case SM_CYSCREEN:
                 case SM_CYFULLSCREEN:
                 case SM_CYMAXIMIZED:
-                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+                    bump_telemetry(Telemetry_DisplaySpoof);
                     return tr.height;
                 default:
                     break;
@@ -557,7 +570,7 @@ void patch_monitor_info_rect(LPMONITORINFO lpmi) {
         lpmi->rcMonitor.right  = tr.x + tr.width;
         lpmi->rcMonitor.bottom = tr.y + tr.height;
         lpmi->rcWork           = lpmi->rcMonitor;
-        if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+        bump_telemetry(Telemetry_DisplaySpoof);
     }
 }
 
@@ -590,7 +603,7 @@ BOOL WINAPI Detour_SystemParametersInfoW(UINT uiAction, UINT uiParam, PVOID pvPa
             r->top    = tr.y;
             r->right  = tr.x + tr.width;
             r->bottom = tr.y + tr.height;
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+            bump_telemetry(Telemetry_DisplaySpoof);
             return TRUE;
         }
     }
@@ -606,7 +619,7 @@ BOOL WINAPI Detour_SystemParametersInfoA(UINT uiAction, UINT uiParam, PVOID pvPa
             r->top    = tr.y;
             r->right  = tr.x + tr.width;
             r->bottom = tr.y + tr.height;
-            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+            bump_telemetry(Telemetry_DisplaySpoof);
             return TRUE;
         }
     }
@@ -619,7 +632,7 @@ void apply_virtual_devmode(DevModeT* dm, const sf::SharedRect& tr) {
     dm->dmPelsWidth  = static_cast<DWORD>(tr.width);
     dm->dmPelsHeight = static_cast<DWORD>(tr.height);
     dm->dmFields    |= DM_PELSWIDTH | DM_PELSHEIGHT;
-    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->displaySpoofCount);
+    bump_telemetry(Telemetry_DisplaySpoof);
 }
 
 BOOL WINAPI Detour_EnumDisplaySettingsExW(LPCWSTR lpszDeviceName, DWORD iModeNum, DEVMODEW* lpDevMode, DWORD dwFlags) {

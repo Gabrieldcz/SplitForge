@@ -2044,9 +2044,23 @@ void PhotonLocalServer::server_loop() {
         add_tcp_peers(impl_->masterPeers);
         add_tcp_peers(impl_->gamePeers);
 
+        // Dorme pouco só quando há retransmissão pendente; sem peers dorme 500 ms (antes acordava 50x/s sempre)
+        bool anyPeers = false;
+        bool anyResend = false;
+        for (auto* pm : {&impl_->namePeers, &impl_->masterPeers, &impl_->gamePeers}) {
+            if (!pm->empty()) anyPeers = true;
+            for (const auto& [k, p] : *pm) {
+                if (p && !p->resendQueue.empty()) {
+                    anyResend = true;
+                    break;
+                }
+            }
+            if (anyResend) break;
+        }
+        const long waitMs = anyResend ? 20 : (anyPeers ? 100 : (impl_->rooms.empty() ? 500 : 250));
         timeval tv{};
         tv.tv_sec  = 0;
-        tv.tv_usec = 20000;  // Acorda a cada 20ms para retransmitir rápido e encerrar de forma limpa
+        tv.tv_usec = waitMs * 1000;
 
         const int ready = select(0, &rfds, hasWfds ? &wfds : nullptr, nullptr, &tv);
         if (ready > 0) {

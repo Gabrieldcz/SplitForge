@@ -3,6 +3,7 @@
 // Valida a lógica pura em hook/hook_logic.hpp e hook/socket_logic.hpp, que é exatamente o código que roda dentro do jogo.
 
 #include "hook/hook_logic.hpp"
+#include "hook/hook_state.hpp"
 #include "hook/socket_logic.hpp"
 
 #include <shlobj.h>
@@ -168,6 +169,18 @@ void test_hid_config_seqlock() {
              "Live HID config read retries and returns the newer stable seq");
 }
 
+void test_small_handle_set() {
+    logic::SmallHandleSet<4> set;
+    set.insert(1);
+    set.insert(2);
+    set.insert(2);
+    SF_CHECK(set.contains(1) && set.contains(2) && set.used == 2, "Bound-socket set inserts without duplicates");
+    set.erase(1);
+    SF_CHECK(!set.contains(1) && set.contains(2), "closesocket removes socket from bound-socket set");
+    for (uintptr_t v = 10; v < 20; ++v) set.insert(v);
+    SF_CHECK(set.used == 4 && set.contains(19), "Bound-socket set stays bounded (ring replacement)");
+}
+
 void test_winmm_joy_selection() {
     struct FakeJoy {
         bool     capsOk;
@@ -230,6 +243,14 @@ void test_isolated_names() {
     SF_CHECK(logic::make_isolated_name(L"Foo_SF_P1", 0, pid).empty(), "Already-isolated name is idempotent");
     SF_CHECK(logic::make_isolated_name(L"Local\\GameSingleton", 2, pid) == L"Local\\GameSingleton_SF_P3",
              "Local\\ prefixed game mapping isolated per player");
+}
+
+void test_main_hwnd_eval_rate_limit() {
+    SF_CHECK(!logic::should_evaluate_main_hwnd(true, WM_SIZE, 1000, 0, 100), "Current main HWND is never re-evaluated");
+    SF_CHECK(logic::should_evaluate_main_hwnd(false, WM_SHOWWINDOW, 1000, 999, 100), "WM_SHOWWINDOW always re-evaluates");
+    SF_CHECK(!logic::should_evaluate_main_hwnd(false, WM_MOUSEMOVE, 1050, 1000, 100),
+             "Input messages within 100 ms do NOT re-run the ~10 user32 calls");
+    SF_CHECK(logic::should_evaluate_main_hwnd(false, WM_MOUSEMOVE, 1150, 1000, 100), "Rate-limited re-evaluation after 100 ms");
 }
 
 void test_v4_mapped_sockets() {
@@ -298,6 +319,22 @@ void test_v4_mapped_sockets() {
     }
 }
 
+void test_telemetry_batching() {
+    volatile LONG shared = 0;
+    sf::hook::BatchedCounter c;
+    c.add(&shared);
+    SF_CHECK(shared == 1, "First telemetry event published immediately to shared memory");
+    for (int i = 0; i < 10; ++i) c.add(&shared);
+    SF_CHECK(shared + c.pending.load() == 11, "Batched telemetry never loses events (shared + pending == total)");
+    c.flush_to(&shared, GetTickCount64());
+    SF_CHECK(shared == 11 && c.pending.load() == 0, "Telemetry flush publishes all pending events");
+    for (int i = 0; i < 64; ++i) c.add(&shared);
+    SF_CHECK(shared > 11 && shared + c.pending.load() == 75, "Telemetry auto-flushes at 64 pending events");
+
+    volatile LONG flag = 1;
+    SF_CHECK(sf::hook::load_acquire(&flag) == 1, "load_acquire reads shared LONG without cmpxchg");
+}
+
 }  // namespace sf_melhorias_hook_tests
 
 void test_melhorias_hook(const fs::path& tempRoot) {
@@ -306,9 +343,12 @@ void test_melhorias_hook(const fs::path& tempRoot) {
     test_raw_input_bounds();
     test_raw_handle_cache();
     test_hid_config_seqlock();
+    test_small_handle_set();
     test_winmm_joy_selection();
     test_saved_games_redirect();
     test_saved_games_directory_creation(tempRoot);
     test_isolated_names();
+    test_main_hwnd_eval_rate_limit();
     test_v4_mapped_sockets();
+    test_telemetry_batching();
 }

@@ -52,6 +52,34 @@ void hook_log(const char* fmt, ...) {
     LeaveCriticalSection(&st.logCs);
 }
 
+namespace {
+BatchedCounter g_telemetry[Telemetry_Count];
+}  // namespace
+
+BatchedCounter& telemetry_counter(TelemetryCounterId id) {
+    return g_telemetry[static_cast<int>(id)];
+}
+
+volatile LONG* telemetry_shared_field(TelemetryCounterId id) {
+    auto* cfg = state().sharedCfg;
+    if (!cfg) return nullptr;
+    switch (id) {
+        case Telemetry_XInputCalls:     return &cfg->xinputCallsCount;
+        case Telemetry_FocusSpoof:      return &cfg->focusSpoofCount;
+        case Telemetry_DisplaySpoof:    return &cfg->displaySpoofCount;
+        case Telemetry_RawInputDropped: return &cfg->rawInputDroppedCount;
+        default:                        return nullptr;
+    }
+}
+
+void flush_telemetry_counters() {
+    const ULONGLONG now = GetTickCount64();
+    for (int i = 0; i < Telemetry_Count; ++i) {
+        const auto id = static_cast<TelemetryCounterId>(i);
+        g_telemetry[i].flush_to(telemetry_shared_field(id), now);
+    }
+}
+
 void record_active_hook_flag(uint32_t flag) {
     auto& st = state();
     if (st.sharedCfg) {
@@ -232,6 +260,65 @@ bool is_caller_os_or_driver_module(bool skipShellThunks) {
     return result;
 }
 
+namespace {
+
+// Cache por endereço de retorno do resultado de is_caller_os_or_driver_module (0 = vazio, 1 = gravando, 2 = pronto)
+struct CallerCacheSlot {
+    volatile LONG state;
+    void*         addr;
+    bool          isOs;
+};
+
+constexpr size_t kCallerCacheSize = 512;
+CallerCacheSlot  g_callerCache[kCallerCacheSize]{};
+
+}  // namespace
+
+bool is_caller_os_or_driver_module_cached(void* returnAddress) {
+    if (!returnAddress) return is_caller_os_or_driver_module();
+    const uintptr_t key   = reinterpret_cast<uintptr_t>(returnAddress);
+    const size_t    start = ((key >> 4) ^ (key >> 13)) & (kCallerCacheSize - 1);
+
+    for (size_t probe = 0; probe < 8; ++probe) {
+        CallerCacheSlot& slot = g_callerCache[(start + probe) & (kCallerCacheSize - 1)];
+        const LONG st = load_acquire(&slot.state);
+        if (st == 2) {
+            if (slot.addr == returnAddress) return slot.isOs;
+            continue;
+        }
+        if (st == 1) continue;
+        // Slot vazio: classifica o módulo do chamador imediato
+        const DWORD savedErr = GetLastError();
+        HMODULE mod = nullptr;
+        bool decisive = false;
+        bool isOs     = false;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(returnAddress), &mod) || !mod) {
+            // Código JIT (Mono/.NET/LuaJIT) sem módulo = código do jogo
+            decisive = true;
+            isOs     = false;
+        } else {
+            const uint8_t cls = classify_module_cached(mod);
+            if (cls != ModClass_BaseThunk) {
+                decisive = true;
+                isOs     = (cls == ModClass_OsOrDriver || cls == ModClass_ShellThunk);
+            }
+        }
+        SetLastError(savedErr);
+        if (!decisive) {
+            // Chamador imediato é um thunk do Win32: a resposta depende de quem chamou o thunk, então não guarda
+            return is_caller_os_or_driver_module();
+        }
+        if (InterlockedCompareExchange(&slot.state, 1, 0) == 0) {
+            slot.addr = returnAddress;
+            slot.isOs = isOs;
+            InterlockedExchange(&slot.state, 2);
+        }
+        return isOs;
+    }
+    return is_caller_os_or_driver_module();
+}
+
 bool is_known_game_window_class(const wchar_t* cls) {
     if (!cls || cls[0] == L'\0') return false;
     return wcsstr(cls, L"UnityWndClass") != nullptr ||
@@ -247,7 +334,10 @@ bool is_known_game_window_class(const wchar_t* cls) {
 }
 
 void capture_main_hwnd_if_valid(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) return;
+    if (!hwnd) return;
+    // Caminho rápido: a janela já é a principal (nada a reavaliar; o subclass já foi instalado na captura)
+    if (hwnd == state().mainHwnd.load(std::memory_order_acquire)) return;
+    if (!IsWindow(hwnd)) return;
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -272,7 +362,15 @@ void capture_main_hwnd_if_valid(HWND hwnd) {
     const bool candVisible = (IsWindowVisible(hwnd) != FALSE);
     int score = (w * h) / 1000;
     if (candVisible) score += 2000;
-    if (GetWindowTextLengthW(hwnd) > 0) score += 400;
+    // GetWindowTextLengthW envia WM_GETTEXTLENGTH: só chama direto na thread dona da janela; nas outras usa timeout curto
+    if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+        if (GetWindowTextLengthW(hwnd) > 0) score += 400;
+    } else {
+        DWORD_PTR textLen = 0;
+        if (SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &textLen) && textLen > 0) {
+            score += 400;
+        }
+    }
     if (is_known_game_window_class(cls)) score += 5000;
 
     auto& st = state();
@@ -419,6 +517,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpvReserved) {
         DisableThreadLibraryCalls(hModule);
         sf::hook::state().selfModule = hModule;
     } else if (reason == DLL_PROCESS_DETACH) {
+        // Publica a telemetria acumulada dos hooks quentes antes de o processo sair
+        sf::hook::flush_telemetry_counters();
         sf::hook::state().hooksActive.store(false, std::memory_order_release);
         if (lpvReserved == nullptr) {
             MH_DisableHook(MH_ALL_HOOKS);

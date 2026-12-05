@@ -105,4 +105,20 @@ private:
     bool pending_ = false;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Modo econômico: renderizar ou não quando o MsgWaitForMultipleObjects estoura o tempo
+// ---------------------------------------------------------------------------------------------
+
+inline uint64_t mix_signature(uint64_t h, uint64_t v) {
+    // Mistura simples (estilo FNV/boost::hash_combine) só para detectar mudança de estado
+    h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    return h;
+}
+
+// liveActivity = sessão rodando, rede ativa ou tarefa em andamento: nesses casos sempre renderiza
+// para os números (ping, pacotes, progresso) continuarem atualizando.
+inline bool should_render_on_idle_timeout(bool liveActivity, uint64_t lastRenderedSignature, uint64_t currentSignature) {
+    return liveActivity || lastRenderedSignature != currentSignature;
+}
+
 }  // namespace sf::ui_logic

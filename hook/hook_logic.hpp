@@ -148,6 +148,45 @@ LONG seqlock_read(const volatile LONG* seq, int maxAttempts, Copy&& copy) {
 }
 
 // ============================================================================
+// Conjunto pequeno de handles (sockets já tratados), com substituição em anel quando cheio
+// ============================================================================
+template <size_t N>
+struct SmallHandleSet {
+    uintptr_t items[N]{};
+    size_t    used = 0;
+    size_t    next = 0;
+
+    bool contains(uintptr_t v) const {
+        for (size_t i = 0; i < used; ++i) {
+            if (items[i] == v) return true;
+        }
+        return false;
+    }
+
+    void insert(uintptr_t v) {
+        if (contains(v)) return;
+        if (used < N) {
+            items[used++] = v;
+            return;
+        }
+        items[next] = v;
+        next = (next + 1) % N;
+    }
+
+    void erase(uintptr_t v) {
+        for (size_t i = 0; i < used; ++i) {
+            if (items[i] == v) {
+                items[i] = items[used - 1];
+                --used;
+                if (next >= used && used > 0) next = 0;
+                if (used == 0) next = 0;
+                return;
+            }
+        }
+    }
+};
+
+// ============================================================================
 // WinMM: casar o joyID físico pelo VID/PID do jogador (a numeração do winmm NÃO é a do slot XInput)
 // ============================================================================
 struct JoyProbeResult {
@@ -355,6 +394,36 @@ inline std::wstring make_isolated_name(std::wstring_view rawName, int playerInde
     out += L"_SF_P";
     out += std::to_wstring(playerIndex + 1);
     return out;
+}
+
+// ============================================================================
+// Captura do HWND principal: quando vale a pena reavaliar uma janela
+// ============================================================================
+inline bool is_main_hwnd_relevant_message(UINT msg) {
+    switch (msg) {
+        case WM_CREATE:
+        case WM_SHOWWINDOW:
+        case WM_SIZE:
+        case WM_MOVE:
+        case WM_WINDOWPOSCHANGED:
+        case WM_ACTIVATE:
+        case WM_ACTIVATEAPP:
+        case WM_SETFOCUS:
+        case WM_NCACTIVATE:
+        case WM_DISPLAYCHANGE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Janela que já é a principal nunca é reavaliada; mensagens relevantes sempre reavaliam;
+// o resto (input, WM_PAINT, WM_TIMER...) reavalia no máximo uma vez a cada minIntervalMs.
+inline bool should_evaluate_main_hwnd(bool isCurrentMain, UINT msg, ULONGLONG nowMs, ULONGLONG lastEvalMs,
+                                      ULONGLONG minIntervalMs) {
+    if (isCurrentMain) return false;
+    if (is_main_hwnd_relevant_message(msg)) return true;
+    return nowMs - lastEvalMs >= minIntervalMs;
 }
 
 // ============================================================================

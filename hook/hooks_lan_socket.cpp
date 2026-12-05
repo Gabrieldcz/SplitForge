@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 #include "hook/socket_logic.hpp"
 
 #include <MinHook.h>
@@ -285,6 +286,30 @@ void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const l
     if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedWsaErr);
 }
 
+// Sockets que já passaram pelo bind (pelo jogo ou pelo SplitForge): o sendto/connect não precisa mais chamar
+// getsockname neles. Conjunto pequeno com substituição em anel, limpo no closesocket.
+SRWLOCK                        g_boundLock = SRWLOCK_INIT;
+logic::SmallHandleSet<128>     g_boundSockets{};
+
+bool is_socket_known_bound(SOCKET s) {
+    AcquireSRWLockShared(&g_boundLock);
+    const bool found = g_boundSockets.contains(static_cast<uintptr_t>(s));
+    ReleaseSRWLockShared(&g_boundLock);
+    return found;
+}
+
+void mark_socket_bound(SOCKET s) {
+    AcquireSRWLockExclusive(&g_boundLock);
+    g_boundSockets.insert(static_cast<uintptr_t>(s));
+    ReleaseSRWLockExclusive(&g_boundLock);
+}
+
+void forget_socket(SOCKET s) {
+    AcquireSRWLockExclusive(&g_boundLock);
+    g_boundSockets.erase(static_cast<uintptr_t>(s));
+    ReleaseSRWLockExclusive(&g_boundLock);
+}
+
 // Garante que um socket cliente sem bind mirando 127.0.0.1 associe seu IP de origem ao loopback exclusivo deste jogador
 // (127.0.0.2 / 127.0.0.3 / 127.0.0.4) para que servidores host nunca expulsem o P2+ como cliente 127.0.0.1 duplicado!
 // Funciona também em sockets DualMode (IPv6 com destino ::ffff:127.0.0.x): o bind usa ::ffff:127.0.0.(P+1).
@@ -300,6 +325,9 @@ void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstL
     const uint8_t b1 = static_cast<uint8_t>((ep.ipNet >> 8) & 0xFFu);
     if (b0 != 127u || b1 != 0u) return;
 
+    // Já tratado antes (bind feito uma vez por socket): nada de getsockname a cada sendto
+    if (is_socket_known_bound(s)) return;
+
     const int savedErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
     sockaddr_storage cur{};
     int curLen = sizeof(cur);
@@ -312,6 +340,8 @@ void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstL
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->virtualIpBinds);
         }
     }
+    // Com ou sem sucesso, este socket não precisa ser conferido de novo
+    mark_socket_bound(s);
     if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedErr);
 }
 
@@ -374,6 +404,7 @@ int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
                     }
                     const int rc = g_origBind(s, reinterpret_cast<const sockaddr*>(&rewritten), rewrittenLen);
                     if (rc == 0) {
+                        mark_socket_bound(s);
                         if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->virtualIpBinds);
                         if (g_lanLogCount.fetch_add(1) < 12) {
                             hook_log("Virtual Loopback IP bound port %u -> 127.0.0.%u cleanly%s.",
@@ -387,7 +418,9 @@ int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
             }
         }
     }
-    return g_origBind(s, name, namelen);
+    const int rc = g_origBind(s, name, namelen);
+    if (rc == 0) mark_socket_bound(s);
+    return rc;
 }
 
 int WSAAPI Detour_sendto(SOCKET s, const char* buf, int len, int flags, const sockaddr* to, int tolen) {
@@ -534,6 +567,13 @@ int WSAAPI Detour_WSAIoctl(SOCKET s, DWORD dwIoControlCode, LPVOID lpvInBuffer, 
     return rc;
 }
 
+CloseSocketFn g_origCloseSocket = nullptr;
+
+int WSAAPI Detour_closesocket(SOCKET s) {
+    forget_socket(s);
+    return g_origCloseSocket ? g_origCloseSocket(s) : SOCKET_ERROR;
+}
+
 int WSAAPI Detour_gethostname(char* name, int namelen) {
     if (is_active() && (has_flag(sf::HookFlag_IdentityIsolate) || has_flag(sf::HookFlag_VirtualLoopbackIp)) &&
         !is_caller_os_or_driver_module()) {
@@ -572,10 +612,14 @@ bool install_lan_socket_hooks() {
     g_fnWsaSetLastErr = reinterpret_cast<WsaSetLastErrFn>(reinterpret_cast<void*>(GetProcAddress(ws2, "WSASetLastError")));
 
     bool any = false;
-    auto try_hook = [&](const char* name, void* detour, void** orig) {
+    auto try_hook = [&](const char* name, void* detour, void** orig) -> bool {
         if (void* addr = reinterpret_cast<void*>(GetProcAddress(ws2, name))) {
-            if (MH_CreateHook(addr, detour, orig) == MH_OK) any = true;
+            if (MH_CreateHook(addr, detour, orig) == MH_OK) {
+                any = true;
+                return true;
+            }
         }
+        return false;
     };
 
     try_hook("bind",        reinterpret_cast<void*>(&Detour_bind),        reinterpret_cast<void**>(&g_origBind));
@@ -585,6 +629,10 @@ bool install_lan_socket_hooks() {
     try_hook("WSASendTo",   reinterpret_cast<void*>(&Detour_WSASendTo),   reinterpret_cast<void**>(&g_origWsaSendTo));
     try_hook("gethostname", reinterpret_cast<void*>(&Detour_gethostname), reinterpret_cast<void**>(&g_origGetHostName));
     try_hook("WSAIoctl",    reinterpret_cast<void*>(&Detour_WSAIoctl),    reinterpret_cast<void**>(&g_origWsaIoctl));
+    if (try_hook("closesocket", reinterpret_cast<void*>(&Detour_closesocket), reinterpret_cast<void**>(&g_origCloseSocket))) {
+        // As chamadas internas (RPC do DirectNet) usam o trampolim para não passar pelo próprio hook
+        g_fnCloseSocket = g_origCloseSocket;
+    }
 
     if (any) {
         if (has_flag(sf::HookFlag_LanSocketBridge))   record_active_hook_flag(sf::HookFlag_LanSocketBridge);
