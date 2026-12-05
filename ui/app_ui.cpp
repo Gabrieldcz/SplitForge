@@ -358,6 +358,14 @@ void SplitForgeApp::begin_close() {
     closing_ = true;
     stopRequested_.store(true);
     lastActivityTick_ = GetTickCount64();
+    if (sessionMgr_.is_running() || busyOverlayActive_.load()) {
+        // Os jogos podem levar até ~15 s para salvar e fechar: encerra a sessão em segundo plano
+        // (mesmo caminho do botão Encerrar) em vez de travar a janela dentro do shutdown()
+        // Espera o tempo que o perfil dá para os jogos salvarem, mais uma folga para o encerramento
+        closeWaitMs_ = std::max<uint64_t>(25000, static_cast<uint64_t>(std::max(0, activeProfile_.closeGraceMs)) + 10000);
+        retrobatAutoExitAfterSession_ = false;
+        begin_async_stop();
+    }
     if (directTunnel_.get_status().running || netTasksPending_.load() > 0) {
         Logger::instance().info("App", "Fechando conexões de rede antes de sair…");
         begin_async_net_stop();
@@ -604,7 +612,8 @@ void SplitForgeApp::render_frame() {
     if (busyOverlayActive_.load()) {
         draw_busy_modal_overlay();
     }
-    if (closing_ && !close_ready()) {
+    if (closing_ && !close_ready() && !busyOverlayActive_.load()) {
+        // Com a sessão encerrando, o quadro de progresso acima já mostra "Aguardando os jogos salvarem…"
         draw_closing_overlay();
     }
 

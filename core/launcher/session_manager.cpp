@@ -1032,6 +1032,10 @@ void SessionManager::cleanup_instance_handles(ActiveInstance& inst) {
 }
 
 void SessionManager::stop_session() {
+    stop_session_internal(closeGraceMs_);
+}
+
+void SessionManager::stop_session_internal(DWORD graceMs) {
     Logger::instance().info("Session", "Stopping session and restoring state...");
     minimized_ = false;
     windowMgr_.set_guardian_paused(false);
@@ -1058,10 +1062,30 @@ void SessionManager::stop_session() {
         }
     }
 
-    if (!runningProcs.empty()) {
-        WaitForMultipleObjects(static_cast<DWORD>(runningProcs.size()), runningProcs.data(), TRUE, 3500);
+    // Dá tempo (close_grace_ms do perfil) para os jogos salvarem e fecharem sozinhos; sai antes se todos fecharem
+    const uint64_t tWait = GetTickCount64();
+    if (graceMs > 0) {
+        if (hJob_) {
+            while (GetTickCount64() - tWait < graceMs) {
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct{};
+                if (!QueryInformationJobObject(hJob_, JobObjectBasicAccountingInformation, &acct, sizeof(acct), nullptr) ||
+                    acct.ActiveProcesses == 0) {
+                    break;
+                }
+                Sleep(100);
+            }
+        } else if (!runningProcs.empty()) {
+            WaitForMultipleObjects(static_cast<DWORD>(std::min<size_t>(runningProcs.size(), MAXIMUM_WAIT_OBJECTS)),
+                                   runningProcs.data(), TRUE, graceMs);
+        }
     }
     if (hJob_) {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct{};
+        if (QueryInformationJobObject(hJob_, JobObjectBasicAccountingInformation, &acct, sizeof(acct), nullptr) &&
+            acct.ActiveProcesses > 0) {
+            Logger::instance().warn("Session", std::to_string(acct.ActiveProcesses) + " game process(es) still running after " +
+                                               std::to_string(GetTickCount64() - tWait) + " ms; terminating the session job.");
+        }
         TerminateJobObject(hJob_, 0);
         CloseHandle(hJob_);
         hJob_ = nullptr;

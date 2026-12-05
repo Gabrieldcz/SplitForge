@@ -475,8 +475,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     bool didMinimizeTrim = false;
     bool closing = false;
     uint64_t lastRenderedSignature = 0;
-    uint64_t closeDeadline = 0;
-    constexpr uint64_t kCloseWaitMs = 4000;  // Tempo máximo mostrando "Fechando conexões..." antes de esconder a janela
+    uint64_t closeDeadline = 0;  // Tempo máximo mostrando o fechamento antes de esconder a janela (app.close_wait_ms())
     while (!done) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
@@ -488,9 +487,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
         // Fechamento em duas etapas: pede para a rede encerrar em segundo plano e continua desenhando a janela
         if (!closing && (g_closeRequested || app.wants_exit())) {
-            closing       = true;
-            closeDeadline = GetTickCount64() + kCloseWaitMs;
+            closing = true;
             app.begin_close();
+            closeDeadline = GetTickCount64() + app.close_wait_ms();
         }
         if (closing && (app.close_ready() || GetTickCount64() >= closeDeadline)) break;
 
@@ -580,7 +579,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     }
 
-    // Se a rede não terminou de fechar no tempo limite, esconde a janela antes de esperar no shutdown():
+    // Se a sessão ou a rede não terminaram de fechar no tempo limite, esconde a janela antes de esperar no shutdown():
     // assim o usuário nunca vê uma janela travada.
     if (!app.close_ready()) {
         ShowWindow(hwnd, SW_HIDE);

@@ -374,7 +374,8 @@ void SplitForgeApp::begin_async_stop() {
     {
         std::lock_guard<std::mutex> lock(asyncMu_);
         busyTitle_         = "Encerrando sessão";
-        busyStepText_      = "Fechando as cópias e restaurando backups…";
+        // O núcleo espera os jogos salvarem e fecharem sozinhos (até close_grace_ms, 15 s por padrão)
+        busyStepText_      = "Aguardando os jogos salvarem…";
         busyResultErr_.clear();
         busyProgress_      = 0.45f;
         busyTaskIsLaunch_  = false;

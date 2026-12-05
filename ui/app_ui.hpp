@@ -90,10 +90,15 @@ public:
     bool is_session_running() const { return sessionMgr_.is_running(); }
     bool wants_exit() const { return wantsExit_.load(); }
 
-    // Fechamento em duas etapas: begin_close() encerra as conexões de rede em segundo plano (a janela continua
-    // desenhando "Fechando conexões..."); quando close_ready() fica true (ou estoura o tempo), main chama shutdown().
+    // Fechamento em duas etapas: begin_close() encerra a sessão e as conexões de rede em segundo plano (a janela
+    // continua desenhando "Aguardando os jogos salvarem…" / "Fechando conexões…"); quando close_ready() fica true
+    // (ou estoura close_wait_ms()), main chama shutdown().
     void begin_close();
-    bool close_ready() const { return netTasksPending_.load() == 0; }
+    bool close_ready() const {
+        return netTasksPending_.load() == 0 && !busyOverlayActive_.load() && !sessionMgr_.is_running();
+    }
+    // Tempo máximo de espera do fechamento: maior quando há jogos abertos (o núcleo espera até close_grace_ms)
+    uint64_t close_wait_ms() const { return closeWaitMs_; }
     void render_frame();
 
 private:
@@ -235,6 +240,7 @@ private:
     std::atomic<bool>  stopRequested_{false};
     std::atomic<bool>  wantsExit_{false};
     bool               closing_ = false;  // begin_close() já foi chamado
+    uint64_t           closeWaitMs_ = 4000;
     std::thread        startupThread_;
     StartupPayload     pendingStartup_;
     std::thread        artFetchThread_;
