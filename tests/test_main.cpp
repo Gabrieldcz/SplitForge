@@ -3634,6 +3634,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 
 }  // namespace
 
+#include "test_melhorias_hook.inc"
 int main() {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
@@ -3661,6 +3662,7 @@ int main() {
     test_cross_game_hardening_suite(tempRoot);
     test_stress_fuzz_and_edge_cases_suite(tempRoot);
 
+    test_melhorias_hook(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";

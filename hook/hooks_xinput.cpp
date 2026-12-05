@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include "shared/utf8_util.hpp"
 
@@ -433,26 +434,27 @@ BOOL WINAPI Detour_RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices, UI
 
 UINT WINAPI Detour_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
     if (!g_origGetRawInputData) return static_cast<UINT>(-1);
+    const UINT capacity = pcbSize ? *pcbSize : 0;  // tamanho real do buffer do jogo
     const UINT res = g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
-    if (!is_active() || res == static_cast<UINT>(-1) || !pData || uiCommand != RID_INPUT) {
+    if (!is_active() || res == static_cast<UINT>(-1) || !pData || uiCommand != RID_INPUT ||
+        res < offsetof(RAWINPUT, data)) {
         return res;
     }
 
+    // Só os bytes de fato copiados (res) são do evento: nunca zera além disso
+    // (evento de teclado no x64 tem 40 bytes, menos que sizeof(RAWINPUT); HID pode ser ainda menor)
+    const size_t avail = (capacity != 0 && capacity < res) ? capacity : res;
     auto* raw = reinterpret_cast<RAWINPUT*>(pData);
     if (has_flag(sf::HookFlag_RawInputFilter) && raw->header.dwType == RIM_TYPEHID) {
         if (classify_raw_hid_handle(raw->header.hDevice) == -1) {
-            std::memset(&raw->data, 0, sizeof(raw->data));
+            logic::zero_raw_input_payload(raw, avail);
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
             return 0;
         }
     }
     if (has_flag(sf::HookFlag_BlockKbmInput) && sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
-        if (raw->header.dwType == RIM_TYPEKEYBOARD && should_block_kbm_now(false)) {
-            std::memset(&raw->data, 0, sizeof(raw->data));
-            return 0;
-        }
-        if (raw->header.dwType == RIM_TYPEMOUSE && should_block_kbm_now(false)) {
-            std::memset(&raw->data, 0, sizeof(raw->data));
+        if ((raw->header.dwType == RIM_TYPEKEYBOARD || raw->header.dwType == RIM_TYPEMOUSE) && should_block_kbm_now(false)) {
+            logic::zero_raw_input_payload(raw, avail);
             return 0;
         }
     }
@@ -461,29 +463,29 @@ UINT WINAPI Detour_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID p
 
 UINT WINAPI Detour_GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader) {
     if (!g_origGetRawInputBuffer) return static_cast<UINT>(-1);
+    const UINT capacity = pcbSize ? *pcbSize : 0;  // tamanho do buffer do jogo, lido ANTES da chamada
     const UINT count = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
-    if (!is_active() || count == 0 || count == static_cast<UINT>(-1) || !pData) {
+    if (!is_active() || count == 0 || count == static_cast<UINT>(-1) || !pData || capacity == 0) {
         return count;
     }
 
-    // Zera as entradas bloqueadas no próprio buffer sem corromper o enquadramento de tamanho variável do NEXTRAWINPUTBLOCK
-    PRAWINPUT cur = pData;
-    for (UINT i = 0; i < count; ++i) {
-        if (has_flag(sf::HookFlag_RawInputFilter) && cur->header.dwType == RIM_TYPEHID) {
-            if (classify_raw_hid_handle(cur->header.hDevice) == -1) {
-                cur->header.dwType = 0xFFFFFFFFu;
-                std::memset(&cur->data, 0, sizeof(cur->data));
+    // Marca e zera SÓ o payload (header.dwSize) das entradas bloqueadas, sem passar do fim do buffer
+    // e sem tocar no header do evento seguinte (enquadramento NEXTRAWINPUTBLOCK preservado)
+    const bool filterHid = has_flag(sf::HookFlag_RawInputFilter);
+    const bool filterKbm = has_flag(sf::HookFlag_BlockKbmInput) && sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot);
+    logic::filter_raw_input_buffer(pData, count, capacity, [&](const RAWINPUT& ev) -> bool {
+        if (ev.header.dwType == RIM_TYPEHID) {
+            if (filterHid && classify_raw_hid_handle(ev.header.hDevice) == -1) {
                 if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
+                return true;
             }
-        } else if (has_flag(sf::HookFlag_BlockKbmInput) && sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot) &&
-                   (cur->header.dwType == RIM_TYPEKEYBOARD || cur->header.dwType == RIM_TYPEMOUSE) &&
-                   should_block_kbm_now(false)) {
-            cur->header.dwType = 0xFFFFFFFFu;
-            std::memset(&cur->data, 0, sizeof(cur->data));
+            return false;
         }
-        const uintptr_t nextAddr = (reinterpret_cast<uintptr_t>(cur) + cur->header.dwSize + 7u) & ~static_cast<uintptr_t>(7u);
-        cur = reinterpret_cast<PRAWINPUT>(nextAddr);
-    }
+        if (filterKbm && (ev.header.dwType == RIM_TYPEKEYBOARD || ev.header.dwType == RIM_TYPEMOUSE)) {
+            return should_block_kbm_now(false);
+        }
+        return false;
+    });
     return count;
 }
 
