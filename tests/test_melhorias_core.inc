@@ -440,4 +440,18 @@ void test_melhorias_core(const fs::path& tempRoot) {
                      serr.find("Sessao cancelada") != std::string::npos,
                  "MC: sessao com 2 jogadores sem hook e recusada com mensagem clara");
     }
+
+    // Controles por Bluetooth (PS4/PS5, Switch Pro, BLE) são reconhecidos pelo caminho do dispositivo
+    {
+        using sf::DeviceManager;
+        SF_CHECK(DeviceManager::is_bluetooth_hid_path(
+                     L"hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&09cc#8&2a1b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"),
+                 "MC: DualShock 4 por Bluetooth clássico é reconhecido como Bluetooth");
+        SF_CHECK(DeviceManager::is_bluetooth_hid_path(
+                     L"hid#{00001812-0000-1000-8000-00805f9b34fb}&dev&vid_045e&pid_0b13&rev_0509#9&1&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"),
+                 "MC: controle Bluetooth LE (HID-over-GATT) é reconhecido como Bluetooth");
+        SF_CHECK(!DeviceManager::is_bluetooth_hid_path(
+                     L"hid#vid_054c&pid_09cc&mi_03#7&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"),
+                 "MC: o mesmo controle no cabo USB não é marcado como Bluetooth");
+    }
 }

@@ -45,6 +45,8 @@ public:
 
     // Lista todos os gamepads/joysticks HID RawInput conectados, com nomes amigáveis de produto e VID/PID
     std::vector<HidGamepadInfo> enumerate_hid_gamepads() const;
+    // Caminho de um dispositivo HID ligado por Bluetooth (clássico ou Bluetooth LE)
+    static bool is_bluetooth_hid_path(const std::wstring& lowerPath);
 
     // Registra a janela host para eventos HID RawInput de gamepad em segundo plano (assim o Detectar captura o handle HID exato!)
     static bool register_host_raw_input(HWND hostHwnd);

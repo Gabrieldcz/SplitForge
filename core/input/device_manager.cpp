@@ -192,6 +192,7 @@ std::vector<HidGamepadInfo> DeviceManager::enumerate_hid_gamepads() const {
         gp.pid         = pid;
         gp.igIndex     = parse_ig_index(lowerPath);
         gp.productName = query_hid_friendly_name(lowerPath, vid, pid);
+        if (is_bluetooth_hid_path(lowerPath)) gp.productName += " (Bluetooth)";
         gp.serial      = query_hid_serial(lowerPath);
         list.push_back(std::move(gp));
     }
@@ -203,6 +204,14 @@ std::vector<HidGamepadInfo> DeviceManager::enumerate_hid_gamepads() const {
         return a.devicePath < b.devicePath;
     });
     return list;
+}
+
+bool DeviceManager::is_bluetooth_hid_path(const std::wstring& lowerPath) {
+    // Bluetooth clássico usa o serviço HID 0x1124 e o Bluetooth LE o HID-over-GATT 0x1812:
+    //   ex.: hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&09cc#... (controle de PS4 por Bluetooth)
+    return lowerPath.find(L"{00001124-0000-1000-8000-00805f9b34fb}") != std::wstring::npos ||
+           lowerPath.find(L"{00001812-0000-1000-8000-00805f9b34fb}") != std::wstring::npos ||
+           lowerPath.find(L"bthenum") != std::wstring::npos || lowerPath.find(L"bthledevice") != std::wstring::npos;
 }
 
 std::wstring DeviceManager::query_hid_serial(const std::wstring& devicePath) {

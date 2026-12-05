@@ -207,6 +207,9 @@ private:
     std::vector<MonitorInfo>                      monitors_;
     std::vector<AudioOutputDevice>                audioDevices_;
     std::vector<HidGamepadInfo>                   hidGamepads_;
+    uint64_t                                      hidListSignature_ = 0;     // assinatura da lista de dispositivos do Windows
+    bool                                          hidListDirty_     = false; // entrada de um controle que não está na lista
+    uint64_t                                      idleHidSignature_ = 0;     // mesma assinatura, lida no modo ocioso
     std::array<XInputSlotState, 4>                xinputSlots_{};
     std::vector<NetworkAdapterInfo>               networkAdapters_;
     std::vector<std::filesystem::path>            steamCacheDirs_;

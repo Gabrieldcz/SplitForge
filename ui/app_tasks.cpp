@@ -227,6 +227,8 @@ uint64_t SplitForgeApp::idle_signature() {
             if (slots[i].connected) padMask |= (1ULL << i);
         }
         idlePadMask_ = padMask;
+        // Controles só HID (PS4/PS5 por Bluetooth etc.) não aparecem nos slots XInput
+        idleHidSignature_ = DeviceManager::raw_device_list_signature();
     }
     uint64_t renderedPadMask = 0;
     for (int i = 0; i < 4; ++i) {
@@ -239,6 +241,8 @@ uint64_t SplitForgeApp::idle_signature() {
     h = mix_signature(h, static_cast<uint64_t>(navView_));
     // Diferente do que está na tela = precisa desenhar (o render_frame vai repolar e atualizar)
     h = mix_signature(h, idlePadMask_ ^ renderedPadMask);
+    h = mix_signature(h, (idleHidSignature_ != 0 && idleHidSignature_ != hidListSignature_) ? 1 : 0);
+    h = mix_signature(h, hidListDirty_ ? 1 : 0);
     return h;
 }
 

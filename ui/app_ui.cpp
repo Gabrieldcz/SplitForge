@@ -164,13 +164,17 @@ void SplitForgeApp::on_raw_input(LPARAM lParam) {
     lastActiveHidPath_ = hidPath;
     lastActiveHidTick_ = now;
 
+    bool known = false;
     for (auto& gp : hidGamepads_) {
         if (gp.devicePath == hidPath) {
             gp.activeNow     = true;
             gp.lastInputTick = now;
+            known = true;
             break;
         }
     }
+    // Controle novo (ex.: pareado por Bluetooth com o app aberto): a lista é refeita no próximo ciclo
+    if (!known) hidListDirty_ = true;
 }
 
 void SplitForgeApp::auto_pair_player_controllers() {
@@ -457,6 +461,18 @@ void SplitForgeApp::render_frame() {
         }
         if (connChanged || anyPadInput) {
             lastActivityTick_ = now;
+        }
+        // Controles que não são XInput (PS4/PS5 por Bluetooth, Switch Pro, genéricos) não mudam os slots
+        // XInput ao conectar: por isso a lista HID também é refeita quando a lista de dispositivos do
+        // Windows muda ou quando chega entrada de um controle que ainda não está na lista.
+        const uint64_t hidSig = DeviceManager::raw_device_list_signature();
+        if (hidSig != 0 && hidSig != hidListSignature_) {
+            hidListSignature_ = hidSig;
+            connChanged = true;
+        }
+        if (hidListDirty_) {
+            hidListDirty_ = false;
+            connChanged = true;
         }
         if (connChanged) {
             hidGamepads_ = deviceMgr_.enumerate_hid_gamepads();
