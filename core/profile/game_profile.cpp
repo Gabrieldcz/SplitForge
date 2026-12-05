@@ -4,6 +4,9 @@
 #include "shared/layout_math.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <windows.h>
+
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -33,6 +36,8 @@ nlohmann::json profile_to_json(const GameProfile& p) {
     j["launch_args"]     = p.launchArgs;
     j["launch_delay_ms"] = p.launchDelayMs;
     j["check_firewall"]  = p.checkFirewall;
+    j["allow_without_hook"] = p.allowWithoutHook;
+    j["close_grace_ms"]     = p.closeGraceMs;
 
     j["hooks"] = {
         {"enable_xinput_isolation",   p.hooks.enableXInputIsolation},
@@ -130,6 +135,8 @@ GameProfile profile_from_json(const nlohmann::json& j) {
     p.engine         = j.value("engine", "generic");
     p.launchDelayMs  = j.value("launch_delay_ms", 0);
     p.checkFirewall  = j.value("check_firewall", true);
+    p.allowWithoutHook = j.value("allow_without_hook", false);
+    p.closeGraceMs     = std::clamp(j.value("close_grace_ms", 15000), 0, 120000);
 
     if (j.contains("launch_args") && j["launch_args"].is_array()) {
         p.launchArgs = j["launch_args"].get<std::vector<std::string>>();

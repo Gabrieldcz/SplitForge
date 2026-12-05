@@ -122,6 +122,12 @@ public:
 private:
     void       cleanup_instance_handles(ActiveInstance& inst);
     SharedRect active_rect_for(const PlayerSlotConfig& slot) const;
+    void       stop_session_internal(DWORD graceMs);
+    std::vector<DWORD> query_job_pids() const;
+    void       refresh_instance_families();
+    void       maybe_hook_child(ActiveInstance& inst, DWORD childPid);
+    void       poll_hid_reconnects();
+    void       rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& pads);
 
     bool                        running_          = false;
     bool                        keepSaves_        = true;

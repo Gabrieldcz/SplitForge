@@ -180,8 +180,18 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         if (arch == PeArch::X64) {
             rep.items.push_back({CheckSeverity::Ok, "Executable (x64)", wide_to_utf8(game.executablePath.filename().wstring())});
         } else if (arch == PeArch::X86) {
-            rep.items.push_back({CheckSeverity::Warning, "Executable (x86 32-bit)",
-                "Game is 32-bit x86; splitforge_hook64.dll will be skipped (window layout & workspace isolation still work)."});
+            // Sem a DLL de 64 bits não há redirecionamento de AppData/Documents nem isolamento de controle:
+            // com 2+ jogadores todos gravariam no MESMO save, então a sessão é bloqueada (a menos que o perfil permita)
+            if (playerCount > 1 && !profile.allowWithoutHook) {
+                rep.items.push_back({CheckSeverity::Blocker, "Jogo de 32 bits (x86) sem isolamento",
+                    "Este jogo e de 32 bits e o hook do SplitForge (64 bits) nao pode ser injetado. Sem ele os saves em "
+                    "AppData/Documents e os controles NAO ficam separados: todos os jogadores gravariam no mesmo save. "
+                    "Para iniciar mesmo assim, ative \"allow_without_hook\" no perfil do jogo."});
+            } else {
+                rep.items.push_back({CheckSeverity::Warning, "Jogo de 32 bits (x86)",
+                    "O hook do SplitForge (64 bits) sera ignorado: so a posicao das janelas e as pastas do jogo por jogador "
+                    "funcionam. Saves em AppData/Documents NAO ficam isolados entre jogadores."});
+            }
         } else {
             rep.items.push_back({CheckSeverity::Warning, "Executable Arch", "Unable to detect PE architecture."});
         }

@@ -146,4 +146,46 @@ void test_melhorias_core(const fs::path& tempRoot) {
     SF_CHECK(fs::exists(gameDir / L"Saves" / L"slot1.sav") && fs::exists(gameDir / L"Content" / L"Paks" / L"pak0.pak"),
              "MC: limpeza total preservou a instalacao real");
 
+    // 4. Sem hook (jogo x86) com 2 jogadores: preflight bloqueia e a sessão é recusada com mensagem em português
+    {
+        const fs::path x86Dir = base / L"OldGame32";
+        const fs::path x86Exe = x86Dir / L"Old32.exe";
+        write_minimal_pe_exe(x86Exe, false);
+        sf::GameEntry g;
+        g.id             = "mc_old32";
+        g.name           = "Old 32";
+        g.installDir     = x86Dir;
+        g.executablePath = x86Exe;
+        sf::GameProfile p32;
+        p32.id            = "mc_old32";
+        p32.checkFirewall = false;
+        sf::AppSettings set;
+        const fs::path hookDll = get_exe_dir() / L"splitforge_hook64.dll";
+        const auto rep2 = sf::PreflightChecker::run_checks(g, p32, set, hookDll, 2, false);
+        const auto rep1 = sf::PreflightChecker::run_checks(g, p32, set, hookDll, 1, false);
+        SF_CHECK(rep2.hasBlockers() && !rep1.hasBlockers(), "MC: preflight bloqueia jogo x86 com 2 jogadores (1 jogador ok)");
+        bool claimsIsolation = false;
+        for (const auto& it : rep1.items) {
+            if (it.detail.find("isolation still work") != std::string::npos) claimsIsolation = true;
+        }
+        SF_CHECK(!claimsIsolation, "MC: preflight nao diz mais que o isolamento funciona sem hook");
+        auto p32allow = p32;
+        p32allow.allowWithoutHook = true;
+        SF_CHECK(!sf::PreflightChecker::run_checks(g, p32allow, set, hookDll, 2, false).hasBlockers(),
+                 "MC: allow_without_hook libera o preflight");
+
+        std::vector<sf::PlayerSlotConfig> slots(2);
+        slots[0].playerIndex = 0;
+        slots[0].nickname    = "P1";
+        slots[0].targetRect  = {0, 0, 640, 480};
+        slots[1].playerIndex = 1;
+        slots[1].nickname    = "P2";
+        slots[1].targetRect  = {640, 0, 640, 480};
+        sf::SessionManager sm;
+        std::string serr;
+        const bool started = sm.start_session(g, p32, set, slots, {}, false, hookDll, nullptr, &serr);
+        SF_CHECK(!started && !sm.is_running() && serr.find("allow_without_hook") != std::string::npos &&
+                     serr.find("Sessao cancelada") != std::string::npos,
+                 "MC: sessao com 2 jogadores sem hook e recusada com mensagem clara");
+    }
 }

@@ -102,6 +102,11 @@ struct GameProfile {
     std::vector<std::string>     launchArgs;
     int                          launchDelayMs = 0;  // 0 = lançamento simultâneo em todas as instâncias de tela dividida
     bool                         checkFirewall = true;
+    // Permite iniciar com 2+ jogadores mesmo sem o hook ativo (jogo x86 ou injeção falhou). Sem o hook os saves em
+    // AppData/Documents NÃO ficam isolados, por isso o padrão é recusar a sessão.
+    bool                         allowWithoutHook = false;
+    // Tempo (ms) que o encerramento espera os jogos fecharem sozinhos (após WM_CLOSE) antes de forçar o término.
+    int                          closeGraceMs = 15000;
 
     ProfileHooks                 hooks;
     ProfileWorkspace             workspace;

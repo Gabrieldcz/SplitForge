@@ -143,13 +143,37 @@ bool SessionManager::start_session(const GameEntry& game,
         return false;
     }
     if (players.empty()) {
-        if (outErr) *outErr = "No player slots configured.";
+        if (outErr) *outErr = "Nenhum jogador configurado.";
+        return false;
+    }
+
+    const PeArch targetArch = detect_pe_arch(game.executablePath);
+    const bool canInject64  = (targetArch == PeArch::X64) && fs::exists(hookDllPath);
+    const bool multiPlayer  = players.size() > 1;
+    // Sem hook não há redirecionamento de AppData/Documents: com 2+ jogadores todos gravariam no MESMO save
+    if (multiPlayer && !canInject64 && !profile.allowWithoutHook) {
+        const std::string why = (targetArch == PeArch::X86)
+            ? "o jogo e de 32 bits (x86) e o hook do SplitForge e de 64 bits"
+            : (fs::exists(hookDllPath) ? "nao foi possivel identificar o executavel como 64 bits"
+                                       : "o arquivo splitforge_hook64.dll nao foi encontrado ao lado do SplitForge.exe");
+        const std::string msg = "Sessao cancelada: " + why + ". Sem o hook, os saves e os controles NAO ficam separados "
+                                "e todos os jogadores gravariam no mesmo save. Para iniciar mesmo assim, ative "
+                                "\"allow_without_hook\" no perfil do jogo.";
+        Logger::instance().error("Session", "Refusing multi-player session without hook (arch=" +
+                                            std::to_string(static_cast<int>(targetArch)) + ").");
+        if (outErr) *outErr = msg;
         return false;
     }
     report("Preparando sessao e registro de backup...", 0.05f);
 
     hostHwnd_      = hostHwnd;
     keepSaves_     = settings.keepPlayerSaves;
+    closeGraceMs_  = static_cast<DWORD>(std::clamp(profile.closeGraceMs, 0, 120000));
+    hookDllPath_   = hookDllPath;
+    canInjectChildren_ = canInject64;
+    lastFamilyTick_    = 0;
+    lastHidPollTick_   = 0;
+    hidSignature_      = DeviceManager::raw_device_list_signature();
     useGuardian_   = profile.hooks.windowGuardian;
     topmostActive_ = coverTaskbar;
     aspectToggled_ = false;
@@ -197,9 +221,6 @@ bool SessionManager::start_session(const GameEntry& game,
         jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(hJob_, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
     }
-
-    const PeArch targetArch = detect_pe_arch(game.executablePath);
-    const bool canInject64  = (targetArch == PeArch::X64) && fs::exists(hookDllPath);
 
     // Mescla automaticamente os pares virtuais do DirectNet do SplitForge (127.10.0.X) quando o DirectNet está rodando (sem Radmin/ZeroTier!)
     AppSettings effectiveSettings = settings;
@@ -440,7 +461,7 @@ bool SessionManager::start_session(const GameEntry& game,
                     instances_.push_back(std::move(tmp));
                 }
             }
-            stop_session();
+            stop_session_internal(0);
             return false;
         }
     }
@@ -487,7 +508,7 @@ bool SessionManager::start_session(const GameEntry& game,
             if (outErr) *outErr = err;
             close_pending_threads();
             instances_.push_back(std::move(inst));
-            stop_session();
+            stop_session_internal(0);
             return false;
         }
 
@@ -586,6 +607,19 @@ bool SessionManager::start_session(const GameEntry& game,
                 Logger::instance().warn("Session", "Hook injection failed for P" + std::to_string(ps.slot.playerIndex + 1) +
                                                    ": " + injErr);
             }
+        }
+
+        // Sem hook ativo numa sessão com 2+ jogadores os saves seriam compartilhados: aborta ANTES de liberar o processo
+        if (multiPlayer && !inst.hookInjected && !profile.allowWithoutHook) {
+            Logger::instance().error("Session", "Aborting: hook not active for " + ps.slot.nickname + ".");
+            if (outErr) *outErr = "Sessao cancelada: o hook do SplitForge nao foi ativado em " + ps.slot.nickname +
+                                  " (detalhes no log). Sem ele, os saves e os controles nao ficam separados entre os "
+                                  "jogadores. Para iniciar mesmo assim, ative \"allow_without_hook\" no perfil do jogo.";
+            CloseHandle(pi.hThread);
+            close_pending_threads();
+            instances_.push_back(std::move(inst));
+            stop_session_internal(0);
+            return false;
         }
 
         Logger::instance().info(
