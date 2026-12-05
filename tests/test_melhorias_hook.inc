@@ -3,6 +3,7 @@
 // Valida a lógica pura em hook/hook_logic.hpp e hook/socket_logic.hpp, que é exatamente o código que roda dentro do jogo.
 
 #include "hook/hook_logic.hpp"
+#include "hook/socket_logic.hpp"
 
 #include <shlobj.h>
 
@@ -231,6 +232,72 @@ void test_isolated_names() {
              "Local\\ prefixed game mapping isolated per player");
 }
 
+void test_v4_mapped_sockets() {
+    sockaddr_storage ss{};
+    const int len6 = logic::make_ipv4_endpoint(AF_INET6, 0x0100007Fu, htons(7777), ss);
+    logic::Ipv4Endpoint ep{};
+    SF_CHECK(len6 == static_cast<int>(sizeof(sockaddr_in6)) &&
+                 logic::get_ipv4_endpoint(reinterpret_cast<const sockaddr*>(&ss), len6, ep) &&
+                 ep.ipNet == 0x0100007Fu && ep.portNet == htons(7777) && ep.family == AF_INET6,
+             "::ffff:127.0.0.1:7777 (DualMode socket) recognized as IPv4 127.0.0.1:7777");
+
+    sockaddr_in6 pure{};
+    pure.sin6_family = AF_INET6;
+    pure.sin6_addr.s6_addr[15] = 1;  // ::1
+    SF_CHECK(!logic::get_ipv4_endpoint(reinterpret_cast<const sockaddr*>(&pure), sizeof(pure), ep),
+             "Real IPv6 (::1) is not treated as IPv4");
+
+    sockaddr_in6 any6{};
+    any6.sin6_family = AF_INET6;
+    any6.sin6_port   = htons(47777);
+    uint16_t portNet = 0;
+    SF_CHECK(logic::is_v6_unspecified(reinterpret_cast<const sockaddr*>(&any6), sizeof(any6), portNet) && portNet == htons(47777),
+             "DualMode wildcard bind [::]:port detected");
+
+    sockaddr_in v4{};
+    v4.sin_family      = AF_INET;
+    v4.sin_port        = htons(1234);
+    v4.sin_addr.s_addr = 0xFFFFFFFFu;
+    SF_CHECK(logic::get_ipv4_endpoint(reinterpret_cast<const sockaddr*>(&v4), sizeof(v4), ep) && ep.family == AF_INET &&
+                 ep.ipNet == 0xFFFFFFFFu,
+             "Plain sockaddr_in still handled");
+    SF_CHECK(!logic::get_ipv4_endpoint(reinterpret_cast<const sockaddr*>(&ss), 8, ep), "Truncated sockaddr rejected");
+
+    // Prova ao vivo: socket DualMode envia para ::ffff:127.0.0.1 e um socket IPv4 recebe (o caminho que o hook agora cobre)
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+        SOCKET rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        SOCKET tx = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+        bool ok = false;
+        if (rx != INVALID_SOCKET && tx != INVALID_SOCKET) {
+            DWORD off = 0;
+            setsockopt(tx, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&off), sizeof(off));
+            sockaddr_in rxAddr{};
+            rxAddr.sin_family      = AF_INET;
+            rxAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            rxAddr.sin_port        = 0;
+            int alen = sizeof(rxAddr);
+            DWORD toMs = 1000;
+            setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&toMs), sizeof(toMs));
+            if (bind(rx, reinterpret_cast<const sockaddr*>(&rxAddr), sizeof(rxAddr)) == 0 &&
+                getsockname(rx, reinterpret_cast<sockaddr*>(&rxAddr), &alen) == 0) {
+                sockaddr_storage dst{};
+                const int dlen = logic::make_ipv4_endpoint(AF_INET6, rxAddr.sin_addr.s_addr, rxAddr.sin_port, dst);
+                const char msg[] = "SFV4MAP";
+                if (sendto(tx, msg, sizeof(msg), 0, reinterpret_cast<const sockaddr*>(&dst), dlen) == static_cast<int>(sizeof(msg))) {
+                    char got[16]{};
+                    ok = recvfrom(rx, got, sizeof(got), 0, nullptr, nullptr) == static_cast<int>(sizeof(msg)) &&
+                         std::memcmp(got, msg, sizeof(msg)) == 0;
+                }
+            }
+        }
+        if (rx != INVALID_SOCKET) closesocket(rx);
+        if (tx != INVALID_SOCKET) closesocket(tx);
+        WSACleanup();
+        SF_CHECK(ok, "v4-mapped IPv6 endpoint built by make_ipv4_endpoint reaches an IPv4 socket on 127.0.0.1");
+    }
+}
+
 }  // namespace sf_melhorias_hook_tests
 
 void test_melhorias_hook(const fs::path& tempRoot) {
@@ -243,4 +310,5 @@ void test_melhorias_hook(const fs::path& tempRoot) {
     test_saved_games_redirect();
     test_saved_games_directory_creation(tempRoot);
     test_isolated_names();
+    test_v4_mapped_sockets();
 }

@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "hook/hook_state.hpp"
+#include "hook/socket_logic.hpp"
 
 #include <MinHook.h>
 
@@ -116,32 +117,42 @@ bool query_direct_tcp_relay_port(uint8_t targetSlot, uint16_t targetPortHost, ui
     return ok;
 }
 
-bool maybe_rewrite_direct_tcp_target(const sockaddr* name, int namelen, sockaddr_in& outRedirected) {
+bool maybe_rewrite_direct_tcp_target(const sockaddr* name, int namelen, sockaddr_storage& outRedirected, int& outLen) {
     if (!is_active() || !has_flag(sf::HookFlag_LanSocketBridge)) return false;
     if (state().cfg.directTunnelCtrlPort == 0) return false;
-    if (!name || namelen < static_cast<int>(sizeof(sockaddr_in)) || name->sa_family != AF_INET) return false;
+    // Aceita sockaddr_in e sockaddr_in6 v4-mapeado (::ffff:127.10.0.x de sockets DualMode)
+    logic::Ipv4Endpoint ep{};
+    if (!logic::get_ipv4_endpoint(name, namelen, ep)) return false;
 
-    const auto* sin = reinterpret_cast<const sockaddr_in*>(name);
-    const uint8_t slot = extract_direct_virtual_slot(sin->sin_addr.s_addr);
-    if (slot == 0 || sin->sin_port == 0) return false;
+    const uint8_t slot = extract_direct_virtual_slot(ep.ipNet);
+    if (slot == 0 || ep.portNet == 0) return false;
 
-    const uint16_t targetPort = static_cast<uint16_t>(((sin->sin_port & 0xFFu) << 8) | ((sin->sin_port >> 8) & 0xFFu));
+    const uint16_t targetPort = logic::port_net_to_host(ep.portNet);
     TlsReentryGuard guard(g_lanTls);
     if (!guard.entered) return false;
 
     uint16_t relayPort = 0;
     if (!query_direct_tcp_relay_port(slot, targetPort, relayPort)) return false;
 
-    outRedirected                 = *sin;
-    outRedirected.sin_addr.s_addr = 0x0100007Fu;  // 127.0.0.1
-    outRedirected.sin_port        = static_cast<u_short>(((relayPort & 0xFFu) << 8) | ((relayPort >> 8) & 0xFFu));
+    if (ep.family == AF_INET) {
+        // Mantém o resto do sockaddr_in original (como antes), trocando só IP e porta
+        std::memset(&outRedirected, 0, sizeof(outRedirected));
+        std::memcpy(&outRedirected, name, sizeof(sockaddr_in));
+        auto* sin = reinterpret_cast<sockaddr_in*>(&outRedirected);
+        sin->sin_addr.s_addr = 0x0100007Fu;  // 127.0.0.1
+        sin->sin_port        = logic::port_host_to_net(relayPort);
+        outLen = static_cast<int>(sizeof(sockaddr_in));
+    } else {
+        outLen = logic::make_ipv4_endpoint(AF_INET6, 0x0100007Fu, logic::port_host_to_net(relayPort), outRedirected);
+    }
 
     if (state().sharedCfg) {
         InterlockedIncrement(&state().sharedCfg->directTunnelRelays);
     }
     if (g_lanLogCount.fetch_add(1) < 12) {
-        hook_log("DirectNet TCP proxy: redirected 127.10.0.%u:%u -> 127.0.0.1:%u cleanly.",
-                 static_cast<unsigned>(slot), static_cast<unsigned>(targetPort), static_cast<unsigned>(relayPort));
+        hook_log("DirectNet TCP proxy: redirected 127.10.0.%u:%u -> 127.0.0.1:%u cleanly (%s).",
+                 static_cast<unsigned>(slot), static_cast<unsigned>(targetPort), static_cast<unsigned>(relayPort),
+                 ep.family == AF_INET6 ? "v4-mapped IPv6" : "IPv4");
     }
     return true;
 }
@@ -221,10 +232,12 @@ bool is_caller_steam_emu_module(void* returnAddress) {
            _wcsicmp(base, L"steam_api.dll") == 0;
 }
 
-void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const sockaddr_in& origDst) {
+// Espelha um broadcast/multicast de descoberta LAN. origDst pode ser sockaddr_in ou sockaddr_in6 v4-mapeado:
+// os destinos espelhados são montados na MESMA família do original (o socket só aceita a família dele).
+void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const logic::Ipv4Endpoint& origDst) {
     if (!g_origSendTo || !buf || len <= 0) return;
 
-    const uint16_t portHost = static_cast<uint16_t>(((origDst.sin_port & 0xFFu) << 8) | ((origDst.sin_port >> 8) & 0xFFu));
+    const uint16_t portHost = logic::port_net_to_host(origDst.portNet);
     if (is_system_broadcast_port(portHost) || is_caller_os_or_driver_module()) return;
 
     const int savedWsaErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
@@ -239,33 +252,34 @@ void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const s
         return;
     }
 
+    sockaddr_storage dst{};
     // 1. Para jogos de LAN direta (portas fora do emulador Steam), espelha para 127.0.0.1:<port> (e 127.0.0.2..N com VirtualLoopbackIp)
     if (!isSteamPort) {
         const uint32_t maxLocalSlots = has_flag(sf::HookFlag_VirtualLoopbackIp)
                                            ? std::clamp<uint32_t>(cfg.playerCount, 1u, 16u)
                                            : 1u;
         for (uint32_t slot = 1u; slot <= maxLocalSlots; ++slot) {
-            sockaddr_in localDst = origDst;
-            localDst.sin_addr.s_addr = (slot << 24) | 0x0000007Fu;  // 127.0.0.<slot> na ordem de bytes de rede (x64 LE)
-            g_origSendTo(s, buf, len, flags, reinterpret_cast<const sockaddr*>(&localDst), sizeof(localDst));
+            const uint32_t localIpNet = (slot << 24) | 0x0000007Fu;  // 127.0.0.<slot> na ordem de bytes de rede (x64 LE)
+            const int dstLen = logic::make_ipv4_endpoint(origDst.family, localIpNet, origDst.portNet, dst);
+            g_origSendTo(s, buf, len, flags, reinterpret_cast<const sockaddr*>(&dst), dstLen);
         }
     }
 
     // 2. Espelha para cada IP de VPN/DirectNet de amigo remoto configurado, para amigos em outros estados verem o lobby LAN do host!
     for (uint32_t i = 0; i < peerCount; ++i) {
         const uint32_t peerIpNet = cfg.lanRelayPeerIpsNet[i];
-        if (peerIpNet == 0 || peerIpNet == 0x0100007Fu || peerIpNet == origDst.sin_addr.s_addr) continue;
-        sockaddr_in peerDst = origDst;
-        peerDst.sin_addr.s_addr = peerIpNet;
-        g_origSendTo(s, buf, len, flags, reinterpret_cast<const sockaddr*>(&peerDst), sizeof(peerDst));
+        if (peerIpNet == 0 || peerIpNet == 0x0100007Fu || peerIpNet == origDst.ipNet) continue;
+        const int dstLen = logic::make_ipv4_endpoint(origDst.family, peerIpNet, origDst.portNet, dst);
+        g_origSendTo(s, buf, len, flags, reinterpret_cast<const sockaddr*>(&dst), dstLen);
     }
 
     if (state().sharedCfg) {
         InterlockedIncrement(&state().sharedCfg->lanBroadcastRelays);
     }
     if (g_lanLogCount.fetch_add(1) < 8) {
-        hook_log("LAN Broadcast Bridge mirrored %dB UDP discovery packet on port %u (%s + %u remote peers).",
-                 len, static_cast<unsigned>(portHost), isSteamPort ? "steam-remote-only" : "local", peerCount);
+        hook_log("LAN Broadcast Bridge mirrored %dB UDP discovery packet on port %u (%s + %u remote peers%s).",
+                 len, static_cast<unsigned>(portHost), isSteamPort ? "steam-remote-only" : "local", peerCount,
+                 origDst.family == AF_INET6 ? ", v4-mapped IPv6" : "");
     }
 
     if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedWsaErr);
@@ -273,28 +287,28 @@ void mirror_udp_broadcast(SOCKET s, const char* buf, int len, int flags, const s
 
 // Garante que um socket cliente sem bind mirando 127.0.0.1 associe seu IP de origem ao loopback exclusivo deste jogador
 // (127.0.0.2 / 127.0.0.3 / 127.0.0.4) para que servidores host nunca expulsem o P2+ como cliente 127.0.0.1 duplicado!
+// Funciona também em sockets DualMode (IPv6 com destino ::ffff:127.0.0.x): o bind usa ::ffff:127.0.0.(P+1).
 void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstLen) {
     if (!is_active() || !has_flag(sf::HookFlag_VirtualLoopbackIp) || !g_origBind || !g_fnGetSockName) return;
     const uint32_t vip = state().cfg.virtualLoopbackIpNet;
     if (vip == 0 || vip == 0x0100007Fu) return;
-    if (!dst || dstLen < static_cast<int>(sizeof(sockaddr_in)) || dst->sa_family != AF_INET) return;
 
-    const auto* sinDst = reinterpret_cast<const sockaddr_in*>(dst);
+    logic::Ipv4Endpoint ep{};
+    if (!logic::get_ipv4_endpoint(dst, dstLen, ep)) return;
     // Só faz bind do loopback de origem exclusivo ao falar com o host local (127.0.0.1..127.0.0.31), nunca com WAN externa/DirectNet 127.10.x.x
-    const uint8_t b0 = static_cast<uint8_t>(sinDst->sin_addr.s_addr & 0xFFu);
-    const uint8_t b1 = static_cast<uint8_t>((sinDst->sin_addr.s_addr >> 8) & 0xFFu);
+    const uint8_t b0 = static_cast<uint8_t>(ep.ipNet & 0xFFu);
+    const uint8_t b1 = static_cast<uint8_t>((ep.ipNet >> 8) & 0xFFu);
     if (b0 != 127u || b1 != 0u) return;
 
     const int savedErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
-    sockaddr_in cur{};
+    sockaddr_storage cur{};
     int curLen = sizeof(cur);
-    const bool alreadyBound = (g_fnGetSockName(s, reinterpret_cast<sockaddr*>(&cur), &curLen) == 0 && cur.sin_port != 0);
+    const bool alreadyBound = (g_fnGetSockName(s, reinterpret_cast<sockaddr*>(&cur), &curLen) == 0 &&
+                               logic::sockaddr_port_net(reinterpret_cast<const sockaddr*>(&cur), curLen) != 0);
     if (!alreadyBound) {
-        sockaddr_in localBind{};
-        localBind.sin_family      = AF_INET;
-        localBind.sin_addr.s_addr = vip;
-        localBind.sin_port        = 0;
-        if (g_origBind(s, reinterpret_cast<const sockaddr*>(&localBind), sizeof(localBind)) == 0) {
+        sockaddr_storage localBind{};
+        const int bindLen = logic::make_ipv4_endpoint(ep.family, vip, 0, localBind);
+        if (g_origBind(s, reinterpret_cast<const sockaddr*>(&localBind), bindLen) == 0) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->virtualIpBinds);
         }
     }
@@ -303,52 +317,72 @@ void ensure_virtual_loopback_source_bind(SOCKET s, const sockaddr* dst, int dstL
 
 int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
     if (!g_origBind) return SOCKET_ERROR;
-    if (is_active() && name && namelen >= static_cast<int>(sizeof(sockaddr_in)) && name->sa_family == AF_INET) {
-        const auto* sin = reinterpret_cast<const sockaddr_in*>(name);
-        const uint16_t portHost = static_cast<uint16_t>(((sin->sin_port & 0xFFu) << 8) | ((sin->sin_port >> 8) & 0xFFu));
-        const bool isOsCaller   = is_caller_os_or_driver_module();
-        const bool isSteamEmu   = is_caller_steam_emu_module(__builtin_return_address(0));
+    if (is_active() && name) {
+        logic::Ipv4Endpoint ep{};
+        const bool hasV4 = logic::get_ipv4_endpoint(name, namelen, ep);
+        uint16_t v6AnyPortNet = 0;
+        const bool isV6Any = !hasV4 && logic::is_v6_unspecified(name, namelen, v6AnyPortNet);
 
-        // Só injeta SO_REUSEADDR em sockets UDP de descoberta LAN de jogo, curinga (INADDR_ANY) e não exclusivos;
-        // nunca mexe em sockets do SO/driver, do emulador Steam/Photon, binds unicast explícitos ou portas sequenciais de servidor!
-        if (has_flag(sf::HookFlag_LanSocketBridge) && sin->sin_port != 0 &&
-            sin->sin_addr.s_addr == INADDR_ANY &&
-            !isOsCaller && !isSteamEmu &&
-            !is_shared_steam_or_photon_port(portHost) &&
-            !is_system_or_exclusive_udp_port(portHost) &&
-            g_fnGetSockOpt && g_fnSetSockOpt) {
-            int sockType = 0;
-            int optLen = sizeof(sockType);
-            if (g_fnGetSockOpt(s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&sockType), &optLen) == 0 &&
-                sockType == SOCK_DGRAM) {
-                const int savedErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
-                BOOL reuse = TRUE;
-                if (g_fnSetSockOpt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse)) == 0) {
-                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->lanReuseAddrFixes);
-                }
-                BOOL mcastLoop = TRUE;
-                g_fnSetSockOpt(s, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&mcastLoop), sizeof(mcastLoop));
-                if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedErr);
-            }
-        }
+        if (hasV4 || isV6Any) {
+            const uint16_t portNet  = hasV4 ? ep.portNet : v6AnyPortNet;
+            const uint16_t portHost = logic::port_net_to_host(portNet);
+            const bool isAnyAddr    = isV6Any || ep.ipNet == INADDR_ANY;
+            const bool isOsCaller   = is_caller_os_or_driver_module();
+            const bool isSteamEmu   = is_caller_steam_emu_module(__builtin_return_address(0));
 
-        // ForceBindIP nativo: reescreve INADDR_ANY / 127.0.0.1 para o endereço dedicado 127.0.0.(P+1) deste jogador
-        // (nunca reescreve sockets do SO/driver, do emulador Steam ou do Photon, para a descoberta externa por LAN/DirectNet continuar funcionando!)
-        if (has_flag(sf::HookFlag_VirtualLoopbackIp) && !isOsCaller && !isSteamEmu) {
-            const uint32_t vip = state().cfg.virtualLoopbackIpNet;
-            const bool isAnyOrLoop1 = (sin->sin_addr.s_addr == 0 || sin->sin_addr.s_addr == 0x0100007Fu);
-            if (vip != 0 && vip != 0x0100007Fu && isAnyOrLoop1 && !is_shared_steam_or_photon_port(portHost)) {
-                sockaddr_in rewritten = *sin;
-                rewritten.sin_addr.s_addr = vip;
-                const int rc = g_origBind(s, reinterpret_cast<const sockaddr*>(&rewritten), sizeof(rewritten));
-                if (rc == 0) {
-                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->virtualIpBinds);
-                    if (g_lanLogCount.fetch_add(1) < 12) {
-                        hook_log("Virtual Loopback IP bound port %u -> 127.0.0.%u cleanly.",
-                                 static_cast<unsigned>(portHost),
-                                 static_cast<unsigned>((vip >> 24) & 0xFFu));
+            // Só injeta SO_REUSEADDR em sockets UDP de descoberta LAN de jogo, curinga (INADDR_ANY / :: / ::ffff:0.0.0.0) e não exclusivos;
+            // nunca mexe em sockets do SO/driver, do emulador Steam/Photon, binds unicast explícitos ou portas sequenciais de servidor!
+            if (has_flag(sf::HookFlag_LanSocketBridge) && portNet != 0 && isAnyAddr &&
+                !isOsCaller && !isSteamEmu &&
+                !is_shared_steam_or_photon_port(portHost) &&
+                !is_system_or_exclusive_udp_port(portHost) &&
+                g_fnGetSockOpt && g_fnSetSockOpt) {
+                int sockType = 0;
+                int optLen = sizeof(sockType);
+                if (g_fnGetSockOpt(s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&sockType), &optLen) == 0 &&
+                    sockType == SOCK_DGRAM) {
+                    const int savedErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
+                    BOOL reuse = TRUE;
+                    if (g_fnSetSockOpt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse)) == 0) {
+                        if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->lanReuseAddrFixes);
                     }
-                    return 0;
+                    BOOL mcastLoop = TRUE;
+                    if (name->sa_family == AF_INET6) {
+                        DWORD loop6 = 1;
+                        g_fnSetSockOpt(s, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, reinterpret_cast<const char*>(&loop6), sizeof(loop6));
+                    }
+                    g_fnSetSockOpt(s, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&mcastLoop), sizeof(mcastLoop));
+                    if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedErr);
+                }
+            }
+
+            // ForceBindIP nativo: reescreve INADDR_ANY / 127.0.0.1 (ou ::ffff:0.0.0.0 / ::ffff:127.0.0.1) para o endereço
+            // dedicado 127.0.0.(P+1) deste jogador, na mesma família do bind original. "::" puro NÃO é reescrito
+            // (perderia o IPv6 do socket DualMode). Nunca reescreve sockets do SO/driver, do emulador Steam ou do Photon.
+            if (hasV4 && has_flag(sf::HookFlag_VirtualLoopbackIp) && !isOsCaller && !isSteamEmu) {
+                const uint32_t vip = state().cfg.virtualLoopbackIpNet;
+                const bool isAnyOrLoop1 = (ep.ipNet == 0 || ep.ipNet == 0x0100007Fu);
+                if (vip != 0 && vip != 0x0100007Fu && isAnyOrLoop1 && !is_shared_steam_or_photon_port(portHost)) {
+                    sockaddr_storage rewritten{};
+                    int rewrittenLen = 0;
+                    if (ep.family == AF_INET) {
+                        std::memcpy(&rewritten, name, sizeof(sockaddr_in));
+                        reinterpret_cast<sockaddr_in*>(&rewritten)->sin_addr.s_addr = vip;
+                        rewrittenLen = static_cast<int>(sizeof(sockaddr_in));
+                    } else {
+                        rewrittenLen = logic::make_ipv4_endpoint(AF_INET6, vip, ep.portNet, rewritten);
+                    }
+                    const int rc = g_origBind(s, reinterpret_cast<const sockaddr*>(&rewritten), rewrittenLen);
+                    if (rc == 0) {
+                        if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->virtualIpBinds);
+                        if (g_lanLogCount.fetch_add(1) < 12) {
+                            hook_log("Virtual Loopback IP bound port %u -> 127.0.0.%u cleanly%s.",
+                                     static_cast<unsigned>(portHost),
+                                     static_cast<unsigned>((vip >> 24) & 0xFFu),
+                                     ep.family == AF_INET6 ? " (v4-mapped IPv6)" : "");
+                        }
+                        return 0;
+                    }
                 }
             }
         }
@@ -360,13 +394,12 @@ int WSAAPI Detour_sendto(SOCKET s, const char* buf, int len, int flags, const so
     if (!g_origSendTo) return SOCKET_ERROR;
     ensure_virtual_loopback_source_bind(s, to, tolen);
     const int rc = g_origSendTo(s, buf, len, flags, to, tolen);
-    if (is_active() && has_flag(sf::HookFlag_LanSocketBridge) &&
-        to && tolen >= static_cast<int>(sizeof(sockaddr_in)) && to->sa_family == AF_INET && buf && len > 0) {
-        const auto* sin = reinterpret_cast<const sockaddr_in*>(to);
-        if (sin->sin_port != 0 && is_lan_broadcast_or_multicast_ipv4(sin->sin_addr.s_addr)) {
+    if (is_active() && has_flag(sf::HookFlag_LanSocketBridge) && to && buf && len > 0) {
+        logic::Ipv4Endpoint ep{};
+        if (logic::get_ipv4_endpoint(to, tolen, ep) && ep.portNet != 0 && is_lan_broadcast_or_multicast_ipv4(ep.ipNet)) {
             TlsReentryGuard guard(g_lanTls);
             if (guard.entered) {
-                mirror_udp_broadcast(s, buf, len, flags, *sin);
+                mirror_udp_broadcast(s, buf, len, flags, ep);
             }
         }
     }
@@ -380,15 +413,13 @@ int WSAAPI Detour_WSASendTo(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, L
     ensure_virtual_loopback_source_bind(s, lpTo, iTolen);
     const int rc = g_origWsaSendTo(s, lpBuffers, dwBufferCount, lpNumberOfBytesSent, dwFlags,
                                    lpTo, iTolen, lpOverlapped, lpCompletionRoutine);
-    if (is_active() && has_flag(sf::HookFlag_LanSocketBridge) &&
-        lpTo && iTolen >= static_cast<int>(sizeof(sockaddr_in)) && lpTo->sa_family == AF_INET &&
-        lpBuffers && dwBufferCount > 0) {
-        const auto* sin = reinterpret_cast<const sockaddr_in*>(lpTo);
-        if (sin->sin_port != 0 && is_lan_broadcast_or_multicast_ipv4(sin->sin_addr.s_addr)) {
+    if (is_active() && has_flag(sf::HookFlag_LanSocketBridge) && lpTo && lpBuffers && dwBufferCount > 0) {
+        logic::Ipv4Endpoint ep{};
+        if (logic::get_ipv4_endpoint(lpTo, iTolen, ep) && ep.portNet != 0 && is_lan_broadcast_or_multicast_ipv4(ep.ipNet)) {
             TlsReentryGuard guard(g_lanTls);
             if (guard.entered) {
                 if (dwBufferCount == 1 && lpBuffers[0].buf && lpBuffers[0].len > 0) {
-                    mirror_udp_broadcast(s, lpBuffers[0].buf, static_cast<int>(lpBuffers[0].len), 0, *sin);
+                    mirror_udp_broadcast(s, lpBuffers[0].buf, static_cast<int>(lpBuffers[0].len), 0, ep);
                 } else {
                     size_t total = 0;
                     for (DWORD i = 0; i < dwBufferCount; ++i) total += lpBuffers[i].len;
@@ -401,7 +432,7 @@ int WSAAPI Detour_WSASendTo(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, L
                             }
                         }
                         if (!flat.empty()) {
-                            mirror_udp_broadcast(s, flat.data(), static_cast<int>(flat.size()), 0, *sin);
+                            mirror_udp_broadcast(s, flat.data(), static_cast<int>(flat.size()), 0, ep);
                         }
                     }
                 }
@@ -413,9 +444,10 @@ int WSAAPI Detour_WSASendTo(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, L
 
 int WSAAPI Detour_connect(SOCKET s, const sockaddr* name, int namelen) {
     if (!g_origConnect) return SOCKET_ERROR;
-    sockaddr_in redir{};
-    if (maybe_rewrite_direct_tcp_target(name, namelen, redir)) {
-        return g_origConnect(s, reinterpret_cast<const sockaddr*>(&redir), sizeof(redir));
+    sockaddr_storage redir{};
+    int redirLen = 0;
+    if (maybe_rewrite_direct_tcp_target(name, namelen, redir, redirLen)) {
+        return g_origConnect(s, reinterpret_cast<const sockaddr*>(&redir), redirLen);
     }
     ensure_virtual_loopback_source_bind(s, name, namelen);
     return g_origConnect(s, name, namelen);
@@ -424,13 +456,82 @@ int WSAAPI Detour_connect(SOCKET s, const sockaddr* name, int namelen) {
 int WSAAPI Detour_WSAConnect(SOCKET s, const sockaddr* name, int namelen,
                              LPWSABUF lpCallerData, LPWSABUF lpCalleeData, LPQOS lpSQOS, LPQOS lpGQOS) {
     if (!g_origWsaConnect) return SOCKET_ERROR;
-    sockaddr_in redir{};
-    if (maybe_rewrite_direct_tcp_target(name, namelen, redir)) {
-        return g_origWsaConnect(s, reinterpret_cast<const sockaddr*>(&redir), sizeof(redir),
+    sockaddr_storage redir{};
+    int redirLen = 0;
+    if (maybe_rewrite_direct_tcp_target(name, namelen, redir, redirLen)) {
+        return g_origWsaConnect(s, reinterpret_cast<const sockaddr*>(&redir), redirLen,
                                 lpCallerData, lpCalleeData, lpSQOS, lpGQOS);
     }
     ensure_virtual_loopback_source_bind(s, name, namelen);
     return g_origWsaConnect(s, name, namelen, lpCallerData, lpCalleeData, lpSQOS, lpGQOS);
+}
+
+// ConnectEx (mswsock) só é obtido por WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER): é o que o .NET usa no
+// Socket.ConnectAsync. O ponteiro devolvido é interceptado na primeira vez que o jogo o pede.
+using ConnectExFn = BOOL(PASCAL*)(SOCKET, const sockaddr*, int, PVOID, DWORD, LPDWORD, LPOVERLAPPED);
+const GUID kWsaIdConnectEx = {0x25A207B9, 0xDDF3, 0x4660, {0x8E, 0xE9, 0x76, 0xE5, 0x8C, 0x74, 0x06, 0x3E}};
+
+ConnectExFn           g_origConnectEx   = nullptr;
+std::atomic<void*>    g_connectExTarget{nullptr};
+std::atomic<bool>     g_connectExOtherLogged{false};
+
+BOOL PASCAL Detour_ConnectEx(SOCKET s, const sockaddr* name, int namelen, PVOID lpSendBuffer, DWORD dwSendDataLength,
+                             LPDWORD lpdwBytesSent, LPOVERLAPPED lpOverlapped) {
+    if (!g_origConnectEx) {
+        if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(WSAEINVAL);
+        return FALSE;
+    }
+    sockaddr_storage redir{};
+    int redirLen = 0;
+    if (maybe_rewrite_direct_tcp_target(name, namelen, redir, redirLen)) {
+        return g_origConnectEx(s, reinterpret_cast<const sockaddr*>(&redir), redirLen,
+                               lpSendBuffer, dwSendDataLength, lpdwBytesSent, lpOverlapped);
+    }
+    // O ConnectEx exige socket já com bind (o .NET faz bind em Any:0 antes): aqui só ajuda se ainda não tiver bind
+    ensure_virtual_loopback_source_bind(s, name, namelen);
+    return g_origConnectEx(s, name, namelen, lpSendBuffer, dwSendDataLength, lpdwBytesSent, lpOverlapped);
+}
+
+void maybe_hook_connectex(void* target) {
+    if (!target) return;
+    void* expected = nullptr;
+    if (!g_connectExTarget.compare_exchange_strong(expected, target)) {
+        if (expected != target && !g_connectExOtherLogged.exchange(true)) {
+            hook_log("ConnectEx from another provider (0x%p) left unhooked; already hooked 0x%p.", target, expected);
+        }
+        return;
+    }
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&Detour_ConnectEx), reinterpret_cast<void**>(&g_origConnectEx)) == MH_OK &&
+        MH_EnableHook(target) == MH_OK) {
+        hook_log("Hooked ConnectEx (0x%p) obtained via WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER).", target);
+    } else {
+        g_origConnectEx = nullptr;
+        g_connectExTarget.store(nullptr);
+    }
+}
+
+using WsaIoctlFn = int(WSAAPI*)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED,
+                                LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+WsaIoctlFn g_origWsaIoctl = nullptr;
+
+int WSAAPI Detour_WSAIoctl(SOCKET s, DWORD dwIoControlCode, LPVOID lpvInBuffer, DWORD cbInBuffer, LPVOID lpvOutBuffer,
+                           DWORD cbOutBuffer, LPDWORD lpcbBytesReturned, LPWSAOVERLAPPED lpOverlapped,
+                           LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine) {
+    if (!g_origWsaIoctl) return SOCKET_ERROR;
+    const int rc = g_origWsaIoctl(s, dwIoControlCode, lpvInBuffer, cbInBuffer, lpvOutBuffer, cbOutBuffer,
+                                  lpcbBytesReturned, lpOverlapped, lpCompletionRoutine);
+    if (rc == 0 && dwIoControlCode == SIO_GET_EXTENSION_FUNCTION_POINTER && is_active() &&
+        (has_flag(sf::HookFlag_LanSocketBridge) || has_flag(sf::HookFlag_VirtualLoopbackIp)) &&
+        lpvInBuffer && cbInBuffer >= sizeof(GUID) && lpvOutBuffer && cbOutBuffer >= sizeof(void*) &&
+        IsEqualGUID(*reinterpret_cast<const GUID*>(lpvInBuffer), kWsaIdConnectEx)) {
+        TlsReentryGuard guard(g_lanTls);
+        if (guard.entered) {
+            const int savedErr = g_fnWsaGetLastErr ? g_fnWsaGetLastErr() : 0;
+            maybe_hook_connectex(*reinterpret_cast<void**>(lpvOutBuffer));
+            if (g_fnWsaSetLastErr) g_fnWsaSetLastErr(savedErr);
+        }
+    }
+    return rc;
 }
 
 int WSAAPI Detour_gethostname(char* name, int namelen) {
@@ -483,6 +584,7 @@ bool install_lan_socket_hooks() {
     try_hook("sendto",      reinterpret_cast<void*>(&Detour_sendto),      reinterpret_cast<void**>(&g_origSendTo));
     try_hook("WSASendTo",   reinterpret_cast<void*>(&Detour_WSASendTo),   reinterpret_cast<void**>(&g_origWsaSendTo));
     try_hook("gethostname", reinterpret_cast<void*>(&Detour_gethostname), reinterpret_cast<void**>(&g_origGetHostName));
+    try_hook("WSAIoctl",    reinterpret_cast<void*>(&Detour_WSAIoctl),    reinterpret_cast<void**>(&g_origWsaIoctl));
 
     if (any) {
         if (has_flag(sf::HookFlag_LanSocketBridge))   record_active_hook_flag(sf::HookFlag_LanSocketBridge);

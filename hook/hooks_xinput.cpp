@@ -29,6 +29,8 @@ using XInputSetStateFn              = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
 using XInputGetCapabilitiesFn       = DWORD(WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
 using XInputGetBatteryInformationFn = DWORD(WINAPI*)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*);
 using XInputGetKeystrokeFn          = DWORD(WINAPI*)(DWORD, DWORD, PXINPUT_KEYSTROKE);
+// Ordinal 108 do xinput1_4 (não documentado, usado pelo SDL2/SDL3 para ler VID/PID): (1, userIndex, flags, XINPUT_CAPABILITIES_EX*)
+using XInputGetCapabilitiesExFn     = DWORD(WINAPI*)(DWORD, DWORD, DWORD, void*);
 
 constexpr size_t kMaxXInputMods = 4;
 
@@ -40,6 +42,7 @@ struct XInputSlotHooks {
     XInputGetCapabilitiesFn       origGetCaps      = nullptr;
     XInputGetBatteryInformationFn origGetBattery   = nullptr;
     XInputGetKeystrokeFn          origGetKeystroke = nullptr;
+    XInputGetCapabilitiesExFn     origGetCapsEx    = nullptr;
 };
 
 XInputSlotHooks  g_xi[kMaxXInputMods]{};
@@ -124,6 +127,18 @@ DWORD WINAPI Detour_XInputGetKeystroke(DWORD dwUserIndex, DWORD dwReserved, PXIN
 }
 
 template <size_t Idx>
+DWORD WINAPI Detour_XInputGetCapabilitiesEx(DWORD a1, DWORD dwUserIndex, DWORD dwFlags, void* pCapsEx) {
+    auto fn = g_xi[Idx].origGetCapsEx;
+    if (!fn) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
+        return fn(a1, dwUserIndex, dwFlags, pCapsEx);
+    }
+    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    return fn(a1, static_cast<DWORD>(mapped), dwFlags, pCapsEx);
+}
+
+template <size_t Idx>
 bool hook_xinput_slot(HMODULE mod, bool enableImmediately) {
     bool any = false;
     auto try_hook = [&](void* target, void* detour, void** orig) {
@@ -152,6 +167,9 @@ bool hook_xinput_slot(HMODULE mod, bool enableImmediately) {
     try_hook(reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetKeystroke")),
              reinterpret_cast<void*>(&Detour_XInputGetKeystroke<Idx>),
              reinterpret_cast<void**>(&g_xi[Idx].origGetKeystroke));
+    try_hook(reinterpret_cast<void*>(GetProcAddress(mod, MAKEINTRESOURCEA(108))),
+             reinterpret_cast<void*>(&Detour_XInputGetCapabilitiesEx<Idx>),
+             reinterpret_cast<void**>(&g_xi[Idx].origGetCapsEx));
 
     return any;
 }
@@ -908,6 +926,8 @@ using LoadLibraryExWFn = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 LoadLibraryExWFn g_origLoadLibraryExW = nullptr;
 TlsSlot          g_loadLibTls{};
 
+std::atomic<bool> g_gameInputWarned{false};
+
 bool is_xinput_module_attached(HMODULE mod) {
     if (!mod || !g_xiLockInit) return false;
     EnterCriticalSection(&g_xiLock);
@@ -942,6 +962,12 @@ void attach_pending_modules_after_load() {
     }
     if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_dxgi_exports_hooked()) {
         if (HMODULE m = GetModuleHandleW(L"dxgi.dll")) on_module_loaded_dxgi(m);
+    }
+    // GameInput (GameInput.dll / GameInputCreate) ainda NÃO é isolado: só registra no log para diagnóstico
+    if (has_flag(sf::HookFlag_XInputIsolation) && !g_gameInputWarned.load(std::memory_order_relaxed)) {
+        if (GetModuleHandleW(L"gameinput.dll") && !g_gameInputWarned.exchange(true)) {
+            hook_log("WARNING: game loaded GameInput.dll; GameInput gamepads are NOT isolated per player (only XInput/RawInput/DirectInput/WinMM/WinRT are).");
+        }
     }
 }
 
