@@ -64,6 +64,9 @@ public:
               const UiFonts& fonts,
               float uiScale = 1.0f,
               const RetroBatLaunchRequest& retrobatReq = {});
+    // Perda do dispositivo gráfico (TDR/driver reiniciado): on_device_lost() antes de destruir o device antigo,
+    // on_device_reset() depois de criar o novo (main.cpp também reinicia o backend DX11 do ImGui).
+    void on_device_lost();
     void on_device_reset(ID3D11Device* newDevice);
     void shutdown();
 
@@ -106,6 +109,7 @@ private:
     void begin_async_stop();
 
     LoadedTexture get_game_sidebar_icon(const GameEntry& game);
+    void load_brand_logo();
     void auto_pair_player_controllers();
     void select_game(int index);
     // Tira o jogo da lista (ocultar ou remover) e ajusta a seleção para continuar no jogo certo

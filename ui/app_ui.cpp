@@ -50,10 +50,7 @@ bool SplitForgeApp::init(HWND hostHwnd,
                                        (retrobatReq_.active ? (", retrobatMode=" + retrobatReq_.mode) : "") + ").");
 
     textures_.init(d3dDevice_);
-    brandLogoTex_ = textures_.get_or_load_image(exeDir_ / L"assets" / L"splitforge_logo.png", 128, 128, true);
-    if (!brandLogoTex_.valid()) {
-        brandLogoTex_ = textures_.get_or_load_image(exeDir_.parent_path() / L"assets" / L"splitforge_logo.png", 128, 128, true);
-    }
+    load_brand_logo();
     lastActivityTick_ = GetTickCount64();
 
     DeviceManager::register_host_raw_input(hostHwnd_);
@@ -71,10 +68,27 @@ bool SplitForgeApp::init(HWND hostHwnd,
     return true;
 }
 
+void SplitForgeApp::load_brand_logo() {
+    brandLogoTex_ = textures_.get_or_load_image(exeDir_ / L"assets" / L"splitforge_logo.png", 128, 128, true);
+    if (!brandLogoTex_.valid()) {
+        brandLogoTex_ = textures_.get_or_load_image(exeDir_.parent_path() / L"assets" / L"splitforge_logo.png", 128, 128, true);
+    }
+}
+
+void SplitForgeApp::on_device_lost() {
+    // Chamado ANTES de destruir o device antigo: solta todas as texturas (inclusive capas e ícones em cache),
+    // que pertencem a ele. Elas são recarregadas sob demanda no device novo.
+    brandLogoTex_ = LoadedTexture{};
+    textures_.shutdown();
+    d3dDevice_ = nullptr;
+}
+
 void SplitForgeApp::on_device_reset(ID3D11Device* newDevice) {
     d3dDevice_ = newDevice;
     textures_.init(d3dDevice_);
-    brandLogoTex_ = textures_.get_or_load_image(exeDir_ / L"assets" / L"splitforge_logo.png", 128, 128, true);
+    load_brand_logo();
+    lastActivityTick_ = GetTickCount64();
+    Logger::instance().warn("App", "Dispositivo gráfico recriado depois de perda do driver (TDR); texturas recarregadas.");
 }
 
 void SplitForgeApp::shutdown() {

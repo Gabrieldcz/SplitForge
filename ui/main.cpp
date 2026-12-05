@@ -30,6 +30,8 @@ ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 UINT                    g_resizeWidth          = 0;
 UINT                    g_resizeHeight         = 0;
 bool                    g_swapChainOccluded    = false;
+bool                    g_closeRequested       = false;  // X da janela / Alt+F4: fecha em duas etapas (ver loop principal)
+bool                    g_imguiDx11Ready       = false;  // Backend DX11 do ImGui iniciado (desligado/religado na perda do device)
 sf::SplitForgeApp*      g_app                  = nullptr;
 
 void create_render_target() {
@@ -201,6 +203,11 @@ LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SYSCOMMAND:
             if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
             break;
+        case WM_CLOSE:
+            // Não destrói a janela na hora: o loop principal encerra as conexões de rede em segundo plano
+            // mostrando "Fechando conexões..." e só depois destrói a janela.
+            g_closeRequested = true;
+            return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
@@ -397,7 +404,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ImGui::GetStyle().ScaleAllSizes(uiScale);
 
     ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+    g_imguiDx11Ready = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
     // Inicialização rápida sem bloqueio (~10 ms): começa na hora a varredura de biblioteca/dispositivos em segundo plano, com cache
     sf::SplitForgeApp app;
@@ -429,6 +436,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     bool done = false;
     bool didMinimizeTrim = false;
+    bool closing = false;
+    uint64_t closeDeadline = 0;
+    constexpr uint64_t kCloseWaitMs = 4000;  // Tempo máximo mostrando "Fechando conexões..." antes de esconder a janela
     while (!done) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
@@ -436,7 +446,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
         }
-        if (done || app.wants_exit()) break;
+        if (done) break;
+
+        // Fechamento em duas etapas: pede para a rede encerrar em segundo plano e continua desenhando a janela
+        if (!closing && (g_closeRequested || app.wants_exit())) {
+            closing       = true;
+            closeDeadline = GetTickCount64() + kCloseWaitMs;
+            app.begin_close();
+        }
+        if (closing && (app.close_ready() || GetTickCount64() >= closeDeadline)) break;
 
         // GPU realmente dormindo em 0% quando minimizado ou totalmente encoberto (essencial em PCs fracos com 2-4 jogos rodando!)
         const bool isMinimized = (IsIconic(hwnd) != FALSE);
@@ -450,8 +468,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             }
             app.poll_background_tasks();
             app.tick_background_session();
-            if (app.wants_exit()) break;
-            const DWORD waitMs = app.is_session_running() ? 250u : 800u;
+            if (app.wants_exit() && !closing) continue;  // Entra no fechamento em duas etapas no topo do loop
+            const DWORD waitMs = (closing || app.is_session_running()) ? 100u : 800u;
             MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, QS_ALLINPUT);
             continue;
         }
@@ -469,7 +487,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (lowPowerIdle) {
             app.poll_background_tasks();
             app.tick_background_session();
-            if (app.wants_exit()) break;
+            if (app.wants_exit() && !closing) continue;
             // Acorda instantaneamente (<1 ms) com QUALQUER evento de mouse/tecla/janela/hotkey; atualização periódica de ~5 Hz quando parado
             const DWORD wr = MsgWaitForMultipleObjects(0, nullptr, FALSE, 220u, QS_ALLINPUT);
             if (wr == WAIT_OBJECT_0) {
@@ -481,8 +499,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (hr == DXGI_STATUS_OCCLUDED) {
             g_swapChainOccluded = true;
         } else if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            // Driver reiniciado (TDR): solta tudo que pertence ao device antigo (texturas do app e objetos do
+            // backend DX11 do ImGui, inclusive a textura do atlas de fontes) antes de destruí-lo, e recria no novo.
+            sf::Logger::instance().warn("App", "Dispositivo D3D11 perdido (TDR); recriando.");
+            app.on_device_lost();
+            if (g_imguiDx11Ready) {
+                ImGui_ImplDX11_Shutdown();
+                g_imguiDx11Ready = false;
+            }
             cleanup_device_d3d();
             if (!create_device_d3d(hwnd)) break;
+            g_imguiDx11Ready = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+            if (!g_imguiDx11Ready) break;
             app.on_device_reset(g_pd3dDevice);
         }
 
@@ -491,10 +519,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     }
 
+    // Se a rede não terminou de fechar no tempo limite, esconde a janela antes de esperar no shutdown():
+    // assim o usuário nunca vê uma janela travada.
+    if (!app.close_ready()) {
+        ShowWindow(hwnd, SW_HIDE);
+    }
     app.shutdown();
     g_app = nullptr;
 
-    ImGui_ImplDX11_Shutdown();
+    if (g_imguiDx11Ready) ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
 
