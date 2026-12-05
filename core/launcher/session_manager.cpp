@@ -406,24 +406,29 @@ bool SessionManager::start_session(const GameEntry& game,
         }
 
         ps.createFlags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+        std::map<std::wstring, std::wstring> envOverrides;
         if (profile.steamEmu.enabled && ps.emuDeploy.effectiveAppId != 0) {
             const std::wstring appIdW = std::to_wstring(ps.emuDeploy.effectiveAppId);
-            std::map<std::wstring, std::wstring> envOverrides{
-                {L"SteamAppId",         appIdW},
-                {L"SteamGameId",        appIdW},
-                {L"SteamOverlayGameId", appIdW},
-                {L"SteamClientLaunch",  L"1"},
-                {L"SteamEnv",           L"1"},
-            };
-            ps.childEnvBlock = build_child_environment_block(envOverrides);
-            ps.createFlags  |= CREATE_UNICODE_ENVIRONMENT;
+            envOverrides[L"SteamAppId"]         = appIdW;
+            envOverrides[L"SteamGameId"]        = appIdW;
+            envOverrides[L"SteamOverlayGameId"] = appIdW;
+            envOverrides[L"SteamClientLaunch"]  = L"1";
+            envOverrides[L"SteamEnv"]           = L"1";
         } else if (ps.workspace.inPlace && game.steamAppId != 0) {
             // Variáveis de ambiente de AppID documentadas do Steamworks para o cliente Steam real (sem sequestro de HKCU do ColdClient)
             const std::wstring appIdW = std::to_wstring(game.steamAppId);
-            std::map<std::wstring, std::wstring> envOverrides{
-                {L"SteamAppId",  appIdW},
-                {L"SteamGameId", appIdW},
-            };
+            envOverrides[L"SteamAppId"]  = appIdW;
+            envOverrides[L"SteamGameId"] = appIdW;
+        }
+        if (profile.hooks.enablePathRedirect) {
+            // Mesmas pastas que a DLL redireciona (SHGetKnownFolderPath/SHGetFolderPath), agora também para quem lê
+            // %APPDATA%/%LOCALAPPDATA%/%USERPROFILE% direto do ambiente. O _profile tem o mesmo layout do perfil do
+            // Windows (AppData\Roaming, AppData\Local, AppData\LocalLow, Documents), então USERPROFILE fica coerente.
+            envOverrides[L"APPDATA"]      = ps.workspace.appDataDir.wstring();
+            envOverrides[L"LOCALAPPDATA"] = ps.workspace.localAppDataDir.wstring();
+            envOverrides[L"USERPROFILE"]  = ps.workspace.profileDir.wstring();
+        }
+        if (!envOverrides.empty()) {
             ps.childEnvBlock = build_child_environment_block(envOverrides);
             ps.createFlags  |= CREATE_UNICODE_ENVIRONMENT;
         }

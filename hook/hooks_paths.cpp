@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include "shared/utf8_util.hpp"
 
@@ -18,6 +19,10 @@ const GUID kFidRoamingAppData  = {0x3EB685DB, 0x65F9, 0x4CF6, {0xA0, 0x3A, 0xE3,
 const GUID kFidLocalAppData    = {0xF1B32785, 0x6FBA, 0x4FCF, {0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91}};
 const GUID kFidLocalAppDataLow = {0xA520A1A4, 0x1780, 0x4FF6, {0xBD, 0x18, 0x16, 0x73, 0x43, 0xC5, 0xAF, 0x16}};
 const GUID kFidDocuments       = {0xFDD39AD0, 0x238F, 0x46AF, {0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7}};
+const GUID kFidSavedGames      = {0x4C5C32FF, 0xBB9D, 0x43B0, {0xB5, 0xB4, 0x2D, 0x72, 0xE5, 0x4E, 0xAA, 0xA4}};
+
+// <_profile>\Saved Games do jogador (montado uma vez na instalação a partir das pastas já redirecionadas)
+wchar_t g_redirectSavedGames[sf::kMaxPathBuf]{};
 
 const wchar_t* map_known_folder(REFKNOWNFOLDERID rfid) {
     const auto& cfg = state().cfg;
@@ -32,6 +37,9 @@ const wchar_t* map_known_folder(REFKNOWNFOLDERID rfid) {
     }
     if (IsEqualGUID(rfid, kFidDocuments) && cfg.redirectDocuments[0] != L'\0') {
         return cfg.redirectDocuments;
+    }
+    if (IsEqualGUID(rfid, kFidSavedGames) && g_redirectSavedGames[0] != L'\0') {
+        return g_redirectSavedGames;
     }
     return nullptr;
 }
@@ -120,6 +128,16 @@ HRESULT WINAPI Detour_SHGetFolderPathA(HWND hwnd, int csidl, HANDLE hToken, DWOR
 
 bool install_path_redirect_hooks() {
     g_pathTls.init();
+    {
+        // FOLDERID_SavedGames -> <_profile>\Saved Games (a pasta é criada na primeira consulta, como as outras)
+        const auto& cfg = state().cfg;
+        const std::wstring savedGames = logic::derive_saved_games_dir(
+            cfg.redirectDocuments, cfg.redirectAppData, cfg.redirectLocalAppData, cfg.redirectLocalAppDataLow);
+        if (!savedGames.empty() && savedGames.size() < sf::kMaxPathBuf) {
+            sf::safe_wcscpy(g_redirectSavedGames, sf::kMaxPathBuf, savedGames);
+            hook_log("Saved Games redirected to %ls", g_redirectSavedGames);
+        }
+    }
     HMODULE sh32 = GetModuleHandleW(L"shell32.dll");
     if (!sh32) sh32 = LoadLibraryW(L"shell32.dll");
     if (!sh32) return false;

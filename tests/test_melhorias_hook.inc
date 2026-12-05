@@ -4,6 +4,8 @@
 
 #include "hook/hook_logic.hpp"
 
+#include <shlobj.h>
+
 namespace sf_melhorias_hook_tests {
 
 namespace logic = sf::hook::logic;
@@ -117,10 +119,35 @@ void test_raw_input_bounds() {
     }
 }
 
+void test_saved_games_redirect() {
+    SF_CHECK(logic::derive_saved_games_dir(L"C:\\WS\\P2\\_profile\\Documents", L"", L"", L"") ==
+                 L"C:\\WS\\P2\\_profile\\Saved Games",
+             "FOLDERID_SavedGames derived as <_profile>\\Saved Games from redirected Documents");
+    SF_CHECK(logic::derive_saved_games_dir(L"", L"D:\\X\\_profile\\AppData\\Roaming\\", L"", L"") ==
+                 L"D:\\X\\_profile\\Saved Games",
+             "FOLDERID_SavedGames derived from redirected AppData\\Roaming when Documents is not redirected");
+    SF_CHECK(logic::derive_saved_games_dir(L"", L"", L"", L"E:\\Y\\_profile\\AppData\\LocalLow") ==
+                 L"E:\\Y\\_profile\\Saved Games",
+             "FOLDERID_SavedGames derived from redirected LocalLow only");
+    SF_CHECK(logic::derive_saved_games_dir(L"", L"", L"", L"").empty(), "No redirected folders -> Saved Games not redirected");
+    SF_CHECK(logic::derive_saved_games_dir(L"C:\\Weird\\Place", L"", L"", L"").empty(),
+             "Unexpected folder layout -> Saved Games not redirected (never guesses)");
+}
+
+void test_saved_games_directory_creation(const fs::path& tempRoot) {
+    // A pasta derivada é criada do mesmo jeito que o hook faz (SHCreateDirectoryExW) e fica dentro do _profile
+    const fs::path profile = tempRoot / L"melhorias_hook" / L"_profile";
+    const std::wstring sg = logic::derive_saved_games_dir((profile / L"Documents").wstring(), L"", L"", L"");
+    SF_CHECK(!sg.empty() && SHCreateDirectoryExW(nullptr, sg.c_str(), nullptr) == ERROR_SUCCESS && fs::is_directory(sg),
+             "Per-player Saved Games folder created inside _profile");
+}
+
 }  // namespace sf_melhorias_hook_tests
 
 void test_melhorias_hook(const fs::path& tempRoot) {
     std::cout << "-- Test Melhorias Hook: RawInput bounds, caches, WinMM VID/PID, Saved Games, FileMapping names, v4-mapped sockets --\n";
     using namespace sf_melhorias_hook_tests;
     test_raw_input_bounds();
+    test_saved_games_redirect();
+    test_saved_games_directory_creation(tempRoot);
 }
