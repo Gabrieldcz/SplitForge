@@ -37,4 +37,42 @@ inline bool selection_kept_same_game(int selectedIdx, int removedIdx) {
     return selectedIdx >= 0 && removedIdx != selectedIdx;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fila da varredura (inicialização / nova varredura da biblioteca)
+// ---------------------------------------------------------------------------------------------
+
+// Usada só na thread da interface. Garante que pedidos de nova varredura feitos enquanto outra
+// está rodando não se percam: ficam pendentes e rodam de novo assim que a atual termina.
+class ScanQueue {
+public:
+    // Retorna true se a varredura deve começar agora; false se foi enfileirada.
+    bool request() {
+        if (running_) {
+            pending_ = true;
+            return false;
+        }
+        running_ = true;
+        return true;
+    }
+
+    // Chamada quando o resultado da varredura atual foi aplicado.
+    // Retorna true se havia pedido pendente: nesse caso a fila continua "rodando" e quem chamou
+    // deve iniciar a próxima varredura imediatamente.
+    bool finish() {
+        if (pending_) {
+            pending_ = false;
+            return true;
+        }
+        running_ = false;
+        return false;
+    }
+
+    bool running() const { return running_; }
+    bool pending() const { return pending_; }
+
+private:
+    bool running_ = false;
+    bool pending_ = false;
+};
+
 }  // namespace sf::ui_logic

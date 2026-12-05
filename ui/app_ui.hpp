@@ -11,6 +11,7 @@
 #include "core/window/window_manager.hpp"
 #include "shared/layout_math.hpp"
 #include "ui/texture_manager.hpp"
+#include "ui/ui_logic.hpp"
 
 #include <d3d11.h>
 #include <imgui.h>
@@ -91,10 +92,13 @@ private:
         std::vector<std::filesystem::path> steamCacheDirs;
         std::unordered_map<std::string, GameArtPaths> artByGameId;
         std::unordered_map<std::string, std::filesystem::path> sidebarIconExeByGameId;
+        std::vector<std::filesystem::path> retrobatRoots;
         int                            recoveredBackups = 0;
+        bool                           settingsFromDisk = false;  // true só na primeira carga
     };
 
     void begin_async_startup(bool isRescan = false);
+    void start_startup_worker(bool isRescan);
     void begin_async_art_fetch();
     void poll_async_tasks();
     void begin_async_preflight();
@@ -199,6 +203,7 @@ private:
     std::atomic<bool>  startupComplete_{false};
     std::atomic<bool>  startupInProgress_{false};
     std::atomic<bool>  startupReadyToApply_{false};
+    ui_logic::ScanQueue scanQueue_;  // Só na thread da UI: enfileira novas varreduras pedidas durante outra
     std::atomic<bool>  stopRequested_{false};
     std::atomic<bool>  wantsExit_{false};
     std::thread        startupThread_;
@@ -265,6 +270,7 @@ private:
     std::array<uint16_t, 4>            prevQuickPadButtons_{};
     uint64_t                           lastQuickNavTick_             = 0;
     std::vector<std::filesystem::path> detectedRetroBatRoots_;
+    std::vector<std::filesystem::path> manualRetroBatRoots_;  // Escolhidas em "Escolher pasta"; sobrevivem às novas varreduras
     std::thread                        retrobatWorker_;
     std::atomic<bool>                  retrobatBusy_{false};
 };

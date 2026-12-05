@@ -24,5 +24,18 @@ void test_melhorias_ui(const fs::path& tempRoot) {
     SF_CHECK(ul::selection_after_removal(0, 0, 0) == -1, "Lista vazia fica sem seleção");
     // Sem seleção continua sem seleção
     SF_CHECK(ul::selection_after_removal(-1, 0, 4) == -1, "Sem seleção continua sem seleção");
+
+    // --- Fila da varredura ---
+    ul::ScanQueue q;
+    SF_CHECK(q.request(), "Primeira varredura começa na hora");
+    SF_CHECK(q.running() && !q.pending(), "Fila marca varredura em andamento");
+    SF_CHECK(!q.request(), "Pedido durante varredura é enfileirado, não descartado");
+    SF_CHECK(!q.request(), "Vários pedidos durante a varredura viram um só pendente");
+    SF_CHECK(q.pending(), "Fila guarda o pedido pendente");
+    SF_CHECK(q.finish(), "Ao terminar, a fila manda rodar de novo por causa do pendente");
+    SF_CHECK(q.running() && !q.pending(), "A nova varredura fica em andamento e o pendente é consumido");
+    SF_CHECK(!q.finish(), "Sem pendentes, a fila para");
+    SF_CHECK(!q.running(), "Fila parada depois da última varredura");
+    SF_CHECK(q.request(), "Depois de parar, novo pedido começa na hora");
 }
 

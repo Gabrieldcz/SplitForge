@@ -190,6 +190,9 @@ void SplitForgeApp::draw_settings_view() {
             if (std::find(detectedRetroBatRoots_.begin(), detectedRetroBatRoots_.end(), chosen) == detectedRetroBatRoots_.end()) {
                 detectedRetroBatRoots_.push_back(chosen);
             }
+            if (std::find(manualRetroBatRoots_.begin(), manualRetroBatRoots_.end(), chosen) == manualRetroBatRoots_.end()) {
+                manualRetroBatRoots_.push_back(chosen);
+            }
         } else if (!chosen.empty()) {
             show_toast("Pasta selecionada nao contem RetroBat / EmulationStation.", true, 5000);
         }

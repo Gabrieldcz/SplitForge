@@ -6,8 +6,18 @@ namespace sf {
 using namespace ui_detail;
 
 void SplitForgeApp::begin_async_startup(bool isRescan) {
-    if (startupInProgress_.exchange(true)) return;
+    // Pedido feito enquanto outra varredura roda não é descartado: fica na fila e roda de novo ao terminar
+    if (!scanQueue_.request()) {
+        Logger::instance().debug("App", "Nova varredura pedida durante outra; vai rodar de novo ao terminar.");
+        return;
+    }
+    start_startup_worker(isRescan);
+}
+
+void SplitForgeApp::start_startup_worker(bool isRescan) {
+    // A varredura anterior já terminou (o resultado foi aplicado antes de chegar aqui), então o join é imediato
     if (startupThread_.joinable()) startupThread_.join();
+    startupInProgress_.store(true);
     startupReadyToApply_.store(false);
 
     {
@@ -19,8 +29,13 @@ void SplitForgeApp::begin_async_startup(bool isRescan) {
     const fs::path exeDirCopy       = exeDir_;
     const fs::path appDataDirCopy   = appDataDir_;
     const fs::path settingsPathCopy = settingsPath_;
+    // Só a primeira carga lê settings.json do disco. Uma nova varredura usa as configurações que a UI já tem
+    // (inclusive jogos e pastas que acabaram de ser adicionados) e o resultado NÃO sobrescreve settings_.
+    const bool        loadSettingsFromDisk = !isRescan && !startupComplete_.load();
+    const AppSettings settingsSnapshot     = settings_;
 
-    startupThread_ = std::thread([this, isRescan, exeDirCopy, appDataDirCopy, settingsPathCopy]() {
+    startupThread_ = std::thread([this, isRescan, exeDirCopy, appDataDirCopy, settingsPathCopy,
+                                  loadSettingsFromDisk, settingsSnapshot]() {
         const uint64_t tBootStart = GetTickCount64();
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         StartupPayload payload;
@@ -37,7 +52,12 @@ void SplitForgeApp::begin_async_startup(bool isRescan) {
 
         set_progress("Carregando perfis e biblioteca...", 0.30f);
         GameLibrary libLocal;
-        libLocal.load_settings(settingsPathCopy, payload.settings);
+        if (loadSettingsFromDisk) {
+            libLocal.load_settings(settingsPathCopy, payload.settings);
+        } else {
+            payload.settings = settingsSnapshot;
+        }
+        payload.settingsFromDisk = loadSettingsFromDisk;
 
         ProfileManager pmLocal;
         payload.profiles = pmLocal.load_all_profiles({
@@ -52,6 +72,8 @@ void SplitForgeApp::begin_async_startup(bool isRescan) {
         payload.hidGamepads     = dmLocal.enumerate_hid_gamepads();
         payload.xinputSlots     = dmLocal.poll_xinput_slots();
         payload.networkAdapters = LanNetwork::enumerate_ipv4_adapters();
+        // Procura o RetroBat nos discos aqui, fora da thread da UI (varre todas as unidades e pode demorar em HD/USB lento)
+        payload.retrobatRoots   = RetroBatSync::find_connected_retrobat_roots();
 
         set_progress(isRescan ? "Reescaneando biblioteca de jogos..." : "Carregando biblioteca de jogos...", 0.78f);
         payload.games = libLocal.scan_all_games(payload.settings, {}, isRescan);
@@ -95,8 +117,8 @@ void SplitForgeApp::begin_async_startup(bool isRescan) {
             startupStageText_ = "Pronto.";
             startupProgress_  = 1.0f;
         }
+        // startupInProgress_ só volta a false quando a UI aplicar o resultado (e não houver outra varredura na fila)
         startupReadyToApply_.store(true);
-        startupInProgress_.store(false);
         CoUninitialize();
     });
 }
@@ -328,7 +350,12 @@ void SplitForgeApp::poll_async_tasks() {
                 ? games_[selectedGameIdx_].id
                 : "";
 
-        settings_       = std::move(p.settings);
+        // Configurações: só a primeira carga (lida do disco) substitui settings_. Numa nova varredura a UI é a dona
+        // das configurações; aplicar a cópia antiga desfaria o que o usuário mudou durante a varredura.
+        const bool firstLoad = p.settingsFromDisk;
+        if (firstLoad) {
+            settings_ = std::move(p.settings);
+        }
         profiles_       = std::move(p.profiles);
         games_          = std::move(p.games);
         monitors_       = std::move(p.monitors);
@@ -341,13 +368,22 @@ void SplitForgeApp::poll_async_tasks() {
         sidebarIconExeByGameId_ = std::move(p.sidebarIconExeByGameId);
         lastActivityTick_ = GetTickCount64();
 
-        copy_to_buf(coldClientPathBuf_, sizeof(coldClientPathBuf_), wide_to_utf8(settings_.coldClientDir.wstring()));
-        copy_to_buf(goldbergPathBuf_,   sizeof(goldbergPathBuf_),   wide_to_utf8(settings_.goldbergDir.wstring()));
-        copy_to_buf(instanceRootBuf_,   sizeof(instanceRootBuf_),   wide_to_utf8(settings_.customInstanceRoot.wstring()));
-        aspectFitMode_ = static_cast<AspectFitMode>(std::clamp(settings_.aspectFitMode, 0, 4));
+        if (firstLoad) {
+            copy_to_buf(coldClientPathBuf_, sizeof(coldClientPathBuf_), wide_to_utf8(settings_.coldClientDir.wstring()));
+            copy_to_buf(goldbergPathBuf_,   sizeof(goldbergPathBuf_),   wide_to_utf8(settings_.goldbergDir.wstring()));
+            copy_to_buf(instanceRootBuf_,   sizeof(instanceRootBuf_),   wide_to_utf8(settings_.customInstanceRoot.wstring()));
+            aspectFitMode_ = static_cast<AspectFitMode>(std::clamp(settings_.aspectFitMode, 0, 4));
+        }
 
         if (primaryMonitorIdx_ >= static_cast<int>(monitors_.size())) primaryMonitorIdx_ = 0;
-        detectedRetroBatRoots_ = RetroBatSync::find_connected_retrobat_roots();
+        // RetroBat encontrados na varredura (feita na thread de trabalho) + pastas escolhidas manualmente nesta execução
+        {
+            std::vector<fs::path> roots = std::move(p.retrobatRoots);
+            for (const auto& manual : manualRetroBatRoots_) {
+                if (std::find(roots.begin(), roots.end(), manual) == roots.end()) roots.push_back(manual);
+            }
+            detectedRetroBatRoots_ = std::move(roots);
+        }
 
         // Se foi aberto pelo RetroBat para um jogo específico, garante que ele exista em games_ e o seleciona!
         int retrobatPick = -1;
@@ -404,6 +440,13 @@ void SplitForgeApp::poll_async_tasks() {
         }
         startupComplete_.store(true);
         begin_async_art_fetch();
+
+        // Pedido de nova varredura que chegou enquanto esta rodava: roda de novo agora com as configurações atuais
+        if (scanQueue_.finish() && !stopRequested_.load()) {
+            start_startup_worker(true);
+        } else {
+            startupInProgress_.store(false);
+        }
 
         if (retrobatAutoLaunchPending_ && selectedGameIdx_ >= 0) {
             retrobatAutoLaunchPending_ = false;
