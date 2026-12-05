@@ -9,6 +9,8 @@
 #include "core/steam_emu/steam_emu_manager.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <tlhelp32.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -115,7 +117,44 @@ uint32_t build_hook_flags(const GameProfile& profile, const PlayerSlotConfig& sl
     return flags;
 }
 
+// Processos auxiliares que nunca recebem o hook mesmo estando na pasta do jogo (crash handlers, anti-cheat, navegadores embutidos)
+bool is_child_helper_exe(const std::wstring& exeNameLower) {
+    static const wchar_t* kSkip[] = {
+        L"crashhandler", L"crashreport", L"crashpad", L"unitycrashhandler", L"werfault", L"easyanticheat",
+        L"battleye", L"beservice", L"anticheat", L"cefprocess", L"webhelper", L"subprocess", L"uploader",
+        L"updater", L"reportbug", L"vc_redist", L"vcredist", L"dxsetup", L"conhost",
+    };
+    for (const wchar_t* k : kSkip) {
+        if (exeNameLower.find(k) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+bool path_is_under(const fs::path& child, const fs::path& base) {
+    if (base.empty()) return false;
+    const std::wstring c = to_lower_wide(child.lexically_normal().wstring());
+    std::wstring b = to_lower_wide(base.lexically_normal().wstring());
+    while (!b.empty() && (b.back() == L'\\' || b.back() == L'/')) b.pop_back();
+    return c.size() > b.size() && c.rfind(b, 0) == 0 && (c[b.size()] == L'\\' || c[b.size()] == L'/');
+}
+
+fs::path query_process_image(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return {};
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD len = MAX_PATH * 2;
+    fs::path out;
+    if (QueryFullProcessImageNameW(h, 0, buf, &len)) out = fs::path(std::wstring(buf, len));
+    CloseHandle(h);
+    return out;
+}
+
 }  // namespace
+
+ChildHookCtx::~ChildHookCtx() {
+    if (cfg) UnmapViewOfFile(cfg);
+    if (hSharedMem) CloseHandle(hSharedMem);
+}
 
 SessionManager::SessionManager() = default;
 
@@ -525,6 +564,11 @@ bool SessionManager::start_session(const GameEntry& game,
         inst.pid      = pi.dwProcessId;
         inst.hProcess = pi.hProcess;
         inst.alive    = true;
+        inst.familyPids.insert(inst.pid);
+        inst.allowedHidLower = is_gamepad_input_slot(ps.slot.xinputSlot) ? ps.allowedHidLower : std::wstring();
+        inst.allowedVid      = ps.allowedVid;
+        inst.allowedPid      = ps.allowedPid;
+        inst.allowedSerial   = ps.allowedSerial;
 
         // HookConfig em memória compartilhada (IPC v7) ANTES de injetar a DLL
         const std::wstring shmName = make_shared_mem_name(inst.pid);
@@ -728,13 +772,15 @@ void SessionManager::tick() {
     std::vector<ManagedWindow> managedList;
     std::vector<HWND> gameHwnds;
 
+    // 1) Processo lançado de cada jogador: quando ele sai, pode ser só o launcher (o jogo real continua como filho no job)
+    bool forceFamilyRefresh = false;
     for (auto& inst : instances_) {
-        if (inst.alive && inst.hProcess) {
-            const DWORD wait = WaitForSingleObject(inst.hProcess, 0);
-            if (wait == WAIT_OBJECT_0) {
+        if (inst.alive && inst.hProcess && !inst.rootExited) {
+            if (WaitForSingleObject(inst.hProcess, 0) == WAIT_OBJECT_0) {
                 DWORD exitCode = 0;
                 GetExitCodeProcess(inst.hProcess, &exitCode);
-                inst.alive = false;
+                inst.rootExited = true;
+                forceFamilyRefresh = true;
                 Logger::instance().info(
                     "Session",
                     inst.slot.nickname + " (PID=" + std::to_string(inst.pid) +
@@ -745,6 +791,30 @@ void SessionManager::tick() {
                         "Exit code 51 (SteamStub Application load error 3:0000065432): este jogo usa protecao SteamStub (.bind). "
                         "Desative 'Emulador Steam LAN', ative 'Executar na pasta original (in-place)' e mantenha a Steam real aberta e logada.");
                 }
+            }
+        }
+    }
+
+    // 2) Processos do job da sessão: segue launcher -> jogo real e injeta o hook nos filhos que forem o jogo
+    const uint64_t famNow = GetTickCount64();
+    if (hJob_ && (forceFamilyRefresh || famNow - lastFamilyTick_ >= 1000ULL)) {
+        lastFamilyTick_ = famNow;
+        refresh_instance_families();
+    }
+
+    // 3) Reconexão de controles: atualiza os caminhos HID da memória compartilhada
+    if (famNow - lastHidPollTick_ >= 1500ULL) {
+        lastHidPollTick_ = famNow;
+        poll_hid_reconnects();
+    }
+
+    for (auto& inst : instances_) {
+        if (inst.alive) {
+            const bool rootAlive = !inst.rootExited;
+            const bool childrenAlive = !inst.liveChildPids.empty();
+            if (!rootAlive && !childrenAlive) {
+                inst.alive = false;
+                Logger::instance().info("Session", inst.slot.nickname + ": no game process left in the session job.");
             } else {
                 anyAlive = true;
             }
@@ -760,14 +830,21 @@ void SessionManager::tick() {
         const uint64_t probeInterval = inStartupBurst ? 500ULL : 3500ULL;
         if (!haveLiveVisibleHwnd || (tickNow - inst.lastWindowProbeTick >= probeInterval)) {
             inst.lastWindowProbeTick = tickNow;
-            HWND probed = WindowManager::find_main_window_for_pid(inst.pid);
-            if (!probed && inst.sharedCfg) {
-                const LONGLONG rawHwnd = InterlockedCompareExchange64(&inst.sharedCfg->mainHwnd, 0, 0);
+            // Procura em TODOS os processos vivos do jogador (o launcher pode ter aberto o jogo real como filho)
+            std::vector<DWORD> pids;
+            if (!inst.rootExited) pids.push_back(inst.pid);
+            pids.insert(pids.end(), inst.liveChildPids.begin(), inst.liveChildPids.end());
+            HWND probed = WindowManager::find_main_window_for_pids(pids);
+            auto try_cfg_hwnd = [&](HookConfig* cfg) {
+                if (probed || !cfg) return;
+                const LONGLONG rawHwnd = InterlockedCompareExchange64(&cfg->mainHwnd, 0, 0);
                 HWND hRaw = reinterpret_cast<HWND>(rawHwnd);
                 if (hRaw && IsWindow(hRaw) && IsWindowVisible(hRaw)) {
                     probed = hRaw;
                 }
-            }
+            };
+            if (!inst.rootExited) try_cfg_hwnd(inst.sharedCfg);
+            for (const auto& ch : inst.childHooks) try_cfg_hwnd(ch->cfg);
             if (probed) candidate = probed;
         }
         if (candidate && candidate != inst.hwnd) {
@@ -851,14 +928,20 @@ void SessionManager::reposition_all() {
     std::vector<HWND> gameHwnds;
     for (auto& inst : instances_) {
         if (!inst.alive) continue;
-        HWND h = WindowManager::find_main_window_for_pid(inst.pid);
+        std::vector<DWORD> pids;
+        if (!inst.rootExited) pids.push_back(inst.pid);
+        pids.insert(pids.end(), inst.liveChildPids.begin(), inst.liveChildPids.end());
+        HWND h = WindowManager::find_main_window_for_pids(pids);
         if (h) inst.hwnd = h;
         const SharedRect activeRect = active_rect_for(inst.slot);
-        if (inst.sharedCfg) {
-            InterlockedExchange(&inst.sharedCfg->minimized, 0);
-            write_live_target_rect(inst.sharedCfg, activeRect);
-            InterlockedExchange(&inst.sharedCfg->topmostEnabled, topmostActive_ ? 1 : 0);
-        }
+        auto push_cfg = [&](HookConfig* cfg) {
+            if (!cfg) return;
+            InterlockedExchange(&cfg->minimized, 0);
+            write_live_target_rect(cfg, activeRect);
+            InterlockedExchange(&cfg->topmostEnabled, topmostActive_ ? 1 : 0);
+        };
+        push_cfg(inst.sharedCfg);
+        for (const auto& ch : inst.childHooks) push_cfg(ch->cfg);
         if (inst.hwnd && IsWindow(inst.hwnd)) {
             if (IsIconic(inst.hwnd)) {
                 ShowWindow(inst.hwnd, SW_RESTORE);
@@ -889,6 +972,9 @@ void SessionManager::toggle_minimize_all() {
             if (!inst.alive) continue;
             if (inst.sharedCfg) {
                 InterlockedExchange(&inst.sharedCfg->minimized, 1);
+            }
+            for (const auto& ch : inst.childHooks) {
+                if (ch->cfg) InterlockedExchange(&ch->cfg->minimized, 1);
             }
             if (inst.hwnd && IsWindow(inst.hwnd)) {
                 SetWindowPos(inst.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -926,6 +1012,9 @@ void SessionManager::toggle_kbm_unlock() {
         if (inst.sharedCfg) {
             InterlockedExchange(&inst.sharedCfg->kbmUnlocked, kbmUnlocked_ ? 1 : 0);
         }
+        for (const auto& ch : inst.childHooks) {
+            if (ch->cfg) InterlockedExchange(&ch->cfg->kbmUnlocked, kbmUnlocked_ ? 1 : 0);
+        }
     }
     if (kbmUnlocked_) {
         ClipCursor(nullptr);  // Solta qualquer clip de cursor ativo para o mouse andar livre entre as telas divididas
@@ -949,6 +1038,7 @@ void SessionManager::cleanup_instance_handles(ActiveInstance& inst) {
         CloseHandle(inst.hProcess);
         inst.hProcess = nullptr;
     }
+    inst.childHooks.clear();  // A thread de injeção, se ainda rodar, segura a própria cópia (shared_ptr)
 }
 
 void SessionManager::stop_session() {
@@ -967,10 +1057,13 @@ void SessionManager::stop_session() {
         if (inst.sharedCfg) {
             InterlockedExchange(&inst.sharedCfg->shutdownRequested, 1);
         }
+        for (const auto& ch : inst.childHooks) {
+            if (ch->cfg) InterlockedExchange(&ch->cfg->shutdownRequested, 1);
+        }
         if (inst.alive && inst.hwnd && IsWindow(inst.hwnd)) {
             PostMessageW(inst.hwnd, WM_CLOSE, 0, 0);
         }
-        if (inst.alive && inst.hProcess) {
+        if (inst.alive && inst.hProcess && !inst.rootExited) {
             runningProcs.push_back(inst.hProcess);
         }
     }
@@ -982,6 +1075,18 @@ void SessionManager::stop_session() {
         TerminateJobObject(hJob_, 0);
         CloseHandle(hJob_);
         hJob_ = nullptr;
+    }
+
+    // Threads de injeção em filhos: o processo-alvo já foi encerrado, então elas terminam rápido
+    {
+        std::vector<std::thread> threads;
+        {
+            std::lock_guard<std::mutex> lock(childThreadsMu_);
+            threads.swap(childInjectThreads_);
+        }
+        for (auto& t : threads) {
+            if (t.joinable()) t.join();
+        }
     }
 
     for (auto& inst : instances_) {
@@ -1010,6 +1115,202 @@ void SessionManager::stop_session() {
     Logger::instance().info("Session", "Session stopped cleanly.");
 }
 
+std::vector<DWORD> SessionManager::query_job_pids() const {
+    std::vector<DWORD> out;
+    if (!hJob_) return out;
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST tem tamanho variável: reserva espaço para até 1024 processos
+    std::vector<uint8_t> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 1024 * sizeof(ULONG_PTR));
+    auto* list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(buf.data());
+    if (!QueryInformationJobObject(hJob_, JobObjectBasicProcessIdList, list, static_cast<DWORD>(buf.size()), nullptr)) {
+        return out;
+    }
+    for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+        out.push_back(static_cast<DWORD>(list->ProcessIdList[i]));
+    }
+    return out;
+}
+
+void SessionManager::refresh_instance_families() {
+    const std::vector<DWORD> jobPids = query_job_pids();
+    const std::set<DWORD> jobSet(jobPids.begin(), jobPids.end());
+
+    // PID -> PID do pai (o Windows guarda o PPID mesmo depois que o pai saiu)
+    std::map<DWORD, DWORD> parentOf;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (jobSet.count(pe.th32ProcessID)) parentOf[pe.th32ProcessID] = pe.th32ParentProcessID;
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+
+    for (auto& inst : instances_) {
+        if (!inst.alive) continue;
+        // Junta à família todo processo do job cujo pai já é da família (repete até estabilizar: netos etc.)
+        bool grew = true;
+        for (int round = 0; grew && round < 16; ++round) {
+            grew = false;
+            for (const auto& [pid, ppid] : parentOf) {
+                if (!inst.familyPids.count(pid) && inst.familyPids.count(ppid)) {
+                    inst.familyPids.insert(pid);
+                    grew = true;
+                }
+            }
+        }
+        std::vector<DWORD> live;
+        for (DWORD pid : inst.familyPids) {
+            if (pid != inst.pid && jobSet.count(pid)) live.push_back(pid);
+        }
+        if (inst.rootExited && !live.empty() && inst.liveChildPids.empty()) {
+            Logger::instance().info("Session", inst.slot.nickname + ": launcher exited, following " +
+                                               std::to_string(live.size()) + " child process(es) in the session job.");
+        }
+        inst.liveChildPids = std::move(live);
+        for (DWORD child : inst.liveChildPids) {
+            maybe_hook_child(inst, child);
+        }
+    }
+}
+
+void SessionManager::maybe_hook_child(ActiveInstance& inst, DWORD childPid) {
+    if (!inst.hookAttemptedPids.insert(childPid).second) return;
+    // Só injeta quando o próprio processo lançado recebeu o hook (mesma configuração) e a DLL existe
+    if (!canInjectChildren_ || !inst.hookInjected || !inst.sharedCfg) return;
+
+    const fs::path image = query_process_image(childPid);
+    if (image.empty()) return;
+    const std::wstring nameLower = to_lower_wide(image.filename().wstring());
+    // Seguro: só o "jogo real" — exe x64 dentro da pasta do jogo deste jogador, que não seja auxiliar/anti-cheat
+    const bool insideGame = path_is_under(image, inst.workspace.gameLinkDir) ||
+                            path_is_under(image, inst.workspace.sourceGameDir);
+    if (!insideGame || is_child_helper_exe(nameLower) || detect_pe_arch(image) != PeArch::X64) {
+        Logger::instance().info("Session", "Not hooking child PID " + std::to_string(childPid) + " (" +
+                                           wide_to_utf8(image.filename().wstring()) + ") of " + inst.slot.nickname + ".");
+        return;
+    }
+
+    auto ctx = std::make_shared<ChildHookCtx>();
+    ctx->pid = childPid;
+    ctx->hSharedMem = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(HookConfig),
+                                         make_shared_mem_name(childPid).c_str());
+    if (!ctx->hSharedMem) return;
+    ctx->cfg = reinterpret_cast<HookConfig*>(MapViewOfFile(ctx->hSharedMem, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(HookConfig)));
+    if (!ctx->cfg) return;
+    // Mesma configuração do jogador (pastas, controle, retângulo), só com o PID e o handshake zerados
+    std::memcpy(static_cast<void*>(ctx->cfg), static_cast<const void*>(inst.sharedCfg), sizeof(HookConfig));
+    ctx->cfg->targetPid = childPid;
+    InterlockedExchange(&ctx->cfg->hookInitDone, 0);
+    InterlockedExchange(&ctx->cfg->activeHooksMask, 0);
+    InterlockedExchange64(&ctx->cfg->mainHwnd, 0);
+    inst.childHooks.push_back(ctx);
+
+    const fs::path dll = hookDllPath_;
+    const std::string nick = inst.slot.nickname;
+    std::lock_guard<std::mutex> lock(childThreadsMu_);
+    childInjectThreads_.emplace_back([ctx, dll, nick]() {
+        HANDLE hProc = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+                                       PROCESS_VM_WRITE | PROCESS_VM_READ,
+                                   FALSE, ctx->pid);
+        if (!hProc) {
+            Logger::instance().warn("Session", "Could not open child PID " + std::to_string(ctx->pid) + " of " + nick +
+                                               " for hooking: " + format_win32_error(GetLastError()));
+            return;
+        }
+        std::string err;
+        // O injetor em 2 etapas também funciona com o processo já rodando (o hook entra um pouco depois do início)
+        if (inject_hook_dll_suspended(hProc, ctx->pid, dll, ctx->cfg, &err)) {
+            ctx->injected = true;
+            Logger::instance().info("Session", "Hooked child game process PID " + std::to_string(ctx->pid) + " of " + nick + ".");
+        } else {
+            Logger::instance().warn("Session", "Child hook failed for PID " + std::to_string(ctx->pid) + " of " + nick + ": " + err);
+        }
+        CloseHandle(hProc);
+    });
+}
+
+void SessionManager::rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& pads) {
+    for (auto& inst : instances_) {
+        std::vector<HookConfig*> cfgs;
+        if (inst.sharedCfg) cfgs.push_back(inst.sharedCfg);
+        for (const auto& ch : inst.childHooks) {
+            if (ch->cfg) cfgs.push_back(ch->cfg);
+        }
+        for (HookConfig* cfg : cfgs) {
+            const bool gamepadSlot = is_gamepad_input_slot(inst.slot.xinputSlot);
+            safe_wcscpy(cfg->allowedHidPath, kMaxHidPathBuf, gamepadSlot ? inst.allowedHidLower : std::wstring());
+            cfg->allowedVid = inst.allowedVid;
+            cfg->allowedPid = inst.allowedPid;
+            uint32_t blkIdx = 0;
+            for (const auto& gp : pads) {
+                if (blkIdx >= kMaxBlockedHids) break;
+                const std::wstring gpLower = to_lower_wide(gp.devicePath);
+                if (gamepadSlot && !inst.allowedHidLower.empty() && gpLower == inst.allowedHidLower) continue;
+                safe_wcscpy(cfg->blockedHidPaths[blkIdx++], kMaxHidPathBuf, gpLower);
+            }
+            for (uint32_t k = blkIdx; k < kMaxBlockedHids; ++k) cfg->blockedHidPaths[k][0] = L'\0';
+            MemoryBarrier();
+            cfg->blockedHidCount = blkIdx;
+        }
+    }
+}
+
+void SessionManager::poll_hid_reconnects() {
+    const uint64_t sig = DeviceManager::raw_device_list_signature();
+    if (sig == 0 || sig == hidSignature_) return;
+    hidSignature_ = sig;
+
+    DeviceManager dm;
+    const auto pads = dm.enumerate_hid_gamepads();
+    std::set<std::wstring> present;
+    for (const auto& gp : pads) present.insert(to_lower_wide(gp.devicePath));
+
+    std::set<std::wstring> claimed;
+    for (const auto& inst : instances_) {
+        if (!inst.allowedHidLower.empty() && present.count(inst.allowedHidLower)) claimed.insert(inst.allowedHidLower);
+    }
+
+    bool changed = false;
+    for (auto& inst : instances_) {
+        if (!is_gamepad_input_slot(inst.slot.xinputSlot) || inst.allowedHidLower.empty()) continue;
+        if (present.count(inst.allowedHidLower)) continue;
+        if (inst.allowedVid == 0 && inst.allowedPid == 0) continue;
+        // Reencontra o MESMO controle: mesmo VID/PID e mesmo número de série (se o controle tiver série)
+        const HidGamepadInfo* match = nullptr;
+        int candidates = 0;
+        for (const auto& gp : pads) {
+            const std::wstring low = to_lower_wide(gp.devicePath);
+            if (claimed.count(low) || gp.vid != inst.allowedVid || gp.pid != inst.allowedPid) continue;
+            if (!inst.allowedSerial.empty()) {
+                if (gp.serial == inst.allowedSerial) {
+                    match = &gp;
+                    candidates = 1;
+                    break;
+                }
+                continue;
+            }
+            ++candidates;
+            match = &gp;
+        }
+        // Sem série e com mais de um controle igual livre não dá para saber qual é: não chuta
+        if (match && candidates == 1) {
+            inst.allowedHidLower = to_lower_wide(match->devicePath);
+            claimed.insert(inst.allowedHidLower);
+            changed = true;
+            Logger::instance().info("Input", "Gamepad of " + inst.slot.nickname + " reconnected with a new device path; "
+                                             "session shared memory updated.");
+        } else {
+            Logger::instance().warn("Input", "Gamepad of " + inst.slot.nickname + " is disconnected (or ambiguous); waiting for it.");
+        }
+    }
+    // Mesmo sem reconexão, controles novos precisam entrar na lista de bloqueio dos outros jogadores
+    (void)changed;
+    rewrite_hid_block_lists(pads);
+}
+
 std::vector<InstanceTelemetry> SessionManager::get_telemetry() const {
     std::vector<InstanceTelemetry> out;
     out.reserve(instances_.size());
@@ -1021,26 +1322,37 @@ std::vector<InstanceTelemetry> SessionManager::get_telemetry() const {
         t.alive        = inst.alive;
         t.hookInjected = inst.hookInjected;
         t.windowFound  = (inst.hwnd != nullptr && IsWindow(inst.hwnd));
-        if (inst.sharedCfg) {
-            t.activeHooks       = static_cast<uint32_t>(InterlockedCompareExchange(&inst.sharedCfg->activeHooksMask, 0, 0));
-            t.xinputCalls       = InterlockedCompareExchange(&inst.sharedCfg->xinputCallsCount, 0, 0);
-            t.rawInputDrops     = InterlockedCompareExchange(&inst.sharedCfg->rawInputDroppedCount, 0, 0);
-            t.winrtBlocks       = InterlockedCompareExchange(&inst.sharedCfg->winrtBlockedCount, 0, 0);
-            t.dinputFilters     = InterlockedCompareExchange(&inst.sharedCfg->dinputFilteredCount, 0, 0);
-            t.focusSpoofs       = InterlockedCompareExchange(&inst.sharedCfg->focusSpoofCount, 0, 0);
-            t.wndProcBlocks     = InterlockedCompareExchange(&inst.sharedCfg->wndProcFocusBlocks, 0, 0);
-            t.pathRedirects     = InterlockedCompareExchange(&inst.sharedCfg->pathRedirectCount, 0, 0);
-            t.audioRoutes       = InterlockedCompareExchange(&inst.sharedCfg->audioRouteCount, 0, 0);
-            t.steamRegRedirects    = InterlockedCompareExchange(&inst.sharedCfg->steamRegRedirects, 0, 0);
-            t.displaySpoofs        = InterlockedCompareExchange(&inst.sharedCfg->displaySpoofCount, 0, 0);
-            t.photonDnsRedirects   = InterlockedCompareExchange(&inst.sharedCfg->photonDnsRedirects, 0, 0);
-            t.mutexIsolations      = InterlockedCompareExchange(&inst.sharedCfg->mutexIsolations, 0, 0);
-            t.gameRegRedirects     = InterlockedCompareExchange(&inst.sharedCfg->gameRegRedirects, 0, 0);
-            t.dxgiFullscreenBlocks = InterlockedCompareExchange(&inst.sharedCfg->dxgiFullscreenBlocks, 0, 0);
-            t.lanReuseAddrFixes    = InterlockedCompareExchange(&inst.sharedCfg->lanReuseAddrFixes, 0, 0);
-            t.lanBroadcastRelays   = InterlockedCompareExchange(&inst.sharedCfg->lanBroadcastRelays, 0, 0);
-            t.virtualIpBinds       = InterlockedCompareExchange(&inst.sharedCfg->virtualIpBinds, 0, 0);
-            t.identitySpoofs       = InterlockedCompareExchange(&inst.sharedCfg->identitySpoofs, 0, 0);
+        // Se o launcher já saiu, a telemetria que importa é a do processo filho (o jogo real) que recebeu o hook
+        HookConfig* cfg = inst.sharedCfg;
+        if (inst.rootExited) {
+            for (const auto& ch : inst.childHooks) {
+                if (ch->injected.load() && ch->cfg) {
+                    cfg = ch->cfg;
+                    t.hookInjected = true;
+                    break;
+                }
+            }
+        }
+        if (cfg) {
+            t.activeHooks       = static_cast<uint32_t>(InterlockedCompareExchange(&cfg->activeHooksMask, 0, 0));
+            t.xinputCalls       = InterlockedCompareExchange(&cfg->xinputCallsCount, 0, 0);
+            t.rawInputDrops     = InterlockedCompareExchange(&cfg->rawInputDroppedCount, 0, 0);
+            t.winrtBlocks       = InterlockedCompareExchange(&cfg->winrtBlockedCount, 0, 0);
+            t.dinputFilters     = InterlockedCompareExchange(&cfg->dinputFilteredCount, 0, 0);
+            t.focusSpoofs       = InterlockedCompareExchange(&cfg->focusSpoofCount, 0, 0);
+            t.wndProcBlocks     = InterlockedCompareExchange(&cfg->wndProcFocusBlocks, 0, 0);
+            t.pathRedirects     = InterlockedCompareExchange(&cfg->pathRedirectCount, 0, 0);
+            t.audioRoutes       = InterlockedCompareExchange(&cfg->audioRouteCount, 0, 0);
+            t.steamRegRedirects    = InterlockedCompareExchange(&cfg->steamRegRedirects, 0, 0);
+            t.displaySpoofs        = InterlockedCompareExchange(&cfg->displaySpoofCount, 0, 0);
+            t.photonDnsRedirects   = InterlockedCompareExchange(&cfg->photonDnsRedirects, 0, 0);
+            t.mutexIsolations      = InterlockedCompareExchange(&cfg->mutexIsolations, 0, 0);
+            t.gameRegRedirects     = InterlockedCompareExchange(&cfg->gameRegRedirects, 0, 0);
+            t.dxgiFullscreenBlocks = InterlockedCompareExchange(&cfg->dxgiFullscreenBlocks, 0, 0);
+            t.lanReuseAddrFixes    = InterlockedCompareExchange(&cfg->lanReuseAddrFixes, 0, 0);
+            t.lanBroadcastRelays   = InterlockedCompareExchange(&cfg->lanBroadcastRelays, 0, 0);
+            t.virtualIpBinds       = InterlockedCompareExchange(&cfg->virtualIpBinds, 0, 0);
+            t.identitySpoofs       = InterlockedCompareExchange(&cfg->identitySpoofs, 0, 0);
         }
         out.push_back(std::move(t));
     }

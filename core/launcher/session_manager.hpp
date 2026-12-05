@@ -12,9 +12,14 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace sf {
@@ -34,6 +39,15 @@ struct PlayerSlotConfig {
     SharedRect   safeMenuRect{};       // Retângulo 16:9 seguro para menus dentro de fullSlotRect (para alternar ao vivo com Ctrl+M)
 };
 
+// Memória compartilhada de um processo FILHO do jogo (ex.: launcher que abre o executável real) que recebeu o hook depois
+struct ChildHookCtx {
+    DWORD       pid        = 0;
+    HANDLE      hSharedMem = nullptr;
+    HookConfig* cfg        = nullptr;
+    std::atomic<bool> injected{false};
+    ~ChildHookCtx();
+};
+
 struct ActiveInstance {
     PlayerSlotConfig  slot;
     InstanceWorkspace workspace;
@@ -46,6 +60,16 @@ struct ActiveInstance {
     bool              hookInjected       = false;
     bool              alive              = false;
     bool              layoutApplied      = false;
+    bool              rootExited         = false;  // O processo lançado saiu (pode ser só o launcher; os filhos continuam)
+    std::set<DWORD>   familyPids;                  // PID lançado + descendentes já vistos dentro do job da sessão
+    std::vector<DWORD> liveChildPids;              // Descendentes ainda vivos na última consulta do job
+    std::set<DWORD>   hookAttemptedPids;           // Filhos em que já tentamos injetar o hook
+    std::vector<std::shared_ptr<ChildHookCtx>> childHooks;
+    // Controle atribuído (para reencontrar o MESMO controle quando ele reconecta com outro caminho)
+    std::wstring      allowedHidLower;
+    uint16_t          allowedVid         = 0;
+    uint16_t          allowedPid         = 0;
+    std::wstring      allowedSerial;
 };
 
 struct InstanceTelemetry {
@@ -148,6 +172,14 @@ private:
     std::vector<ActiveInstance> instances_;
     uint64_t                    lastEnforceTick_  = 0;
     uint64_t                    sessionStartTick_ = 0;
+    uint64_t                    lastFamilyTick_   = 0;
+    uint64_t                    lastHidPollTick_  = 0;
+    uint64_t                    hidSignature_     = 0;
+    DWORD                       closeGraceMs_     = 15000;
+    bool                        canInjectChildren_ = false;
+    std::filesystem::path       hookDllPath_;
+    std::mutex                  childThreadsMu_;
+    std::vector<std::thread>    childInjectThreads_;
 };
 
 }  // namespace sf

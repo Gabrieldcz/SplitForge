@@ -25,6 +25,12 @@ public:
     static void enable_dpi_awareness();
     static std::vector<MonitorInfo> enumerate_monitors();
     static HWND find_main_window_for_pid(DWORD targetPid);
+    // Procura a melhor janela principal entre VÁRIOS PIDs (launcher + processo real do jogo dentro do mesmo job)
+    static HWND find_main_window_for_pids(const std::vector<DWORD>& pids);
+
+    // Tolerância única (px) para considerar que uma janela saiu do lugar (guardião e tick da sessão usam a mesma)
+    static constexpr int kDriftTolerancePx = 3;
+    static bool rect_drifted(const RECT& actual, const SharedRect& target, int tolerancePx = kDriftTolerancePx);
 
     // Remove bordas de título/redimensionamento, tira os cantos arredondados do Win11, posiciona em targetRect
     // e eleva para HWND_TOPMOST quando coverTaskbar=true (escondendo a barra de tarefas do Win11 sem nenhuma mudança global!)

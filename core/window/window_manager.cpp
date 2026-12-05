@@ -109,18 +109,23 @@ std::vector<MonitorInfo> WindowManager::enumerate_monitors() {
 
 HWND WindowManager::find_main_window_for_pid(DWORD targetPid) {
     if (targetPid == 0) return nullptr;
+    return find_main_window_for_pids(std::vector<DWORD>{targetPid});
+}
+
+HWND WindowManager::find_main_window_for_pids(const std::vector<DWORD>& pids) {
+    if (pids.empty()) return nullptr;
 
     struct Search {
-        DWORD pid       = 0;
+        const std::vector<DWORD>* pids = nullptr;
         HWND  bestHwnd  = nullptr;
         int   bestScore = -1;
-    } s{targetPid, nullptr, -1};
+    } s{&pids, nullptr, -1};
 
     auto cb = [](HWND hwnd, LPARAM lParam) -> BOOL {
         auto* ctx = reinterpret_cast<Search*>(lParam);
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
-        if (pid != ctx->pid) return TRUE;
+        if (pid == 0 || std::find(ctx->pids->begin(), ctx->pids->end(), pid) == ctx->pids->end()) return TRUE;
         if (!IsWindowVisible(hwnd)) return TRUE;
         if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
 
