@@ -1,4 +1,4 @@
-// Testes das melhorias de segurança e robustez da rede (DirectNet e servidor Photon embutido).
+// Testes das melhorias de segurança e robustez da rede (DirectNet protocolo v3 + servidor Photon embutido).
 // Incluído por test_main.cpp logo antes de main(): usa SF_CHECK, g_passed/g_failed e o alias fs de lá.
 
 #include <array>
@@ -42,20 +42,7 @@ SOCKET bind_udp_lo(uint16_t port, uint16_t* outPort = nullptr) {
     return s;
 }
 
-// Tipos de mensagem do túnel (iguais aos internos do direct_tunnel.cpp)
-namespace msg {
-constexpr uint8_t  PunchHello = 0x01;
-constexpr uint8_t  PunchAck   = 0x02;
-constexpr uint8_t  Ping       = 0x03;
-constexpr uint8_t  Pong       = 0x04;
-constexpr uint8_t  UdpPacket  = 0x10;
-constexpr uint8_t  TcpOpen    = 0x20;
-constexpr uint8_t  TcpOpenAck = 0x21;
-constexpr uint8_t  TcpData    = 0x22;
-constexpr uint32_t HelloMagic = 0x5346444Eu;
-}  // namespace msg
-
-// "Guest" falso que fala o protocolo do túnel na mão, para mandar pacotes forjados ao Host
+// "Guest" falso que fala o protocolo v3 na mão, para mandar pacotes forjados/repetidos ao Host
 struct FakePeer {
     SOCKET                  s = INVALID_SOCKET;
     sockaddr_in             dst{};
@@ -83,10 +70,10 @@ struct FakePeer {
         return ntohs(a.sin_port);
     }
 
-    std::vector<uint8_t> seal(uint8_t type, uint64_t ctr, const std::vector<uint8_t>& plain) const {
-        (void)ctr;
+    std::vector<uint8_t> seal(uint8_t type, uint64_t ctr, const std::vector<uint8_t>& plain,
+                              uint8_t dir = sf::kDirectDirFromGuest) const {
         std::vector<uint8_t> pkt;
-        sf::direct_crypto_seal(enc, mac, type, plain.data(), plain.size(), pkt);
+        sf::direct_crypto_seal_ex(enc, mac, type, dir, ctr, plain.data(), plain.size(), pkt);
         return pkt;
     }
 
@@ -103,9 +90,9 @@ struct FakePeer {
 
     std::vector<uint8_t> hello(uint32_t nonce, uint64_t ctr) const {
         std::vector<uint8_t> p(10, 0);
-        put32(p.data(), msg::HelloMagic);
+        put32(p.data(), sf::direct_msg::HelloMagic);
         put32(p.data() + 4, nonce);
-        return send(msg::PunchHello, ctr, p);
+        return send(sf::direct_msg::PunchHello, ctr, p);
     }
 
     // Espera uma mensagem do tipo pedido vinda do Host (ignora pings e outras mensagens)
@@ -121,9 +108,11 @@ struct FakePeer {
             uint8_t buf[4096];
             const int n = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0, nullptr, nullptr);
             if (n <= 0) continue;
-            uint8_t t = 0;
+            uint8_t t = 0, d = 0;
+            uint64_t c = 0;
             std::vector<uint8_t> out;
-            if (sf::direct_crypto_open(enc, mac, buf, static_cast<size_t>(n), t, out) && t == type) {
+            if (sf::direct_crypto_open_ex(enc, mac, buf, static_cast<size_t>(n), t, d, c, out) &&
+                d == sf::kDirectDirFromHost && t == type) {
                 plain = std::move(out);
                 return true;
             }
@@ -230,7 +219,32 @@ void test_melhorias_rede(const fs::path& tempRoot) {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
-    // Host com chave conhecida e portas exclusivas deste teste
+    // 19A. Janela anti-replay (unidade)
+    {
+        sf::DirectReplayWindow w;
+        using V = sf::DirectReplayWindow::Verdict;
+        bool ok = w.check_and_update(100) == V::AcceptNewMax;
+        ok = ok && w.check_and_update(100) == V::Reject;        // repetido
+        ok = ok && w.check_and_update(98) == V::AcceptOld;      // atrasado mas inédito
+        ok = ok && w.check_and_update(98) == V::Reject;
+        ok = ok && w.check_and_update(105) == V::AcceptNewMax;
+        ok = ok && w.check_and_update(40) == V::Reject;         // fora da janela de 64
+        ok = ok && w.check_and_update(1000) == V::AcceptNewMax;
+        ok = ok && w.check_and_update(105) == V::Reject;
+        SF_CHECK(ok, "Janela anti-replay de 64 pacotes aceita atrasados inéditos e recusa repetidos/antigos");
+    }
+
+    // 19B. Convite SF3 e recusa clara de convite SF2 antigo
+    {
+        sf::DirectInvite inv{};
+        std::string err;
+        const bool okOld = sf::DirectNat::decode_direct_invite(
+            "SF2|-|177.1.2.3|47590|47590|192.168.0.2|00112233445566778899aabbccddeeff|47584|5058|0|4", inv, &err);
+        SF_CHECK(!okOld && err.find("versão antiga") != std::string::npos,
+                 "Convite SF2 antigo recusado com mensagem clara em português: " + err);
+    }
+
+    // Host com chave conhecida, expiração curta e portas exclusivas deste teste
     sf::DirectTunnel host;
     sf::DirectTunnelConfig hcfg;
     hcfg.tunnelPort            = 0;
@@ -246,6 +260,8 @@ void test_melhorias_rede(const fs::path& tempRoot) {
     hcfg.tryUpnpMap            = false;
     hcfg.deliverLocalBroadcast = false;
     hcfg.sessionKeyHex         = kKeyHex;
+    hcfg.peerTimeoutMs         = 1500;
+    hcfg.keepaliveMs           = 400;
     std::string err;
     const bool hostOk = host.start_host(hcfg, &err);
     SF_CHECK(hostOk, "Host DirectNet de teste iniciado: " + err);
@@ -254,6 +270,7 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         return;
     }
     const auto hs0 = host.get_status();
+    SF_CHECK(hs0.inviteCode.rfind("SF3|", 0) == 0, "Host gera convite na versão nova SF3");
     const uint16_t hostPort = hs0.boundV4Port;
 
     FakePeer g1, g2;
@@ -262,19 +279,19 @@ void test_melhorias_rede(const fs::path& tempRoot) {
 
     // Guest falso 1 entra (slot 2)
     const auto hello1 = g1.hello(0x1111u, 1000);
-    const bool ack1 = g1.wait_for(msg::PunchAck, plain, 1500) && plain.size() >= 5 &&
+    const bool ack1 = g1.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 &&
                       get32(plain.data()) == 0x1111u && plain[4] == 2;
     SF_CHECK(ack1, "Guest falso autenticado recebeu PunchAck no slot 2");
     g2.hello(0x2222u, 5000);
-    const bool ack2 = g2.wait_for(msg::PunchAck, plain, 1500) && plain.size() >= 5 && plain[4] == 3;
+    const bool ack2 = g2.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 && plain[4] == 3;
     SF_CHECK(ack2, "Segundo guest falso recebeu o slot 3");
 
     // 19C. TcpOpen para porta NÃO anunciada é recusado e nunca chega ao serviço local
     {
         uint16_t secretPort = 0;
         SOCKET secret = make_tcp_listener(0, secretPort);
-        g1.send(msg::TcpOpen, 1001, tcp_open_plain(5, secretPort));
-        const bool gotAck = g1.wait_for(msg::TcpOpenAck, plain, 1500);
+        g1.send(sf::direct_msg::TcpOpen, 1001, tcp_open_plain(5, secretPort));
+        const bool gotAck = g1.wait_for(sf::direct_msg::TcpOpenAck, plain, 1500);
         SF_CHECK(gotAck && plain.size() >= 5 && get32(plain.data()) == 5 && plain[4] == 0,
                  "TcpOpen para porta local não anunciada (" + std::to_string(secretPort) + ") recusado com OpenAck=0");
         SF_CHECK(!readable_within(secret, 300), "Serviço local não anunciado não recebeu nenhuma conexão pelo túnel");
@@ -293,8 +310,8 @@ void test_melhorias_rede(const fs::path& tempRoot) {
             std::memcpy(p.data() + 5, payload.data(), payload.size());
             return p;
         };
-        g1.send(msg::UdpPacket, 1002, udp_plain(udpSecretPort, "EVIL"));
-        g1.send(msg::UdpPacket, 1003, udp_plain(hcfg.steamPort, "STEAM"));
+        g1.send(sf::direct_msg::UdpPacket, 1002, udp_plain(udpSecretPort, "EVIL"));
+        g1.send(sf::direct_msg::UdpPacket, 1003, udp_plain(hcfg.steamPort, "STEAM"));
         SF_CHECK(udpSecret != INVALID_SOCKET && !readable_within(udpSecret, 300),
                  "UDP do guest para porta local não anunciada foi descartado");
         bool steamGot = false;
@@ -310,24 +327,24 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         uint16_t dynPort = 0;
         SOCKET dyn = make_tcp_listener(0, dynPort);
         host.add_dynamic_game_port(dynPort);
-        g1.send(msg::TcpOpen, 1004, tcp_open_plain(6, dynPort));
+        g1.send(sf::direct_msg::TcpOpen, 1004, tcp_open_plain(6, dynPort));
         SOCKET accepted = INVALID_SOCKET;
         if (readable_within(dyn, 1500)) accepted = accept(dyn, nullptr, nullptr);
         SF_CHECK(accepted != INVALID_SOCKET, "TcpOpen para porta dinâmica anunciada chegou ao serviço local");
 
         // sid repetido não sobrescreve o stream existente; sid com bit do Host vindo do guest é recusado
         const uint64_t refusedBefore = host.get_status().refusedPortPkts;
-        g1.send(msg::TcpOpen, 1005, tcp_open_plain(6, dynPort));
-        g1.send(msg::TcpOpen, 1006, tcp_open_plain(0x80000007u, dynPort));
+        g1.send(sf::direct_msg::TcpOpen, 1005, tcp_open_plain(6, dynPort));
+        g1.send(sf::direct_msg::TcpOpen, 1006, tcp_open_plain(0x80000007u, dynPort));
         SF_CHECK(!readable_within(dyn, 300), "TcpOpen com sid repetido ou de outro dono não abriu nova conexão");
         SF_CHECK(wait_until([&] { return host.get_status().refusedPortPkts >= refusedBefore + 2; }, 1000),
                  "sid repetido e sid com bit do Host foram contados como recusados");
 
         // Outro guest (slot 3) não consegue injetar dados no stream do slot 2
         if (accepted != INVALID_SOCKET) {
-            g2.send(msg::TcpData, 5001, tcp_data_plain(6, 0, "EVIL"));
+            g2.send(sf::direct_msg::TcpData, 5001, tcp_data_plain(6, 0, "EVIL"));
             SF_CHECK(!readable_within(accepted, 300), "TcpData de outro slot para o mesmo sid foi ignorado");
-            g1.send(msg::TcpData, 1007, tcp_data_plain(6, 0, "GOOD"));
+            g1.send(sf::direct_msg::TcpData, 1007, tcp_data_plain(6, 0, "GOOD"));
             bool good = false;
             if (readable_within(accepted, 1500)) {
                 char b[16]{};
@@ -339,10 +356,118 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         closesocket(dyn);
     }
 
+    // 19D. Replay: pacote autêntico repetido de outro endereço é descartado e NÃO troca o endpoint do par
+    {
+        const std::string g1Ep = ":" + std::to_string(g1.port());
+        std::vector<uint8_t> ping(8, 0);
+        put64(ping.data(), GetTickCount64());
+        const auto pingPkt = g1.send(sf::direct_msg::Ping, 2000, ping);
+        SF_CHECK(g1.wait_for(sf::direct_msg::Pong, plain, 1500), "Ping legítimo respondido com Pong");
+
+        FakePeer attacker;
+        attacker.open(hostPort);
+        const uint64_t replaysBefore = host.get_status().droppedReplayPkts;
+        attacker.send_raw(pingPkt);                       // replay de pacote de sessão
+        attacker.send_raw(hello1);                        // replay do HELLO antigo (contador 1000)
+        attacker.send_raw(g1.seal(sf::direct_msg::Ping, 2000, ping));  // mesmo contador, bytes novos
+        SF_CHECK(!attacker.wait_for(sf::direct_msg::Pong, plain, 400) &&
+                     !attacker.wait_for(sf::direct_msg::PunchAck, plain, 100),
+                 "Host não respondeu a nenhum pacote repetido vindo de outro endereço");
+        const auto st = host.get_status();
+        const std::string ep = endpoint_of_slot(st, 2);
+        SF_CHECK(ep.size() > g1Ep.size() && ep.compare(ep.size() - g1Ep.size(), g1Ep.size(), g1Ep) == 0,
+                 "Endpoint do slot 2 continua o original após replays (" + ep + ")");
+        SF_CHECK(st.droppedReplayPkts >= replaysBefore + 1, "Contador droppedReplayPkts registrou o replay");
+
+        // Pacote refletido (direção do Host) é recusado
+        const uint64_t authBefore = host.get_status().droppedAuthPkts;
+        attacker.send_raw(attacker.seal(sf::direct_msg::Ping, 999999999999ull, ping, sf::kDirectDirFromHost));
+        SF_CHECK(wait_until([&] { return host.get_status().droppedAuthPkts > authBefore; }, 1000),
+                 "Pacote com a direção do próprio Host (reflexão) foi recusado");
+
+        // Troca legítima de endereço: HELLO NOVO (contador maior) do mesmo guest move o endpoint
+        FakePeer g1b;
+        g1b.open(hostPort);
+        g1b.hello(0x1111u, 3000);
+        const bool moved = g1b.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 && plain[4] == 2;
+        const std::string newEp = ":" + std::to_string(g1b.port());
+        const std::string ep2 = endpoint_of_slot(host.get_status(), 2);
+        SF_CHECK(moved && ep2.size() > newEp.size() && ep2.compare(ep2.size() - newEp.size(), newEp.size(), newEp) == 0,
+                 "HELLO com contador maior trocou o endpoint (roaming legítimo) para " + ep2);
+        g1b.close();
+        attacker.close();
+    }
+
+    // 19E. Expiração: 8 slots cheios, 9º recusado; após o silêncio os pares expiram e o slot é reaproveitado
+    {
+        std::vector<FakePeer> more(6);
+        int okCount = 0;
+        for (size_t i = 0; i < more.size(); ++i) {
+            more[i].open(hostPort);
+            more[i].hello(0x3000u + static_cast<uint32_t>(i), 100);
+            if (more[i].wait_for(sf::direct_msg::PunchAck, plain, 1500)) ++okCount;
+        }
+        SF_CHECK(okCount == 6, "Seis guests falsos ocuparam os slots 4..9");
+        FakePeer ninth;
+        ninth.open(hostPort);
+        ninth.hello(0x9999u, 100);
+        SF_CHECK(!ninth.wait_for(sf::direct_msg::PunchAck, plain, 400), "Nono amigo recusado com a sala cheia");
+        SF_CHECK(!host.get_status().problemMessage.empty(), "Sala cheia virou mensagem para a UI: " +
+                                                                 host.get_status().problemMessage);
+
+        const bool expired = wait_until([&] { return host.get_status().peers.empty(); }, 5000);
+        SF_CHECK(expired, "Todos os pares em silêncio expiraram (peerTimeoutMs=1500)");
+        SF_CHECK(host.get_status().peersExpired >= 8, "Contador peersExpired = " +
+                                                          std::to_string(host.get_status().peersExpired));
+
+        ninth.hello(0x9999u, 101);
+        const bool reused = ninth.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 && plain[4] == 2;
+        SF_CHECK(reused, "Slot 2 liberado e reaproveitado pelo amigo que antes foi recusado");
+
+        // Replay do HELLO de um par já expirado não ressuscita a sessão
+        FakePeer ghost;
+        ghost.open(hostPort);
+        ghost.send_raw(hello1);
+        SF_CHECK(!ghost.wait_for(sf::direct_msg::PunchAck, plain, 400), "Replay de HELLO de par expirado recusado");
+        ghost.close();
+        ninth.close();
+        for (auto& m : more) m.close();
+    }
     g1.close();
     g2.close();
 
+    const uint64_t t0 = GetTickCount64();
     host.stop();
+    const uint64_t stopMs = GetTickCount64() - t0;
+    SF_CHECK(stopMs < 3000, "DirectTunnel::stop() terminou em " + std::to_string(stopMs) + " ms (< 3 s)");
+
+    // 19F. Guest real percebe que o Host sumiu (status.connected=false, hostLost e mensagem)
+    {
+        sf::DirectTunnel h2, gst;
+        sf::DirectTunnelConfig c2 = hcfg;
+        c2.steamPort     = 47851;
+        c2.sessionKeyHex.clear();
+        bool ok = h2.start_host(c2, &err);
+        sf::DirectInvite inv{};
+        ok = ok && sf::DirectNat::decode_direct_invite(h2.get_status().inviteCode, inv);
+        sf::DirectTunnelConfig gc = c2;
+        gc.steamPort              = 47861;
+        gc.bindLocalhostGameProxy = false;
+        ok = ok && gst.start_guest(inv, gc, &err);
+        const bool conn = ok && wait_until([&] { return gst.get_status().connected; }, 3000);
+        SF_CHECK(conn, "Guest real conectou ao Host de teste: " + err);
+        // Sessão ativa não expira: o keepalive mantém tudo vivo por mais que peerTimeoutMs
+        Sleep(2200);
+        SF_CHECK(gst.get_status().connected && h2.get_status().connected,
+                 "Keepalive manteve a sessão ativa viva além do peerTimeoutMs");
+        h2.stop();
+        const bool lost = wait_until([&] {
+            const auto s = gst.get_status();
+            return !s.connected && s.hostLost && !s.problemMessage.empty();
+        }, 5000);
+        SF_CHECK(lost, "Guest marcou a desconexão do Host: " + gst.get_status().problemMessage);
+        gst.stop();
+    }
 
     // 19G. Photon: fragmento de peer não conectado não aloca, limite de peers, teto global e eco limitado
     {

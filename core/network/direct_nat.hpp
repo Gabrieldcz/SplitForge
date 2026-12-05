@@ -38,7 +38,8 @@ struct NatProbeResult {
 };
 
 // Convite P2P direto pela internet (Host -> Amigo remoto, ZERO Radmin / ZERO ZeroTier / ZERO servidor pago)
-// Formato: SF2|<v6 ou ->|<v4 ou ->|<v6Port>|<v4Port>|<lanIp ou ->|<hexKey32>|<steamPort>|<photonPort>|<gamePort>|<offset>
+// Formato (protocolo v3, com contador anti-replay; convites SF2 da versão anterior são recusados com mensagem clara):
+// SF3|<v6 ou ->|<v4 ou ->|<v6Port>|<v4Port>|<lanIp ou ->|<hexKey32>|<steamPort>|<photonPort>|<gamePort>|<offset>
 struct DirectInvite {
     std::string hostIpv6;
     std::string hostIpv4;
@@ -91,6 +92,8 @@ public:
 
     static std::string encode_direct_invite(const DirectInvite& inv);
     static bool        decode_direct_invite(const std::string& raw, DirectInvite& out);
+    // Igual à de cima, mas explica em português por que o convite foi recusado (ex.: convite SF2 de versão antiga)
+    static bool        decode_direct_invite(const std::string& raw, DirectInvite& out, std::string* outErr);
 
     static std::string encode_punch_return(const PunchReturnCode& pr);
     static bool        decode_punch_return(const std::string& raw, PunchReturnCode& out);

@@ -25,26 +25,28 @@ namespace sf {
 
 namespace {
 
-constexpr uint8_t kProtoVer       = 2;
-constexpr uint8_t kMsgPunchHello  = 0x01;
-constexpr uint8_t kMsgPunchAck    = 0x02;
-constexpr uint8_t kMsgPing        = 0x03;
-constexpr uint8_t kMsgPong        = 0x04;
-constexpr uint8_t kMsgUdpPacket   = 0x10;
-constexpr uint8_t kMsgTcpOpen     = 0x20;
-constexpr uint8_t kMsgTcpOpenAck  = 0x21;
-constexpr uint8_t kMsgTcpData     = 0x22;
-constexpr uint8_t kMsgTcpAck      = 0x23;
-constexpr uint8_t kMsgTcpClose    = 0x24;
+constexpr uint8_t kProtoVer = kDirectProtoVersion;
 
-constexpr uint32_t kHelloMagic    = 0x5346444Eu;  // "SFDN"
-constexpr uint32_t kRpcReqMagic   = 0x53464350u;  // "SFCP"
-constexpr uint32_t kRpcRespMagic  = 0x53464352u;  // "SFCR"
+constexpr uint32_t kRpcReqMagic  = 0x53464350u;  // "SFCP"
+constexpr uint32_t kRpcRespMagic = 0x53464352u;  // "SFCR"
 
-constexpr size_t   kTcpChunkSize  = 1024;
-constexpr uint32_t kTcpMaxWindow  = 32;
-constexpr size_t   kMaxStreamsPerPeer = 64;
-constexpr uint16_t kSteamPortSpan     = 31;  // gbe/Goldberg move cada instância para a próxima porta (47584, 47585, ...)
+constexpr size_t   kTcpChunkSize       = 1024;
+constexpr uint32_t kTcpMaxWindow       = 32;
+constexpr uint64_t kTcpRetransmitMs    = 75;
+constexpr int      kTcpMaxRetries      = 40;
+constexpr size_t   kMaxStreamsPerPeer  = 64;
+constexpr size_t   kMaxUdpRepliesPerPeer = 64;
+constexpr uint64_t kUdpReplyIdleMs     = 15000;
+constexpr size_t   kMaxRetiredNonces   = 64;
+constexpr uint64_t kPunchIntervalMs    = 300;
+constexpr uint16_t kSteamPortSpan      = 31;  // gbe/Goldberg move cada instância para a próxima porta (47584, 47585, ...)
+
+// Layout do cabeçalho v3
+constexpr size_t kHdrDirOff   = 4;
+constexpr size_t kHdrCtrOff   = 5;
+constexpr size_t kHdrIvOff    = 13;
+constexpr size_t kHdrSize     = 29;
+constexpr size_t kTagSize     = 16;
 
 void wr16(uint8_t* p, uint16_t v) {
     p[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
@@ -108,6 +110,17 @@ bool hmac_sha256(const std::array<uint8_t, 32>& key, const uint8_t* data, size_t
     return sha256_raw(outer, sizeof(outer), out);
 }
 
+// Confere só o HMAC (serve para qualquer versão do protocolo: o tag sempre cobre tudo menos os 16 bytes finais)
+bool verify_tag_raw(const std::array<uint8_t, 32>& macKey, const uint8_t* pkt, size_t len) {
+    if (!pkt || len < 4 + kTagSize) return false;
+    const size_t macOff = len - kTagSize;
+    std::array<uint8_t, 32> expect{};
+    if (!hmac_sha256(macKey, pkt, macOff, expect)) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < kTagSize; ++i) diff |= static_cast<uint8_t>(expect[i] ^ pkt[macOff + i]);
+    return diff == 0;
+}
+
 bool hex_to_bytes16(const std::string& hex, std::array<uint8_t, 16>& out) {
     if (hex.size() != 32) return false;
     auto nib = [](char c) -> int {
@@ -125,6 +138,14 @@ bool hex_to_bytes16(const std::string& hex, std::array<uint8_t, 16>& out) {
     return true;
 }
 
+// Contador inicial baseado no relógio (unidades de 100 ns desde 1601): um processo reiniciado sempre começa
+// acima do último contador que usou, então a janela anti-replay do outro lado nunca precisa ser zerada.
+uint64_t initial_tx_counter() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    return (uint64_t(ft.dwHighDateTime) << 32) | uint64_t(ft.dwLowDateTime);
+}
+
 void set_nonblocking(SOCKET s) {
     u_long nb = 1;
     ioctlsocket(s, FIONBIO, &nb);
@@ -139,7 +160,7 @@ void disable_udp_connreset(SOCKET s) {
 }
 
 struct EndpointAddr {
-    bool        isIpv6 = false;
+    bool         isIpv6 = false;
     sockaddr_in  v4{};
     sockaddr_in6 v6{};
 
@@ -152,6 +173,14 @@ struct EndpointAddr {
         char buf[INET_ADDRSTRLEN]{};
         inet_ntop(AF_INET, const_cast<in_addr*>(&v4.sin_addr), buf, sizeof(buf));
         return std::string(buf) + ":" + std::to_string(ntohs(v4.sin_port));
+    }
+
+    bool same_as(const EndpointAddr& o) const {
+        if (isIpv6 != o.isIpv6) return false;
+        if (isIpv6) {
+            return v6.sin6_port == o.v6.sin6_port && std::memcmp(&v6.sin6_addr, &o.v6.sin6_addr, 16) == 0;
+        }
+        return v4.sin_port == o.v4.sin_port && v4.sin_addr.s_addr == o.v4.sin_addr.s_addr;
     }
 
     static bool make_v4(const std::string& ip, uint16_t port, EndpointAddr& out) {
@@ -240,6 +269,27 @@ uint64_t stream_key(uint8_t slot, uint32_t sid) {
 
 }  // namespace
 
+DirectReplayWindow::Verdict DirectReplayWindow::check_and_update(uint64_t counter) {
+    if (!initialized) {
+        initialized = true;
+        maxSeen     = counter;
+        bitmap      = 1;
+        return Verdict::AcceptNewMax;
+    }
+    if (counter > maxSeen) {
+        const uint64_t shift = counter - maxSeen;
+        bitmap  = (shift >= 64) ? 1ull : ((bitmap << shift) | 1ull);
+        maxSeen = counter;
+        return Verdict::AcceptNewMax;
+    }
+    const uint64_t diff = maxSeen - counter;
+    if (diff >= 64) return Verdict::Reject;
+    const uint64_t bit = 1ull << diff;
+    if (bitmap & bit) return Verdict::Reject;
+    bitmap |= bit;
+    return Verdict::AcceptOld;
+}
+
 bool direct_crypto_derive_keys(const std::string& hexKey32,
                                std::array<uint8_t, 32>& outEncKey,
                                std::array<uint8_t, 32>& outMacKey) {
@@ -258,12 +308,14 @@ bool direct_crypto_derive_keys(const std::string& hexKey32,
            sha256_raw(macIn.data(), macIn.size(), outMacKey);
 }
 
-bool direct_crypto_seal(const std::array<uint8_t, 32>& encKey,
-                        const std::array<uint8_t, 32>& macKey,
-                        uint8_t msgType,
-                        const uint8_t* plain,
-                        size_t plainLen,
-                        std::vector<uint8_t>& outPacket) {
+bool direct_crypto_seal_ex(const std::array<uint8_t, 32>& encKey,
+                           const std::array<uint8_t, 32>& macKey,
+                           uint8_t msgType,
+                           uint8_t direction,
+                           uint64_t counter,
+                           const uint8_t* plain,
+                           size_t plainLen,
+                           std::vector<uint8_t>& outPacket) {
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) return false;
     if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
@@ -287,21 +339,24 @@ bool direct_crypto_seal(const std::array<uint8_t, 32>& encKey,
         ULONG cbCipher = 0;
         if (BCryptEncrypt(hKey, inPtr, static_cast<ULONG>(plainLen), nullptr, ivWork, 16,
                           nullptr, 0, &cbCipher, BCRYPT_BLOCK_PADDING) == 0) {
-            outPacket.resize(4 + 16 + cbCipher + 16);
+            outPacket.resize(kHdrSize + cbCipher + kTagSize);
             outPacket[0] = 'S';
             outPacket[1] = 'F';
             outPacket[2] = kProtoVer;
             outPacket[3] = msgType;
-            std::memcpy(outPacket.data() + 4, ivOrig, 16);
+            outPacket[kHdrDirOff] = direction;
+            wr64(outPacket.data() + kHdrCtrOff, counter);
+            std::memcpy(outPacket.data() + kHdrIvOff, ivOrig, 16);
             std::memcpy(ivWork, ivOrig, 16);
 
             ULONG cbOut = 0;
             if (BCryptEncrypt(hKey, inPtr, static_cast<ULONG>(plainLen), nullptr, ivWork, 16,
-                              outPacket.data() + 20, cbCipher, &cbOut, BCRYPT_BLOCK_PADDING) == 0) {
-                outPacket.resize(20 + cbOut + 16);
+                              outPacket.data() + kHdrSize, cbCipher, &cbOut, BCRYPT_BLOCK_PADDING) == 0) {
+                outPacket.resize(kHdrSize + cbOut + kTagSize);
+                // O HMAC cobre o cabeçalho inteiro (versão, tipo, direção e contador), não só o conteúdo
                 std::array<uint8_t, 32> tag{};
-                if (hmac_sha256(macKey, outPacket.data(), 20 + cbOut, tag)) {
-                    std::memcpy(outPacket.data() + 20 + cbOut, tag.data(), 16);
+                if (hmac_sha256(macKey, outPacket.data(), kHdrSize + cbOut, tag)) {
+                    std::memcpy(outPacket.data() + kHdrSize + cbOut, tag.data(), kTagSize);
                     ok = true;
                 }
             }
@@ -312,26 +367,19 @@ bool direct_crypto_seal(const std::array<uint8_t, 32>& encKey,
     return ok;
 }
 
-bool direct_crypto_open(const std::array<uint8_t, 32>& encKey,
-                        const std::array<uint8_t, 32>& macKey,
-                        const uint8_t* packet,
-                        size_t packetLen,
-                        uint8_t& outMsgType,
-                        std::vector<uint8_t>& outPlain) {
-    if (!packet || packetLen < 4 + 16 + 16 + 16) return false;
+bool direct_crypto_open_ex(const std::array<uint8_t, 32>& encKey,
+                           const std::array<uint8_t, 32>& macKey,
+                           const uint8_t* packet,
+                           size_t packetLen,
+                           uint8_t& outMsgType,
+                           uint8_t& outDirection,
+                           uint64_t& outCounter,
+                           std::vector<uint8_t>& outPlain) {
+    if (!packet || packetLen < kHdrSize + 16 + kTagSize) return false;
     if (packet[0] != 'S' || packet[1] != 'F' || packet[2] != kProtoVer) return false;
+    if (!verify_tag_raw(macKey, packet, packetLen)) return false;
 
-    const size_t macOffset = packetLen - 16;
-    std::array<uint8_t, 32> expectTag{};
-    if (!hmac_sha256(macKey, packet, macOffset, expectTag)) return false;
-
-    uint8_t diff = 0;
-    for (int i = 0; i < 16; ++i) {
-        diff |= static_cast<uint8_t>(expectTag[i] ^ packet[macOffset + i]);
-    }
-    if (diff != 0) return false;
-
-    const size_t cipherLen = macOffset - 20;
+    const size_t cipherLen = packetLen - kHdrSize - kTagSize;
     if (cipherLen == 0 || (cipherLen % 16) != 0) return false;
 
     BCRYPT_ALG_HANDLE hAlg = nullptr;
@@ -348,14 +396,16 @@ bool direct_crypto_open(const std::array<uint8_t, 32>& encKey,
     if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0,
                                    const_cast<PUCHAR>(encKey.data()), 32, 0) == 0) {
         uint8_t ivWork[16]{};
-        std::memcpy(ivWork, packet + 4, 16);
+        std::memcpy(ivWork, packet + kHdrIvOff, 16);
         outPlain.resize(cipherLen);
         ULONG cbPlain = 0;
-        if (BCryptDecrypt(hKey, const_cast<PUCHAR>(packet + 20), static_cast<ULONG>(cipherLen),
+        if (BCryptDecrypt(hKey, const_cast<PUCHAR>(packet + kHdrSize), static_cast<ULONG>(cipherLen),
                           nullptr, ivWork, 16, outPlain.data(), static_cast<ULONG>(outPlain.size()),
                           &cbPlain, BCRYPT_BLOCK_PADDING) == 0) {
             outPlain.resize(cbPlain);
-            outMsgType = packet[3];
+            outMsgType   = packet[3];
+            outDirection = packet[kHdrDirOff];
+            outCounter   = rd64(packet + kHdrCtrOff);
             ok = true;
         }
         BCryptDestroyKey(hKey);
@@ -364,17 +414,38 @@ bool direct_crypto_open(const std::array<uint8_t, 32>& encKey,
     return ok;
 }
 
+bool direct_crypto_seal(const std::array<uint8_t, 32>& encKey,
+                        const std::array<uint8_t, 32>& macKey,
+                        uint8_t msgType,
+                        const uint8_t* plain,
+                        size_t plainLen,
+                        std::vector<uint8_t>& outPacket) {
+    return direct_crypto_seal_ex(encKey, macKey, msgType, 0, 0, plain, plainLen, outPacket);
+}
+
+bool direct_crypto_open(const std::array<uint8_t, 32>& encKey,
+                        const std::array<uint8_t, 32>& macKey,
+                        const uint8_t* packet,
+                        size_t packetLen,
+                        uint8_t& outMsgType,
+                        std::vector<uint8_t>& outPlain) {
+    uint8_t dir = 0;
+    uint64_t ctr = 0;
+    return direct_crypto_open_ex(encKey, macKey, packet, packetLen, outMsgType, dir, ctr, outPlain);
+}
+
 struct DirectTunnel::Impl {
     struct Peer {
-        uint8_t      slot          = 0;
-        uint32_t     clientNonce   = 0;
-        EndpointAddr ep{};
-        bool         connected     = false;
-        int          rttMs         = -1;
-        uint64_t     lastRxMs      = 0;
-        uint64_t     lastPingMs    = 0;
-        uint64_t     rxPkts        = 0;
-        uint64_t     txPkts        = 0;
+        uint8_t            slot          = 0;
+        uint32_t           clientNonce   = 0;
+        EndpointAddr       ep{};
+        bool               connected     = false;
+        int                rttMs         = -1;
+        uint64_t           lastRxMs      = 0;
+        uint64_t           lastPingMs    = 0;
+        uint64_t           rxPkts        = 0;
+        uint64_t           txPkts        = 0;
+        DirectReplayWindow rx;
         // Sockets UDP locais de entrada no Host, um por convidado (ex.: 127.10.0.<slot>:steamPort)
         std::vector<std::pair<SOCKET, uint16_t>> hostIngressUdp;
     };
@@ -400,6 +471,7 @@ struct DirectTunnel::Impl {
         uint8_t     targetSlot = 0;
         uint16_t    remotePort = 0;
         std::string bindIp;
+        bool        isStatic   = false;  // Encaminhadores fixos do Guest (Photon/jogo) nunca são removidos por expiração
     };
 
     struct PendingChunk {
@@ -434,6 +506,9 @@ struct DirectTunnel::Impl {
 
     std::array<uint8_t, 32> encKey{};
     std::array<uint8_t, 32> macKey{};
+    uint64_t                txCounter = 0;
+    uint8_t                 myDir     = kDirectDirFromHost;
+    DirectReplayWindow      guestHostRx;  // Guest: janela do Host (um único remetente legítimo)
 
     SOCKET   udp6          = INVALID_SOCKET;
     SOCKET   udp4          = INVALID_SOCKET;
@@ -449,10 +524,11 @@ struct DirectTunnel::Impl {
     uint64_t                  lastPunchMs  = 0;
 
     std::map<uint8_t, Peer>                       peers;       // Host: slot 2..9; Convidado: slot 1
+    std::deque<std::pair<uint32_t, uint64_t>>     retiredNonces;  // Host: nonces de pares expirados + último contador
     std::vector<UdpProxy>                         guestUdpProxies;
     std::unordered_map<uint16_t, sockaddr_in>     guestClientAddrBySrcPort;
     std::unordered_map<uint16_t, size_t>          guestProxyIdxBySrcPort;
-    std::map<uint32_t, HostUdpReplySock>          hostUdpReplies;  // key = (slot << 16) | guestSrcPort
+    std::map<uint32_t, HostUdpReplySock>          hostUdpReplies;  // chave = (slot << 16) | guestSrcPort
 
     std::vector<TcpForwarder>                     tcpForwarders;
     std::map<uint64_t, TcpStream>                 tcpStreams;      // chave = (slot << 32) | sid
@@ -464,6 +540,10 @@ struct DirectTunnel::Impl {
     std::vector<EndpointAddr> pendingPunchAdds;
     std::vector<uint16_t>     pendingGamePorts;
     std::set<uint16_t>        dynamicPorts;  // Protegido por cmdMu: vale na hora, mesmo antes da thread aplicar os sockets
+
+    uint64_t lastFullLogMs = 0;
+
+    // ---------- Portas anunciadas ----------
 
     // Só estas portas locais podem ser alvo de TcpOpen/UDP vindos do outro PC. Sem isso, quem tem o convite
     // alcançaria qualquer serviço que escuta em 127.0.0.1 neste PC.
@@ -483,23 +563,21 @@ struct DirectTunnel::Impl {
         return dynamicPorts.count(p) != 0;
     }
 
+    void set_problem(const std::string& msg) {
+        std::lock_guard<std::mutex> lk(statusMu);
+        status.problemMessage = msg;
+    }
+
     void bump_refused_port() {
         std::lock_guard<std::mutex> lk(statusMu);
         ++status.refusedPortPkts;
     }
 
-    size_t stream_count_for_slot(uint8_t slot) const {
-        size_t n = 0;
-        for (const auto& [k, st] : tcpStreams) {
-            if (st.peerSlot == slot) ++n;
-        }
-        return n;
-    }
-
+    // ---------- Envio ----------
 
     bool send_raw_encrypted(const EndpointAddr& ep, uint8_t msgType, const uint8_t* plain, size_t plainLen) {
         std::vector<uint8_t> pkt;
-        if (!direct_crypto_seal(encKey, macKey, msgType, plain, plainLen, pkt)) return false;
+        if (!direct_crypto_seal_ex(encKey, macKey, msgType, myDir, ++txCounter, plain, plainLen, pkt)) return false;
         int sent = SOCKET_ERROR;
         if (ep.isIpv6 && udp6 != INVALID_SOCKET) {
             sent = sendto(udp6, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
@@ -526,6 +604,51 @@ struct DirectTunnel::Impl {
         return false;
     }
 
+    void send_hello(const EndpointAddr& ep, uint32_t nonce, uint16_t offset) {
+        uint8_t hello[10]{};
+        wr32(hello, direct_msg::HelloMagic);
+        wr32(hello + 4, nonce);
+        wr16(hello + 8, offset);
+        send_raw_encrypted(ep, direct_msg::PunchHello, hello, sizeof(hello));
+    }
+
+    void send_ping(uint8_t slot, uint64_t nowMs) {
+        uint8_t ping[8]{};
+        wr64(ping, nowMs);
+        send_to_peer(slot, direct_msg::Ping, ping, sizeof(ping));
+    }
+
+    void send_open_ack(uint8_t slot, uint32_t sid, bool ok) {
+        uint8_t ack[5]{};
+        wr32(ack, sid);
+        ack[4] = ok ? 1 : 0;
+        send_to_peer(slot, direct_msg::TcpOpenAck, ack, sizeof(ack));
+    }
+
+    void send_tcp_chunk(TcpStream& st, uint32_t seq, const std::vector<uint8_t>& data) {
+        std::vector<uint8_t> pkt(8 + data.size());
+        wr32(pkt.data(), st.streamId);
+        wr32(pkt.data() + 4, seq);
+        if (!data.empty()) std::memcpy(pkt.data() + 8, data.data(), data.size());
+        send_to_peer(st.peerSlot, direct_msg::TcpData, pkt.data(), pkt.size());
+    }
+
+    void send_tcp_ack(uint8_t peerSlot, uint32_t streamId, uint32_t nextExpectedSeq) {
+        uint8_t pkt[8]{};
+        wr32(pkt, streamId);
+        wr32(pkt + 4, nextExpectedSeq);
+        send_to_peer(peerSlot, direct_msg::TcpAck, pkt, sizeof(pkt));
+    }
+
+    void send_tcp_close(uint8_t peerSlot, uint32_t streamId, uint32_t finalSeq) {
+        uint8_t pkt[8]{};
+        wr32(pkt, streamId);
+        wr32(pkt + 4, finalSeq);
+        send_to_peer(peerSlot, direct_msg::TcpClose, pkt, sizeof(pkt));
+    }
+
+    // ---------- Recursos locais ----------
+
     void ensure_host_peer_udp_ingress(Peer& peer, uint16_t port) {
         if (port == 0) return;
         for (const auto& kv : peer.hostIngressUdp) {
@@ -550,7 +673,7 @@ struct DirectTunnel::Impl {
     }
 
     uint16_t ensure_tcp_forwarder(const std::string& bindIp, uint16_t requestedLocalPort,
-                                  uint8_t targetSlot, uint16_t remotePort) {
+                                  uint8_t targetSlot, uint16_t remotePort, bool isStatic = false) {
         for (const auto& tf : tcpForwarders) {
             if (tf.bindIp == bindIp && tf.targetSlot == targetSlot && tf.remotePort == remotePort &&
                 (requestedLocalPort == 0 || tf.localPort == requestedLocalPort)) {
@@ -560,30 +683,8 @@ struct DirectTunnel::Impl {
         uint16_t actualPort = 0;
         SOCKET ls = bind_loopback_tcp_listener(bindIp, requestedLocalPort, &actualPort);
         if (ls == INVALID_SOCKET || actualPort == 0) return 0;
-        tcpForwarders.push_back(TcpForwarder{ls, actualPort, targetSlot, remotePort, bindIp});
+        tcpForwarders.push_back(TcpForwarder{ls, actualPort, targetSlot, remotePort, bindIp, isStatic});
         return actualPort;
-    }
-
-    void send_tcp_chunk(TcpStream& st, uint32_t seq, const std::vector<uint8_t>& data) {
-        std::vector<uint8_t> pkt(8 + data.size());
-        wr32(pkt.data(), st.streamId);
-        wr32(pkt.data() + 4, seq);
-        if (!data.empty()) std::memcpy(pkt.data() + 8, data.data(), data.size());
-        send_to_peer(st.peerSlot, kMsgTcpData, pkt.data(), pkt.size());
-    }
-
-    void send_tcp_ack(uint8_t peerSlot, uint32_t streamId, uint32_t nextExpectedSeq) {
-        uint8_t pkt[8]{};
-        wr32(pkt, streamId);
-        wr32(pkt + 4, nextExpectedSeq);
-        send_to_peer(peerSlot, kMsgTcpAck, pkt, sizeof(pkt));
-    }
-
-    void send_tcp_close(uint8_t peerSlot, uint32_t streamId, uint32_t finalSeq) {
-        uint8_t pkt[8]{};
-        wr32(pkt, streamId);
-        wr32(pkt + 4, finalSeq);
-        send_to_peer(peerSlot, kMsgTcpClose, pkt, sizeof(pkt));
     }
 
     void close_stream(TcpStream& st) {
@@ -593,10 +694,89 @@ struct DirectTunnel::Impl {
         }
     }
 
+    size_t stream_count_for_slot(uint8_t slot) const {
+        size_t n = 0;
+        for (const auto& [k, st] : tcpStreams) {
+            if (st.peerSlot == slot) ++n;
+        }
+        return n;
+    }
+
+    // Fecha tudo o que pertence a um slot (streams, respostas UDP, encaminhadores dinâmicos, sockets de entrada)
+    void release_slot_resources(uint8_t slot) {
+        for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
+            if (it->second.peerSlot == slot) {
+                close_stream(it->second);
+                it = tcpStreams.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = hostUdpReplies.begin(); it != hostUdpReplies.end(); ) {
+            if (it->second.peerSlot == slot) {
+                if (it->second.sock != INVALID_SOCKET) closesocket(it->second.sock);
+                it = hostUdpReplies.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = tcpForwarders.begin(); it != tcpForwarders.end(); ) {
+            if (it->targetSlot == slot && !it->isStatic) {
+                if (it->listenSock != INVALID_SOCKET) closesocket(it->listenSock);
+                it = tcpForwarders.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto pit = peers.find(slot);
+        if (pit != peers.end()) {
+            for (auto& kv : pit->second.hostIngressUdp) {
+                if (kv.first != INVALID_SOCKET) closesocket(kv.first);
+            }
+            pit->second.hostIngressUdp.clear();
+        }
+    }
+
+    // Host: remove o par, libera o slot e lembra o nonce para recusar replays do HELLO antigo
+    void expire_host_peer(uint8_t slot, const std::string& reason) {
+        auto it = peers.find(slot);
+        if (it == peers.end()) return;
+        const uint32_t nonce = it->second.clientNonce;
+        const uint64_t maxCtr = it->second.rx.maxSeen;
+        release_slot_resources(slot);
+        Logger::instance().info("DirectNet", "Amigo " + DirectTunnel::virtual_ip_for_slot(slot) + " (" +
+                                                 it->second.ep.to_string() + ") saiu da sessão: " + reason);
+        peers.erase(it);
+        retiredNonces.emplace_back(nonce, maxCtr);
+        while (retiredNonces.size() > kMaxRetiredNonces) retiredNonces.pop_front();
+        std::lock_guard<std::mutex> lk(statusMu);
+        ++status.peersExpired;
+    }
+
+    // ---------- Pacotes externos ----------
+
     void handle_outer_packet(const EndpointAddr& from, const uint8_t* raw, int len, uint64_t nowMs) {
-        uint8_t msgType = 0;
+        if (len <= 0) return;
+        const size_t ulen = static_cast<size_t>(len);
+        uint8_t  msgType = 0;
+        uint8_t  dir     = 0;
+        uint64_t ctr     = 0;
         std::vector<uint8_t> plain;
-        if (!direct_crypto_open(encKey, macKey, raw, static_cast<size_t>(len), msgType, plain)) {
+        if (!direct_crypto_open_ex(encKey, macKey, raw, ulen, msgType, dir, ctr, plain)) {
+            // Pacote autêntico (mesma chave) mas de outra versão do protocolo: avisa com uma mensagem clara
+            if (ulen >= 4 + kTagSize && raw[0] == 'S' && raw[1] == 'F' && raw[2] != kProtoVer && raw[2] < 16 &&
+                verify_tag_raw(macKey, raw, ulen)) {
+                set_problem("O outro PC está usando uma versão diferente do SplitForge (protocolo v" +
+                            std::to_string(raw[2]) + ", este PC usa v" + std::to_string(kProtoVer) +
+                            "). Atualizem os dois PCs para a mesma versão e gerem um convite novo.");
+            }
+            std::lock_guard<std::mutex> lk(statusMu);
+            ++status.droppedAuthPkts;
+            return;
+        }
+        // Recusa pacotes refletidos (o nosso próprio pacote devolvido por alguém) e Guest falando com Guest
+        const uint8_t expectDir = (mode == DirectTunnelMode::Host) ? kDirectDirFromGuest : kDirectDirFromHost;
+        if (dir != expectDir) {
             std::lock_guard<std::mutex> lk(statusMu);
             ++status.droppedAuthPkts;
             return;
@@ -605,138 +785,205 @@ struct DirectTunnel::Impl {
             std::lock_guard<std::mutex> lk(statusMu);
             ++status.encryptedRxPkts;
         }
+        if (mode == DirectTunnelMode::Host) {
+            handle_host_packet(from, msgType, ctr, plain, nowMs);
+        } else {
+            handle_guest_packet(from, msgType, ctr, plain, nowMs);
+        }
+    }
 
-        if (msgType == kMsgPunchHello && plain.size() >= 10 && rd32(plain.data()) == kHelloMagic) {
+    void count_replay() {
+        std::lock_guard<std::mutex> lk(statusMu);
+        ++status.droppedReplayPkts;
+    }
+
+    Peer* find_peer_by_ep(const EndpointAddr& from) {
+        for (auto& [s, p] : peers) {
+            if (p.connected && p.ep.same_as(from)) return &p;
+        }
+        return nullptr;
+    }
+
+    void handle_host_packet(const EndpointAddr& from, uint8_t msgType, uint64_t ctr,
+                            const std::vector<uint8_t>& plain, uint64_t nowMs) {
+        if (msgType == direct_msg::PunchHello) {
+            if (plain.size() < 10 || rd32(plain.data()) != direct_msg::HelloMagic) return;
             const uint32_t cNonce = rd32(plain.data() + 4);
-            if (mode == DirectTunnelMode::Host) {
-                // Acha o slot existente deste clientNonce ou aloca o próximo slot livre (2..9)
+            if (cNonce == 0) return;  // Só o Host usa nonce 0 (rajadas de hole punch)
+
+            Peer* peer = nullptr;
+            for (auto& [k, p] : peers) {
+                if (p.clientNonce == cNonce) {
+                    peer = &p;
+                    break;
+                }
+            }
+
+            if (peer) {
+                const auto v = peer->rx.check_and_update(ctr);
+                if (v == DirectReplayWindow::Verdict::Reject) {
+                    count_replay();
+                    return;
+                }
+                // Só troca o endpoint com um contador maior que o último visto (replay antigo nunca sequestra o par)
+                if (v == DirectReplayWindow::Verdict::AcceptNewMax && !peer->ep.same_as(from)) {
+                    Logger::instance().info("DirectNet", "Amigo " + DirectTunnel::virtual_ip_for_slot(peer->slot) +
+                                                             " mudou de endereço: " + peer->ep.to_string() + " -> " +
+                                                             from.to_string());
+                    peer->ep = from;
+                }
+                peer->lastRxMs = nowMs;
+                ++peer->rxPkts;
+            } else {
+                for (const auto& rn : retiredNonces) {
+                    if (rn.first == cNonce && ctr <= rn.second) {
+                        count_replay();
+                        return;
+                    }
+                }
+                // Um HELLO novo vindo do endereço de outro par só o substitui se for mais recente que tudo o que ele mandou
+                std::vector<uint8_t> takeover;
+                for (auto& [s, p] : peers) {
+                    if (p.ep.same_as(from)) {
+                        if (ctr <= p.rx.maxSeen) {
+                            count_replay();
+                            return;
+                        }
+                        takeover.push_back(s);
+                    }
+                }
+                for (uint8_t s : takeover) expire_host_peer(s, "substituído por uma nova conexão do mesmo endereço");
+
                 uint8_t slot = 0;
-                for (auto& [k, p] : peers) {
-                    if (p.clientNonce == cNonce) {
-                        slot = k;
+                for (uint8_t s = 2; s <= 9; ++s) {
+                    if (peers.find(s) == peers.end()) {
+                        slot = s;
                         break;
                     }
                 }
                 if (slot == 0) {
-                    for (uint8_t s = 2; s <= 9; ++s) {
-                        if (peers.find(s) == peers.end()) {
-                            slot = s;
-                            break;
-                        }
+                    if (nowMs - lastFullLogMs > 5000) {
+                        lastFullLogMs = nowMs;
+                        Logger::instance().warn("DirectNet", "Sala cheia (8 amigos); HELLO recusado de " + from.to_string());
                     }
+                    set_problem("Sala cheia: já há 8 amigos conectados. Um novo amigo tentou entrar e foi recusado.");
+                    return;
                 }
-                if (slot == 0) return;
+                Peer& np = peers[slot];
+                np.slot        = slot;
+                np.clientNonce = cNonce;
+                np.ep          = from;
+                np.connected   = true;
+                np.lastRxMs    = nowMs;
+                np.lastPingMs  = nowMs;
+                np.rx.check_and_update(ctr);
+                ++np.rxPkts;
 
-                Peer& peer = peers[slot];
-                const bool isNew = !peer.connected;
-                peer.slot        = slot;
-                peer.clientNonce = cNonce;
-                peer.ep          = from;
-                peer.connected   = true;
-                peer.lastRxMs    = nowMs;
-                ++peer.rxPkts;
-
-                ensure_host_peer_udp_ingress(peer, cfg.steamPort);
+                ensure_host_peer_udp_ingress(np, cfg.steamPort);
                 if (cfg.gamePort != 0) {
-                    ensure_host_peer_udp_ingress(peer, cfg.gamePort);
-                    ensure_host_peer_udp_ingress(peer, static_cast<uint16_t>(cfg.gamePort + 1));
-                    ensure_host_peer_udp_ingress(peer, static_cast<uint16_t>(cfg.gamePort + 2));
+                    ensure_host_peer_udp_ingress(np, cfg.gamePort);
+                    ensure_host_peer_udp_ingress(np, static_cast<uint16_t>(cfg.gamePort + 1));
+                    ensure_host_peer_udp_ingress(np, static_cast<uint16_t>(cfg.gamePort + 2));
                 }
-
-                uint8_t ack[11]{};
-                wr32(ack, cNonce);
-                ack[4] = slot;
-                wr16(ack + 5, cfg.steamPort);
-                wr16(ack + 7, cfg.photonNamePort);
-                wr16(ack + 9, cfg.gamePort);
-                send_to_peer(slot, kMsgPunchAck, ack, sizeof(ack));
-
-                if (isNew) {
-                    Logger::instance().info(
-                        "DirectNet",
-                        "Remote friend connected directly (zero VPN!) as " + DirectTunnel::virtual_ip_for_slot(slot) +
-                            " from " + from.to_string());
+                {
+                    std::lock_guard<std::mutex> lk(cmdMu);
+                    for (uint16_t gp : dynamicPorts) ensure_host_peer_udp_ingress(np, gp);
                 }
-            } else if (mode == DirectTunnelMode::Guest) {
-                // O Host mandou um pacote de Hole-Punch simultâneo -> responde HELLO na hora para furar de volta!
-                uint8_t hello[10]{};
-                wr32(hello, kHelloMagic);
-                wr32(hello + 4, myClientNonce);
-                wr16(hello + 8, static_cast<uint16_t>(guestInvite.accountOffset));
-                send_raw_encrypted(from, kMsgPunchHello, hello, sizeof(hello));
+                peer = &np;
+                Logger::instance().info("DirectNet", "Amigo conectado direto (sem VPN) como " +
+                                                         DirectTunnel::virtual_ip_for_slot(slot) + " vindo de " +
+                                                         from.to_string());
+            }
+
+            uint8_t ack[11]{};
+            wr32(ack, cNonce);
+            ack[4] = peer->slot;
+            wr16(ack + 5, cfg.steamPort);
+            wr16(ack + 7, cfg.photonNamePort);
+            wr16(ack + 9, cfg.gamePort);
+            send_to_peer(peer->slot, direct_msg::PunchAck, ack, sizeof(ack));
+            return;
+        }
+
+        Peer* peer = find_peer_by_ep(from);
+        if (!peer) return;
+        if (peer->rx.check_and_update(ctr) == DirectReplayWindow::Verdict::Reject) {
+            count_replay();
+            return;
+        }
+        peer->lastRxMs = nowMs;
+        ++peer->rxPkts;
+        dispatch_session_packet(peer->slot, msgType, plain, nowMs);
+    }
+
+    void handle_guest_packet(const EndpointAddr& from, uint8_t msgType, uint64_t ctr,
+                             const std::vector<uint8_t>& plain, uint64_t nowMs) {
+        const auto v = guestHostRx.check_and_update(ctr);
+        if (v == DirectReplayWindow::Verdict::Reject) {
+            count_replay();
+            return;
+        }
+
+        if (msgType == direct_msg::PunchHello) {
+            // O Host mandou um pacote de Hole-Punch simultâneo -> responde HELLO na hora para furar de volta!
+            if (plain.size() >= 10 && rd32(plain.data()) == direct_msg::HelloMagic) {
+                send_hello(from, myClientNonce, static_cast<uint16_t>(guestInvite.accountOffset));
             }
             return;
         }
 
-        if (msgType == kMsgPunchAck && plain.size() >= 11 && mode == DirectTunnelMode::Guest) {
-            const uint32_t echoNonce = rd32(plain.data());
-            if (echoNonce != myClientNonce) return;
+        if (msgType == direct_msg::PunchAck) {
+            if (plain.size() < 11) return;
+            if (rd32(plain.data()) != myClientNonce) return;
             const uint8_t assignedSlot = plain[4];
+            if (assignedSlot < 2 || assignedSlot > 9) return;
 
             Peer& hostPeer = peers[1];
             const bool firstConnect = !hostPeer.connected;
-            hostPeer.slot      = 1;
-            hostPeer.ep        = from;
-            hostPeer.connected = true;
-            hostPeer.lastRxMs  = nowMs;
+            hostPeer.slot = 1;
+            if (firstConnect || v == DirectReplayWindow::Verdict::AcceptNewMax) hostPeer.ep = from;
+            hostPeer.connected  = true;
+            hostPeer.lastRxMs   = nowMs;
             ++hostPeer.rxPkts;
 
             {
                 std::lock_guard<std::mutex> lk(statusMu);
                 status.connected       = true;
+                status.hostLost        = false;
                 status.localSlot       = assignedSlot;
                 status.activeTransport = from.isIpv6 ? "IPv6 Direto (Sem VPN)" : "IPv4 Direto (Sem VPN)";
+                status.problemMessage.clear();
             }
-
-            // Manda um PING imediatamente para a UI mostrar o RTT exato logo de cara
-            uint8_t ping[8]{};
-            wr64(ping, nowMs);
-            send_to_peer(1, kMsgPing, ping, sizeof(ping));
 
             if (firstConnect) {
-                Logger::instance().info(
-                    "DirectNet",
-                    "Connected directly to Host PC " + from.to_string() +
-                        " (assigned virtual slot " + DirectTunnel::virtual_ip_for_slot(assignedSlot) + ", zero VPN!).");
+                // Manda um PING imediatamente para a UI mostrar o RTT exato logo de cara
+                hostPeer.lastPingMs = nowMs;
+                send_ping(1, nowMs);
+                Logger::instance().info("DirectNet", "Conectado direto ao PC do Host " + from.to_string() +
+                                                         " (IP virtual " +
+                                                         DirectTunnel::virtual_ip_for_slot(assignedSlot) + ", sem VPN).");
             }
             return;
         }
 
-        // Identifica o slot do par remetente
-        uint8_t senderSlot = 0;
-        if (mode == DirectTunnelMode::Guest) {
-            auto it = peers.find(1);
-            if (it == peers.end() || !it->second.connected) return;
-            senderSlot = 1;
-            it->second.ep       = from;
-            it->second.lastRxMs = nowMs;
-            ++it->second.rxPkts;
-        } else {
-            for (auto& [s, p] : peers) {
-                if (!p.connected || p.ep.isIpv6 != from.isIpv6) continue;
-                bool match = false;
-                if (from.isIpv6) {
-                    match = (p.ep.v6.sin6_port == from.v6.sin6_port &&
-                             std::memcmp(&p.ep.v6.sin6_addr, &from.v6.sin6_addr, 16) == 0);
-                } else {
-                    match = (p.ep.v4.sin_port == from.v4.sin_port &&
-                             p.ep.v4.sin_addr.s_addr == from.v4.sin_addr.s_addr);
-                }
-                if (match) {
-                    senderSlot = s;
-                    p.lastRxMs = nowMs;
-                    ++p.rxPkts;
-                    break;
-                }
-            }
-            if (senderSlot == 0) return;
+        auto it = peers.find(1);
+        if (it == peers.end() || !it->second.connected) return;
+        Peer& hostPeer = it->second;
+        if (v == DirectReplayWindow::Verdict::AcceptNewMax && !hostPeer.ep.same_as(from)) {
+            hostPeer.ep = from;  // O Host mudou de endereço (roaming); só aceito com contador novo
         }
+        hostPeer.lastRxMs = nowMs;
+        ++hostPeer.rxPkts;
+        dispatch_session_packet(1, msgType, plain, nowMs);
+    }
 
-        if (msgType == kMsgPing && plain.size() >= 8) {
-            send_to_peer(senderSlot, kMsgPong, plain.data(), 8);
+    // Mensagens de sessão (ping, UDP e TCP) já autenticadas e atribuídas ao slot senderSlot
+    void dispatch_session_packet(uint8_t senderSlot, uint8_t msgType, const std::vector<uint8_t>& plain, uint64_t nowMs) {
+        if (msgType == direct_msg::Ping && plain.size() >= 8) {
+            send_to_peer(senderSlot, direct_msg::Pong, plain.data(), 8);
             return;
         }
-        if (msgType == kMsgPong && plain.size() >= 8) {
+        if (msgType == direct_msg::Pong && plain.size() >= 8) {
             const uint64_t sentAt = rd64(plain.data());
             if (nowMs >= sentAt && (nowMs - sentAt) < 10000) {
                 const int rtt = static_cast<int>(nowMs - sentAt);
@@ -748,170 +995,39 @@ struct DirectTunnel::Impl {
             }
             return;
         }
-
-        if (msgType == kMsgUdpPacket && plain.size() >= 5) {
-            const uint16_t origSrcPort = rd16(plain.data());
-            const uint16_t dstPort     = rd16(plain.data() + 2);
-            const uint8_t  flags       = plain[4];
-            const uint8_t* payload     = plain.data() + 5;
-            const int      payloadLen  = static_cast<int>(plain.size() - 5);
-
-            if (mode == DirectTunnelMode::Host) {
-                const uint16_t targetPort = (flags & 0x02u) ? cfg.steamPort : dstPort;
-                if (!is_local_port_allowed(targetPort)) {
-                    bump_refused_port();
-                    return;
-                }
-                // Entrega o pacote UDP do Convidado no loopback do Host a partir do IP virtual 127.10.0.<senderSlot>
-                const uint32_t key = (uint32_t(senderSlot) << 16) | uint32_t(origSrcPort);
-                auto it = hostUdpReplies.find(key);
-                if (it == hostUdpReplies.end()) {
-                    const std::string vip = DirectTunnel::virtual_ip_for_slot(senderSlot);
-                    SOCKET rs = bind_loopback_udp(vip, 0, true);
-                    if (rs == INVALID_SOCKET) return;
-                    it = hostUdpReplies.emplace(key, HostUdpReplySock{rs, senderSlot, origSrcPort, nowMs}).first;
-                }
-                it->second.lastUsedMs = nowMs;
-
-                sockaddr_in dst{};
-                dst.sin_family = AF_INET;
-                dst.sin_port   = htons(targetPort);
-                inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
-                sendto(it->second.sock, reinterpret_cast<const char*>(payload), payloadLen, 0,
-                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
-
-                if ((flags & 0x01u) && cfg.deliverLocalBroadcast) {
-                    dst.sin_addr.s_addr = INADDR_BROADCAST;
-                    sendto(it->second.sock, reinterpret_cast<const char*>(payload), payloadLen, 0,
-                           reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
-                }
-            } else {
-                // Convidado recebeu UDP do Host
-                if (flags & 0x02u) {
-                    // Pacote de descoberta LAN da Steam vindo do Host -> entrega A PARTIR DE 127.10.0.1 para o Convidado aprender o IP virtual do Host!
-                    if (guestSteamTx != INVALID_SOCKET) {
-                        sockaddr_in dst{};
-                        dst.sin_family = AF_INET;
-                        dst.sin_port   = htons(cfg.steamPort);
-                        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
-                        sendto(guestSteamTx, reinterpret_cast<const char*>(payload), payloadLen, 0,
-                               reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
-                        if (cfg.deliverLocalBroadcast) {
-                            dst.sin_addr.s_addr = INADDR_BROADCAST;
-                            sendto(guestSteamTx, reinterpret_cast<const char*>(payload), payloadLen, 0,
-                                   reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
-                        }
-                    }
-                } else {
-                    // Resposta unicast de volta para a porta local original do cliente do Convidado
-                    auto addrIt = guestClientAddrBySrcPort.find(dstPort);
-                    auto idxIt  = guestProxyIdxBySrcPort.find(dstPort);
-                    if (addrIt != guestClientAddrBySrcPort.end() && idxIt != guestProxyIdxBySrcPort.end() &&
-                        idxIt->second < guestUdpProxies.size()) {
-                        SOCKET ps = guestUdpProxies[idxIt->second].sock;
-                        sendto(ps, reinterpret_cast<const char*>(payload), payloadLen, 0,
-                               reinterpret_cast<const sockaddr*>(&addrIt->second), sizeof(addrIt->second));
-                    }
-                }
-            }
-            {
-                std::lock_guard<std::mutex> lk(statusMu);
-                ++status.udpRelayed;
-            }
+        if (msgType == direct_msg::UdpPacket && plain.size() >= 5) {
+            handle_udp_packet(senderSlot, plain, nowMs);
             return;
         }
-
-        if (msgType == kMsgTcpOpen && plain.size() >= 6) {
-            const uint32_t sid        = rd32(plain.data());
-            const uint16_t targetPort = rd16(plain.data() + 4);
-            const uint64_t key        = stream_key(senderSlot, sid);
-
-            uint8_t nack[5]{};
-            wr32(nack, sid);
-            nack[4] = 0;
-
-            // Quem abre o stream marca o bit 31: Host usa 1, Guest usa 0. Assim os ids dos dois lados nunca colidem.
-            const bool sidFromHost   = (sid & 0x80000000u) != 0;
-            const bool expectHostSid = (mode == DirectTunnelMode::Guest);
-            if (sid == 0 || sidFromHost != expectHostSid || tcpStreams.count(key) != 0) {
-                // sid inválido ou já em uso: recusa sem mexer no stream existente (antes sobrescrevia e vazava o socket)
-                bump_refused_port();
-                return;
-            }
-            if (!is_local_port_allowed(targetPort)) {
-                Logger::instance().warn("DirectNet", "TcpOpen recusado para a porta local não anunciada " +
-                                                         std::to_string(targetPort) + " (slot " +
-                                                         std::to_string(senderSlot) + ").");
-                bump_refused_port();
-                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
-                return;
-            }
-            if (stream_count_for_slot(senderSlot) >= kMaxStreamsPerPeer) {
-                bump_refused_port();
-                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
-                return;
-            }
-
-            SOCKET cs = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            bool ok = false;
-            if (cs != INVALID_SOCKET) {
-                set_nonblocking(cs);
-                BOOL nodelay = TRUE;
-                setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-                sockaddr_in dst{};
-                dst.sin_family = AF_INET;
-                dst.sin_port   = htons(targetPort);
-                inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
-                const int rc = connect(cs, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
-                if (rc == 0 || WSAGetLastError() == WSAEWOULDBLOCK) {
-                    TcpStream st{};
-                    st.streamId        = sid;
-                    st.peerSlot        = senderSlot;
-                    st.sock            = cs;
-                    st.localConnecting = (rc != 0);
-                    st.remoteReady     = true;
-                    st.lastActivityMs  = nowMs;
-                    tcpStreams[key]    = std::move(st);
-                    ok = true;
-                    std::lock_guard<std::mutex> lk(statusMu);
-                    ++status.tcpStreamsOpened;
-                } else {
-                    closesocket(cs);
-                }
-            }
-            if (!ok) {
-                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
-            } else if (!tcpStreams[key].localConnecting) {
-                uint8_t ack[5]{};
-                wr32(ack, sid);
-                ack[4] = 1;
-                send_to_peer(senderSlot, kMsgTcpOpenAck, ack, sizeof(ack));
-            }
+        if (msgType == direct_msg::TcpOpen && plain.size() >= 6) {
+            handle_tcp_open(senderSlot, rd32(plain.data()), rd16(plain.data() + 4), nowMs);
             return;
         }
+        if (msgType < direct_msg::TcpOpenAck || msgType > direct_msg::TcpClose) return;
+        if (plain.size() < 5) return;
 
-        if (msgType == kMsgTcpOpenAck && plain.size() >= 5) {
-            const uint32_t sid = rd32(plain.data());
-            const bool ok = (plain[4] != 0);
-            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
-            if (it == tcpStreams.end()) return;
-            if (ok) {
-                it->second.remoteReady    = true;
-                it->second.lastActivityMs = nowMs;
+        // Ack/Data/Close: o stream precisa existir E pertencer a quem mandou (a chave já inclui o slot)
+        const uint32_t sid = rd32(plain.data());
+        auto it = tcpStreams.find(stream_key(senderSlot, sid));
+        if (it == tcpStreams.end() || it->second.peerSlot != senderSlot) return;
+        TcpStream& st = it->second;
+
+        if (msgType == direct_msg::TcpOpenAck) {
+            if (plain[4] != 0) {
+                st.remoteReady    = true;
+                st.lastActivityMs = nowMs;
             } else {
-                close_stream(it->second);
+                close_stream(st);
                 tcpStreams.erase(it);
             }
             return;
         }
+        if (plain.size() < 8) return;
+        const uint32_t v32 = rd32(plain.data() + 4);
 
-        if (msgType == kMsgTcpData && plain.size() >= 8) {
-            const uint32_t sid = rd32(plain.data());
-            const uint32_t seq = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
-            if (it == tcpStreams.end()) return;
-            TcpStream& st = it->second;
+        if (msgType == direct_msg::TcpData) {
             st.lastActivityMs = nowMs;
+            const uint32_t seq = v32;
             if (seq >= st.nextRecvSeq && (seq - st.nextRecvSeq) < (kTcpMaxWindow * 4u) &&
                 st.reorderBuf.size() < 128u && st.reorderBuf.find(seq) == st.reorderBuf.end()) {
                 st.reorderBuf[seq].assign(plain.begin() + 8, plain.end());
@@ -930,15 +1046,10 @@ struct DirectTunnel::Impl {
             send_tcp_ack(st.peerSlot, sid, st.nextRecvSeq);
             return;
         }
-
-        if (msgType == kMsgTcpAck && plain.size() >= 8) {
-            const uint32_t sid = rd32(plain.data());
-            const uint32_t ack = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
-            if (it == tcpStreams.end()) return;
-            TcpStream& st = it->second;
+        if (msgType == direct_msg::TcpAck) {
             st.lastActivityMs = nowMs;
-            if (ack > st.ackedSeq) {
+            const uint32_t ack = v32;
+            if (ack > st.ackedSeq && ack <= st.nextSendSeq) {
                 st.ackedSeq = ack;
                 while (!st.inFlight.empty() && st.inFlight.begin()->first < ack) {
                     st.inFlight.erase(st.inFlight.begin());
@@ -946,18 +1057,155 @@ struct DirectTunnel::Impl {
             }
             return;
         }
-
-        if (msgType == kMsgTcpClose && plain.size() >= 8) {
-            const uint32_t sid      = rd32(plain.data());
-            const uint32_t finalSeq = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
-            if (it == tcpStreams.end()) return;
-            it->second.remoteClosed   = true;
-            it->second.remoteFinalSeq = finalSeq;
-            it->second.lastActivityMs = nowMs;
-            return;
+        if (msgType == direct_msg::TcpClose) {
+            st.remoteClosed   = true;
+            st.remoteFinalSeq = v32;
+            st.lastActivityMs = nowMs;
         }
     }
+
+    void handle_udp_packet(uint8_t senderSlot, const std::vector<uint8_t>& plain, uint64_t nowMs) {
+        const uint16_t origSrcPort = rd16(plain.data());
+        const uint16_t dstPort     = rd16(plain.data() + 2);
+        const uint8_t  flags       = plain[4];
+        const uint8_t* payload     = plain.data() + 5;
+        const int      payloadLen  = static_cast<int>(plain.size() - 5);
+
+        if (mode == DirectTunnelMode::Host) {
+            const uint16_t targetPort = (flags & 0x02u) ? cfg.steamPort : dstPort;
+            if (!is_local_port_allowed(targetPort)) {
+                bump_refused_port();
+                return;
+            }
+            // Entrega o pacote UDP do Convidado no loopback do Host a partir do IP virtual 127.10.0.<senderSlot>
+            const uint32_t key = (uint32_t(senderSlot) << 16) | uint32_t(origSrcPort);
+            auto it = hostUdpReplies.find(key);
+            if (it == hostUdpReplies.end()) {
+                // Limita os sockets de resposta por amigo: descarta o menos usado quando passa do teto
+                size_t count = 0;
+                auto oldest = hostUdpReplies.end();
+                for (auto rit = hostUdpReplies.begin(); rit != hostUdpReplies.end(); ++rit) {
+                    if (rit->second.peerSlot != senderSlot) continue;
+                    ++count;
+                    if (oldest == hostUdpReplies.end() || rit->second.lastUsedMs < oldest->second.lastUsedMs) oldest = rit;
+                }
+                if (count >= kMaxUdpRepliesPerPeer && oldest != hostUdpReplies.end()) {
+                    if (oldest->second.sock != INVALID_SOCKET) closesocket(oldest->second.sock);
+                    hostUdpReplies.erase(oldest);
+                }
+                const std::string vip = DirectTunnel::virtual_ip_for_slot(senderSlot);
+                SOCKET rs = bind_loopback_udp(vip, 0, true);
+                if (rs == INVALID_SOCKET) return;
+                it = hostUdpReplies.emplace(key, HostUdpReplySock{rs, senderSlot, origSrcPort, nowMs}).first;
+            }
+            it->second.lastUsedMs = nowMs;
+
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port   = htons(targetPort);
+            inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+            sendto(it->second.sock, reinterpret_cast<const char*>(payload), payloadLen, 0,
+                   reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+
+            if ((flags & 0x01u) && cfg.deliverLocalBroadcast) {
+                dst.sin_addr.s_addr = INADDR_BROADCAST;
+                sendto(it->second.sock, reinterpret_cast<const char*>(payload), payloadLen, 0,
+                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            }
+        } else {
+            // Convidado recebeu UDP do Host
+            if (flags & 0x02u) {
+                // Descoberta LAN da Steam vinda do Host -> entrega A PARTIR DE 127.10.0.1 para o Convidado aprender o IP virtual do Host
+                if (guestSteamTx != INVALID_SOCKET) {
+                    sockaddr_in dst{};
+                    dst.sin_family = AF_INET;
+                    dst.sin_port   = htons(cfg.steamPort);
+                    inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+                    sendto(guestSteamTx, reinterpret_cast<const char*>(payload), payloadLen, 0,
+                           reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+                    if (cfg.deliverLocalBroadcast) {
+                        dst.sin_addr.s_addr = INADDR_BROADCAST;
+                        sendto(guestSteamTx, reinterpret_cast<const char*>(payload), payloadLen, 0,
+                               reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+                    }
+                }
+            } else {
+                // Resposta unicast de volta para a porta local original do cliente do Convidado
+                auto addrIt = guestClientAddrBySrcPort.find(dstPort);
+                auto idxIt  = guestProxyIdxBySrcPort.find(dstPort);
+                if (addrIt != guestClientAddrBySrcPort.end() && idxIt != guestProxyIdxBySrcPort.end() &&
+                    idxIt->second < guestUdpProxies.size()) {
+                    SOCKET ps = guestUdpProxies[idxIt->second].sock;
+                    sendto(ps, reinterpret_cast<const char*>(payload), payloadLen, 0,
+                           reinterpret_cast<const sockaddr*>(&addrIt->second), sizeof(addrIt->second));
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lk(statusMu);
+        ++status.udpRelayed;
+    }
+
+    void handle_tcp_open(uint8_t senderSlot, uint32_t sid, uint16_t targetPort, uint64_t nowMs) {
+        // Quem abre o stream marca o bit 31: Host usa 1, Guest usa 0. Assim os ids dos dois lados nunca colidem.
+        const bool sidFromHost = (sid & 0x80000000u) != 0;
+        const bool expectHostSid = (mode == DirectTunnelMode::Guest);
+        const uint64_t key = stream_key(senderSlot, sid);
+        if (sid == 0 || sidFromHost != expectHostSid || tcpStreams.count(key) != 0) {
+            // sid inválido ou já em uso: recusa sem mexer no stream existente (antes sobrescrevia e vazava o socket)
+            bump_refused_port();
+            return;
+        }
+        if (!is_local_port_allowed(targetPort)) {
+            Logger::instance().warn("DirectNet", "TcpOpen recusado para a porta local não anunciada " +
+                                                     std::to_string(targetPort) + " (slot " +
+                                                     std::to_string(senderSlot) + ").");
+            bump_refused_port();
+            send_open_ack(senderSlot, sid, false);
+            return;
+        }
+        if (stream_count_for_slot(senderSlot) >= kMaxStreamsPerPeer) {
+            bump_refused_port();
+            send_open_ack(senderSlot, sid, false);
+            return;
+        }
+
+        SOCKET cs = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        bool ok = false;
+        bool connecting = false;
+        if (cs != INVALID_SOCKET) {
+            set_nonblocking(cs);
+            BOOL nodelay = TRUE;
+            setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port   = htons(targetPort);
+            inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+            const int rc = connect(cs, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            if (rc == 0 || WSAGetLastError() == WSAEWOULDBLOCK) {
+                TcpStream st{};
+                st.streamId        = sid;
+                st.peerSlot        = senderSlot;
+                st.sock            = cs;
+                st.localConnecting = (rc != 0);
+                st.remoteReady     = true;
+                st.lastActivityMs  = nowMs;
+                connecting         = st.localConnecting;
+                tcpStreams.emplace(key, std::move(st));
+                ok = true;
+                std::lock_guard<std::mutex> lk(statusMu);
+                ++status.tcpStreamsOpened;
+            } else {
+                closesocket(cs);
+            }
+        }
+        if (!ok) {
+            send_open_ack(senderSlot, sid, false);
+        } else if (!connecting) {
+            send_open_ack(senderSlot, sid, true);
+        }
+    }
+
+    // ---------- RPC local do hook ----------
 
     void handle_ctrl_rpc() {
         uint8_t req[64]{};
@@ -978,7 +1226,8 @@ struct DirectTunnel::Impl {
         wr16(resp + 6, 0);
         wr32(resp + 8, reqId);
 
-        if (op == 1 && targetPort != 0 && peers.find(targetSlot) != peers.end()) {
+        auto pit = peers.find(targetSlot);
+        if (op == 1 && targetPort != 0 && pit != peers.end() && pit->second.connected) {
             const uint16_t relayPort = ensure_tcp_forwarder("127.0.0.1", 0, targetSlot, targetPort);
             if (relayPort != 0) {
                 resp[4] = 1;
@@ -987,6 +1236,82 @@ struct DirectTunnel::Impl {
         }
         sendto(ctrlSock, reinterpret_cast<const char*>(resp), sizeof(resp), 0,
                reinterpret_cast<const sockaddr*>(&from), fromLen);
+    }
+
+    // ---------- Manutenção periódica ----------
+
+    void periodic(uint64_t nowMs) {
+        if (mode == DirectTunnelMode::Host) {
+            // Rajadas de Hole-Punch de saída para os códigos de retorno SFP de Convidados colados
+            if (!punchTargets.empty() && nowMs < punchUntilMs && (nowMs - lastPunchMs >= kPunchIntervalMs)) {
+                lastPunchMs = nowMs;
+                for (const auto& ep : punchTargets) send_hello(ep, 0u, 0u);
+            }
+            // Expira convidados em silêncio e libera o slot (antes nunca expiravam e os slots 2..9 acabavam)
+            std::vector<uint8_t> dead;
+            for (auto& [slot, p] : peers) {
+                if (nowMs - p.lastRxMs > cfg.peerTimeoutMs) dead.push_back(slot);
+            }
+            for (uint8_t s : dead) {
+                expire_host_peer(s, "sem resposta há " + std::to_string(cfg.peerTimeoutMs / 1000) + " s");
+            }
+            // Sockets de resposta UDP sem tráfego
+            for (auto it = hostUdpReplies.begin(); it != hostUdpReplies.end(); ) {
+                if (nowMs - it->second.lastUsedMs > kUdpReplyIdleMs) {
+                    if (it->second.sock != INVALID_SOCKET) closesocket(it->second.sock);
+                    it = hostUdpReplies.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            // PING de keepalive: mantém sessões ativas vivas e mede o RTT
+            for (auto& [slot, p] : peers) {
+                if (p.connected && nowMs - p.lastPingMs >= cfg.keepaliveMs) {
+                    p.lastPingMs = nowMs;
+                    send_ping(slot, nowMs);
+                }
+            }
+        } else {
+            auto hostIt = peers.find(1);
+            bool isConnected = (hostIt != peers.end() && hostIt->second.connected);
+            if (isConnected && nowMs - hostIt->second.lastRxMs > cfg.peerTimeoutMs) {
+                // O Host sumiu: marca a desconexão (a UI lê status.connected/hostLost) e volta a mandar HELLO
+                Logger::instance().warn("DirectNet", "Host " + hostIt->second.ep.to_string() + " sem resposta há " +
+                                                         std::to_string(cfg.peerTimeoutMs / 1000) +
+                                                         " s; tentando reconectar.");
+                release_slot_resources(1);
+                peers.erase(hostIt);
+                isConnected = false;
+                {
+                    std::lock_guard<std::mutex> lk(statusMu);
+                    status.connected = false;
+                    status.hostLost  = true;
+                    status.rttMs     = -1;
+                    status.activeTransport.clear();
+                    ++status.peersExpired;
+                    status.problemMessage = "A conexão com o Host caiu (sem resposta há " +
+                                            std::to_string(cfg.peerTimeoutMs / 1000) +
+                                            " s). Tentando reconectar...";
+                }
+                lastPunchMs = 0;
+            }
+            if (!isConnected) {
+                if (nowMs - lastPunchMs >= kPunchIntervalMs) {
+                    lastPunchMs = nowMs;
+                    for (const auto& ep : punchTargets) {
+                        send_hello(ep, myClientNonce, static_cast<uint16_t>(guestInvite.accountOffset));
+                    }
+                }
+            } else if (nowMs - hostIt->second.lastPingMs >= cfg.keepaliveMs) {
+                hostIt->second.lastPingMs = nowMs;
+                send_ping(1, nowMs);
+            }
+            // Evita crescer sem limite com portas de origem efêmeras dos jogos locais
+            if (guestClientAddrBySrcPort.size() > 4096) {
+                guestClientAddrBySrcPort.clear();
+                guestProxyIdxBySrcPort.clear();
+            }
+        }
     }
 
     void sync_status_snapshot() {
@@ -1057,8 +1382,13 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     }
 
     auto* impl = new Impl();
-    impl->mode = DirectTunnelMode::Host;
-    impl->cfg  = cfg;
+    impl->mode  = DirectTunnelMode::Host;
+    impl->myDir = kDirectDirFromHost;
+    impl->cfg   = cfg;
+    if (impl->cfg.peerTimeoutMs < 1000) impl->cfg.peerTimeoutMs = 1000;
+    if (impl->cfg.keepaliveMs == 0 || impl->cfg.keepaliveMs >= impl->cfg.peerTimeoutMs) {
+        impl->cfg.keepaliveMs = std::max<uint32_t>(200, impl->cfg.peerTimeoutMs / 4);
+    }
     if (impl->cfg.sessionKeyHex.size() != 32) {
         impl->cfg.sessionKeyHex = DirectNat::generate_random_hex_key_128();
     }
@@ -1068,6 +1398,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         if (outErr) *outErr = "Failed deriving DirectNet session keys.";
         return false;
     }
+    impl->txCounter = initial_tx_counter();
 
     // 1. Vincula o socket externo IPv6 (IPV6_V6ONLY=1 para o IPv4 vincular limpo na mesmíssima porta!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -1193,27 +1524,8 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                 im->pendingGamePorts.clear();
             }
 
-            // Envia rajadas de Hole-Punch de saída para os códigos de retorno SFP de Convidados colados
-            if (!im->punchTargets.empty() && nowMs < im->punchUntilMs && (nowMs - im->lastPunchMs >= 300)) {
-                im->lastPunchMs = nowMs;
-                uint8_t hello[10]{};
-                wr32(hello, kHelloMagic);
-                wr32(hello + 4, 0u);
-                wr16(hello + 8, 0u);
-                for (const auto& ep : im->punchTargets) {
-                    im->send_raw_encrypted(ep, kMsgPunchHello, hello, sizeof(hello));
-                }
-            }
-
-            // PING periódico de keepalive para os convidados conectados
-            for (auto& [slot, p] : im->peers) {
-                if (p.connected && nowMs - p.lastPingMs >= 2500) {
-                    p.lastPingMs = nowMs;
-                    uint8_t ping[8]{};
-                    wr64(ping, nowMs);
-                    im->send_to_peer(slot, kMsgPing, ping, sizeof(ping));
-                }
-            }
+            // Hole-punch de saída, expiração de pares em silêncio e keepalive
+            im->periodic(nowMs);
 
             fd_set rfds, wfds;
             FD_ZERO(&rfds);
@@ -1289,7 +1601,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                         wr16(pkt.data() + 2, kv.second);
                         pkt[4] = (kv.second == im->cfg.steamPort) ? 0x03u : 0x01u;
                         std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                        im->send_to_peer(slot, kMsgUdpPacket, pkt.data(), pkt.size());
+                        im->send_to_peer(slot, direct_msg::UdpPacket, pkt.data(), pkt.size());
                     }
                 }
 
@@ -1307,7 +1619,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     wr16(pkt.data() + 2, rs.guestSrcPort);
                     pkt[4] = 0x00u;
                     std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                    im->send_to_peer(rs.peerSlot, kMsgUdpPacket, pkt.data(), pkt.size());
+                    im->send_to_peer(rs.peerSlot, direct_msg::UdpPacket, pkt.data(), pkt.size());
                 }
 
                 // 4. Accepts do forwarder TCP local (streams TCP dinâmicos Host -> Guest!)
@@ -1315,6 +1627,11 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     if (!FD_ISSET(tf.listenSock, &rfds)) continue;
                     SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
                     if (cli == INVALID_SOCKET) continue;
+                    auto pit = im->peers.find(tf.targetSlot);
+                    if (pit == im->peers.end() || !pit->second.connected) {
+                        closesocket(cli);  // Ninguém do outro lado ainda: recusa na hora em vez de pendurar
+                        continue;
+                    }
                     set_nonblocking(cli);
                     BOOL nodelay = TRUE;
                     setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
@@ -1331,7 +1648,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     uint8_t openPkt[6]{};
                     wr32(openPkt, sid);
                     wr16(openPkt + 4, tf.remotePort);
-                    im->send_to_peer(tf.targetSlot, kMsgTcpOpen, openPkt, sizeof(openPkt));
+                    im->send_to_peer(tf.targetSlot, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
                     std::lock_guard<std::mutex> lk(im->statusMu);
                     ++im->status.tcpStreamsOpened;
                 }
@@ -1348,7 +1665,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                         uint8_t ack[5]{};
                         wr32(ack, st.streamId);
                         ack[4] = (err == 0) ? 1 : 0;
-                        im->send_to_peer(st.peerSlot, kMsgTcpOpenAck, ack, sizeof(ack));
+                        im->send_to_peer(st.peerSlot, direct_msg::TcpOpenAck, ack, sizeof(ack));
                         if (err != 0) drop = true;
                     }
                     if (!drop && st.sock != INVALID_SOCKET && !st.localConnecting) {
@@ -1438,10 +1755,15 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
 
     auto* impl = new Impl();
     impl->mode        = DirectTunnelMode::Guest;
+    impl->myDir       = kDirectDirFromGuest;
     impl->cfg         = localCfg;
     impl->guestInvite = invite;
     if (impl->cfg.steamPort == 0) impl->cfg.steamPort = invite.steamPort;
     if (impl->cfg.gamePort == 0)  impl->cfg.gamePort  = invite.gamePort;
+    if (impl->cfg.peerTimeoutMs < 1000) impl->cfg.peerTimeoutMs = 1000;
+    if (impl->cfg.keepaliveMs == 0 || impl->cfg.keepaliveMs >= impl->cfg.peerTimeoutMs) {
+        impl->cfg.keepaliveMs = std::max<uint32_t>(200, impl->cfg.peerTimeoutMs / 4);
+    }
 
     if (!direct_crypto_derive_keys(invite.sessionKeyHex, impl->encKey, impl->macKey)) {
         delete impl;
@@ -1452,6 +1774,8 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&impl->myClientNonce), sizeof(impl->myClientNonce),
                     BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     if (impl->myClientNonce == 0) impl->myClientNonce = GetCurrentProcessId() ^ static_cast<uint32_t>(GetTickCount64());
+    if (impl->myClientNonce == 0) impl->myClientNonce = 1;
+    impl->txCounter = initial_tx_counter();
 
     // Faz bind dos sockets UDP externos dual-stack (portas efêmeras por padrão no Guest!)
     impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -1531,7 +1855,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         impl->cleanup_sockets();
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "No reachable Host IP/port found in SF2 invite.";
+        if (outErr) *outErr = "No reachable Host IP/port found in SF3 invite.";
         return false;
     }
 
@@ -1545,9 +1869,9 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     impl->ensure_guest_udp_proxy("127.10.0.1", impl->cfg.photonGamePort, impl->cfg.photonGamePort, 0x00u);
 
     // Pré-registra forwarders TCP do Photon em 127.10.0.1 para os clientes TCP Photon do Guest conectarem sem atrito
-    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpNamePort,   1, impl->cfg.photonTcpNamePort);
-    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpMasterPort, 1, impl->cfg.photonTcpMasterPort);
-    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpGamePort,   1, impl->cfg.photonTcpGamePort);
+    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpNamePort,   1, impl->cfg.photonTcpNamePort, true);
+    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpMasterPort, 1, impl->cfg.photonTcpMasterPort, true);
+    impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpGamePort,   1, impl->cfg.photonTcpGamePort, true);
 
     if (impl->cfg.gamePort != 0) {
         for (uint16_t off = 0; off < 3; ++off) {
@@ -1557,9 +1881,9 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                 impl->ensure_guest_udp_proxy("127.0.0.1", gp, gp, 0x00u);
             }
         }
-        impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.gamePort, 1, impl->cfg.gamePort);
+        impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.gamePort, 1, impl->cfg.gamePort, true);
         if (impl->cfg.bindLocalhostGameProxy) {
-            impl->ensure_tcp_forwarder("127.0.0.1", impl->cfg.gamePort, 1, impl->cfg.gamePort);
+            impl->ensure_tcp_forwarder("127.0.0.1", impl->cfg.gamePort, 1, impl->cfg.gamePort, true);
         }
     }
 
@@ -1594,29 +1918,13 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                 for (uint16_t gp : im->pendingGamePorts) {
                     im->ensure_guest_udp_proxy("127.10.0.1", gp, gp, 0x00u);
                     if (im->cfg.bindLocalhostGameProxy) im->ensure_guest_udp_proxy("127.0.0.1", gp, gp, 0x00u);
-                    im->ensure_tcp_forwarder("127.10.0.1", gp, 1, gp);
+                    im->ensure_tcp_forwarder("127.10.0.1", gp, 1, gp, true);
                 }
                 im->pendingGamePorts.clear();
             }
 
-            // Dispara PUNCH_HELLO criptografado até conectar ao Host!
-            auto hostIt = im->peers.find(1);
-            const bool isConnected = (hostIt != im->peers.end() && hostIt->second.connected);
-            if (!isConnected && (nowMs - im->lastPunchMs >= 300)) {
-                im->lastPunchMs = nowMs;
-                uint8_t hello[10]{};
-                wr32(hello, kHelloMagic);
-                wr32(hello + 4, im->myClientNonce);
-                wr16(hello + 8, static_cast<uint16_t>(im->guestInvite.accountOffset));
-                for (const auto& ep : im->punchTargets) {
-                    im->send_raw_encrypted(ep, kMsgPunchHello, hello, sizeof(hello));
-                }
-            } else if (isConnected && (nowMs - hostIt->second.lastPingMs >= 2500)) {
-                hostIt->second.lastPingMs = nowMs;
-                uint8_t ping[8]{};
-                wr64(ping, nowMs);
-                im->send_to_peer(1, kMsgPing, ping, sizeof(ping));
-            }
+            // Hole-punch até conectar, keepalive e detecção de Host perdido
+            im->periodic(nowMs);
 
             fd_set rfds, wfds;
             FD_ZERO(&rfds);
@@ -1692,7 +2000,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     wr16(pkt.data() + 2, up.remoteDstPort);
                     pkt[4] = up.flags;
                     std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                    im->send_to_peer(1, kMsgUdpPacket, pkt.data(), pkt.size());
+                    im->send_to_peer(1, direct_msg::UdpPacket, pkt.data(), pkt.size());
                 }
 
                 // Accepts do forwarder TCP local (streams TCP Guest -> Host!)
@@ -1700,6 +2008,11 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     if (!FD_ISSET(tf.listenSock, &rfds)) continue;
                     SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
                     if (cli == INVALID_SOCKET) continue;
+                    auto pit = im->peers.find(tf.targetSlot);
+                    if (pit == im->peers.end() || !pit->second.connected) {
+                        closesocket(cli);  // Ninguém do outro lado ainda: recusa na hora em vez de pendurar
+                        continue;
+                    }
                     set_nonblocking(cli);
                     BOOL nodelay = TRUE;
                     setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
@@ -1716,7 +2029,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     uint8_t openPkt[6]{};
                     wr32(openPkt, sid);
                     wr16(openPkt + 4, tf.remotePort);
-                    im->send_to_peer(1, kMsgTcpOpen, openPkt, sizeof(openPkt));
+                    im->send_to_peer(1, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
                     std::lock_guard<std::mutex> lk(im->statusMu);
                     ++im->status.tcpStreamsOpened;
                 }
@@ -1733,7 +2046,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                         uint8_t ack[5]{};
                         wr32(ack, st.streamId);
                         ack[4] = (err == 0) ? 1 : 0;
-                        im->send_to_peer(st.peerSlot, kMsgTcpOpenAck, ack, sizeof(ack));
+                        im->send_to_peer(st.peerSlot, direct_msg::TcpOpenAck, ack, sizeof(ack));
                         if (err != 0) drop = true;
                     }
                     if (!drop && st.sock != INVALID_SOCKET && !st.localConnecting) {

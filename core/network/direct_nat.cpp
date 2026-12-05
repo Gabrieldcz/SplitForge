@@ -682,7 +682,7 @@ NatProbeResult DirectNat::probe_network(SOCKET boundUdp6, uint16_t localV6Port,
 
 std::string DirectNat::encode_direct_invite(const DirectInvite& inv) {
     auto opt = [](const std::string& s) -> std::string { return s.empty() ? "-" : s; };
-    return "SF2|" + opt(inv.hostIpv6) + "|" + opt(inv.hostIpv4) + "|" +
+    return "SF3|" + opt(inv.hostIpv6) + "|" + opt(inv.hostIpv4) + "|" +
            std::to_string(inv.v6Port) + "|" + std::to_string(inv.v4Port) + "|" +
            opt(inv.hostLanIpv4) + "|" + inv.sessionKeyHex + "|" +
            std::to_string(inv.steamPort) + "|" + std::to_string(inv.photonPort) + "|" +
@@ -690,13 +690,31 @@ std::string DirectNat::encode_direct_invite(const DirectInvite& inv) {
 }
 
 bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out) {
+    return decode_direct_invite(raw, out, nullptr);
+}
+
+bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out, std::string* outErr) {
+    auto fail = [&](const std::string& msg) {
+        if (outErr) *outErr = msg;
+        return false;
+    };
     const std::string s = trim_ws(raw);
     const auto parts = split_pipe(s);
-    if (parts.size() != 11 || parts[0] != "SF2") return false;
-    if (parts[6].size() != 32) return false;
+    if (!parts.empty() && (parts[0] == "SF2" || parts[0] == "SF1")) {
+        return fail("Este convite (" + parts[0] + ") é de uma versão antiga do SplitForge. Peça ao Host para "
+                    "atualizar o SplitForge e gerar um convite novo (SF3).");
+    }
+    if (parts.empty() || parts[0] != "SF3") {
+        return fail("Isto não é um Convite Direto do SplitForge. Peça ao Host para clicar em "
+                    "'Copiar Convite Direto' e cole o código inteiro.");
+    }
+    if (parts.size() != 11) {
+        return fail("O convite está incompleto ou foi cortado. Copie o código inteiro de novo.");
+    }
+    if (parts[6].size() != 32) return fail("O convite tem uma chave de sessão inválida. Peça um convite novo ao Host.");
     for (char c : parts[6]) {
         const bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (!isHex) return false;
+        if (!isHex) return fail("O convite tem uma chave de sessão inválida. Peça um convite novo ao Host.");
     }
 
     auto unopt = [](const std::string& p) -> std::string { return (p == "-") ? "" : p; };
@@ -712,11 +730,14 @@ bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out) 
     inv.gamePort      = static_cast<uint16_t>(std::atoi(parts[9].c_str()));
     inv.accountOffset = std::clamp(std::atoi(parts[10].c_str()), 0, 1000);
 
-    if (inv.hostIpv6.empty() && inv.hostIpv4.empty() && inv.hostLanIpv4.empty()) return false;
-    if (inv.v6Port == 0 && inv.v4Port == 0) return false;
+    if (inv.hostIpv6.empty() && inv.hostIpv4.empty() && inv.hostLanIpv4.empty()) {
+        return fail("O convite não traz nenhum endereço do Host. Peça um convite novo ao Host.");
+    }
+    if (inv.v6Port == 0 && inv.v4Port == 0) return fail("O convite não traz a porta do Host. Peça um convite novo ao Host.");
     if (inv.steamPort == 0) inv.steamPort = 47584;
     if (inv.photonPort == 0) inv.photonPort = 5058;
     out = std::move(inv);
+    if (outErr) outErr->clear();
     return true;
 }
 

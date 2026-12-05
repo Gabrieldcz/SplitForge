@@ -37,6 +37,8 @@ struct DirectTunnelConfig {
     bool        deliverLocalBroadcast  = true;   // Também envia para 255.255.255.255 em hosts com várias instâncias
     bool        bindLocalhostGameProxy = true;   // No Guest: também faz bind em 127.0.0.1:<gamePort> para jogos sem hook
     std::string sessionKeyHex;                   // Vazio no Host = gera automaticamente uma chave aleatória de 128 bits
+    uint32_t    peerTimeoutMs          = 15000;  // Par sem nenhum pacote autenticado por esse tempo = desconectado (slot liberado)
+    uint32_t    keepaliveMs            = 2500;   // Intervalo do PING de keepalive (bem menor que peerTimeoutMs)
 };
 
 struct DirectPeerSummary {
@@ -62,16 +64,41 @@ struct DirectTunnelStatus {
     uint64_t                       encryptedTxPkts  = 0;
     uint64_t                       encryptedRxPkts  = 0;
     uint64_t                       droppedAuthPkts  = 0;
+    uint64_t                       droppedReplayPkts = 0;     // Pacotes autênticos repetidos/antigos descartados pela janela anti-replay
     uint64_t                       refusedPortPkts  = 0;      // TCP/UDP recusados por mirarem uma porta local não anunciada
+    uint64_t                       peersExpired     = 0;      // Pares derrubados por silêncio (peerTimeoutMs)
+    bool                           hostLost         = false;  // Guest: estava conectado e o Host parou de responder (reconectando)
+    std::string                    problemMessage;            // Último problema em português, pronto para mostrar ao usuário (vazio = tudo certo)
     uint64_t                       udpRelayed       = 0;
     uint64_t                       tcpStreamsOpened = 0;
     uint64_t                       tcpBytesRelayed  = 0;
     std::string                    activeTransport;           // "IPv6 Direto", "IPv4 Direto", "LAN Direta"
-    std::string                    inviteCode;                // Host: SF2|...
+    std::string                    inviteCode;                // Host: SF3|...
     std::string                    punchReturnCode;           // Guest: SFP|... (para hole punch opcional nos dois sentidos)
     NatProbeResult                 natProbe;
     std::vector<DirectPeerSummary> peers;
 };
+
+// Formato do pacote do protocolo v3 (todos os bytes até o tag entram no HMAC):
+//   'S' 'F' 0x03 <tipo> <direção> <contador BE64> <IV 16> <AES-256-CBC(payload)> <HMAC-SHA256 truncado 16>
+// A direção diz quem enviou (Host ou Guest) e o contador cresce a cada pacote, para a janela anti-replay.
+constexpr uint8_t kDirectProtoVersion = 3;
+constexpr uint8_t kDirectDirFromHost  = 0;
+constexpr uint8_t kDirectDirFromGuest = 1;
+
+namespace direct_msg {
+constexpr uint8_t PunchHello = 0x01;  // [magic 4][nonce do cliente 4][offset 2]
+constexpr uint8_t PunchAck   = 0x02;
+constexpr uint8_t Ping       = 0x03;
+constexpr uint8_t Pong       = 0x04;
+constexpr uint8_t UdpPacket  = 0x10;
+constexpr uint8_t TcpOpen    = 0x20;  // [sid 4][porta 2]
+constexpr uint8_t TcpOpenAck = 0x21;  // [sid 4][ok 1]
+constexpr uint8_t TcpData    = 0x22;
+constexpr uint8_t TcpAck     = 0x23;
+constexpr uint8_t TcpClose   = 0x24;
+constexpr uint32_t HelloMagic = 0x5346444Eu;  // "SFDN"
+}  // namespace direct_msg
 
 // Helper de criptografia do protocolo exposto para testes unitários isolados (AES-256-CBC com IV aleatório + Encrypt-then-MAC HMAC-SHA256)
 bool direct_crypto_derive_keys(const std::string& hexKey32,
@@ -89,6 +116,33 @@ bool direct_crypto_open(const std::array<uint8_t, 32>& encKey,
                         size_t packetLen,
                         uint8_t& outMsgType,
                         std::vector<uint8_t>& outPlain);
+// Versões completas com direção e contador anti-replay (as de cima usam direção 0 e contador 0)
+bool direct_crypto_seal_ex(const std::array<uint8_t, 32>& encKey,
+                           const std::array<uint8_t, 32>& macKey,
+                           uint8_t msgType,
+                           uint8_t direction,
+                           uint64_t counter,
+                           const uint8_t* plain,
+                           size_t plainLen,
+                           std::vector<uint8_t>& outPacket);
+bool direct_crypto_open_ex(const std::array<uint8_t, 32>& encKey,
+                           const std::array<uint8_t, 32>& macKey,
+                           const uint8_t* packet,
+                           size_t packetLen,
+                           uint8_t& outMsgType,
+                           uint8_t& outDirection,
+                           uint64_t& outCounter,
+                           std::vector<uint8_t>& outPlain);
+
+// Janela anti-replay de 64 pacotes (estilo IPsec/WireGuard). Exposta para os testes.
+struct DirectReplayWindow {
+    bool     initialized = false;
+    uint64_t maxSeen     = 0;
+    uint64_t bitmap      = 0;  // bit i = (maxSeen - i) já visto
+
+    enum class Verdict { Reject, AcceptOld, AcceptNewMax };
+    Verdict check_and_update(uint64_t counter);
+};
 
 class DirectTunnel {
 public:
@@ -101,7 +155,7 @@ public:
     // O PC do Host vira o servidor P2P criptografado direto (sem Radmin, sem ZeroTier, sem servidor pago)
     bool start_host(const DirectTunnelConfig& cfg, std::string* outErr = nullptr);
 
-    // O PC do Guest conecta direto no Host usando o código de convite SF2|...
+    // O PC do Guest conecta direto no Host usando o código de convite SF3|...
     bool start_guest(const DirectInvite& invite, const DirectTunnelConfig& localCfg, std::string* outErr = nullptr);
 
     // O Host cola o código de retorno SFP|... opcional do Guest para fazer hole punch simultâneo em firewalls rígidos/CGNAT
