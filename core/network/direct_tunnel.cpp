@@ -1,3 +1,8 @@
+// O fd_set padrão do MinGW só cabe 64 sockets; cada amigo usa vários (entrada UDP, respostas, streams TCP).
+#ifndef FD_SETSIZE
+#define FD_SETSIZE 512
+#endif
+
 #include "core/network/direct_tunnel.hpp"
 
 #include "core/diagnostics/logger.hpp"
@@ -12,6 +17,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -37,6 +43,8 @@ constexpr uint32_t kRpcRespMagic  = 0x53464352u;  // "SFCR"
 
 constexpr size_t   kTcpChunkSize  = 1024;
 constexpr uint32_t kTcpMaxWindow  = 32;
+constexpr size_t   kMaxStreamsPerPeer = 64;
+constexpr uint16_t kSteamPortSpan     = 31;  // gbe/Goldberg move cada instância para a próxima porta (47584, 47585, ...)
 
 void wr16(uint8_t* p, uint16_t v) {
     p[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
@@ -224,6 +232,10 @@ SOCKET bind_loopback_tcp_listener(const std::string& bindIp, uint16_t port, uint
         }
     }
     return s;
+}
+
+uint64_t stream_key(uint8_t slot, uint32_t sid) {
+    return (uint64_t(slot) << 32) | uint64_t(sid);
 }
 
 }  // namespace
@@ -443,7 +455,7 @@ struct DirectTunnel::Impl {
     std::map<uint32_t, HostUdpReplySock>          hostUdpReplies;  // key = (slot << 16) | guestSrcPort
 
     std::vector<TcpForwarder>                     tcpForwarders;
-    std::map<uint32_t, TcpStream>                 tcpStreams;
+    std::map<uint64_t, TcpStream>                 tcpStreams;      // chave = (slot << 32) | sid
     uint32_t                                      nextStreamSeq = 1;
 
     mutable std::mutex statusMu;
@@ -451,6 +463,39 @@ struct DirectTunnel::Impl {
     std::mutex         cmdMu;
     std::vector<EndpointAddr> pendingPunchAdds;
     std::vector<uint16_t>     pendingGamePorts;
+    std::set<uint16_t>        dynamicPorts;  // Protegido por cmdMu: vale na hora, mesmo antes da thread aplicar os sockets
+
+    // Só estas portas locais podem ser alvo de TcpOpen/UDP vindos do outro PC. Sem isso, quem tem o convite
+    // alcançaria qualquer serviço que escuta em 127.0.0.1 neste PC.
+    bool is_local_port_allowed(uint16_t p) {
+        if (p == 0) return false;
+        if (cfg.steamPort != 0 && p >= cfg.steamPort &&
+            uint32_t(p) <= uint32_t(cfg.steamPort) + kSteamPortSpan) {
+            return true;
+        }
+        if (p == cfg.photonNamePort || p == cfg.photonMasterPort || p == cfg.photonGamePort ||
+            p == cfg.photonTcpNamePort || p == cfg.photonTcpMasterPort || p == cfg.photonTcpGamePort) {
+            return true;
+        }
+        if (cfg.photonNamePort == 5058 && p >= 27000 && p <= 27002) return true;  // Portas UDP alternativas do Photon
+        if (cfg.gamePort != 0 && p >= cfg.gamePort && uint32_t(p) <= uint32_t(cfg.gamePort) + 2u) return true;
+        std::lock_guard<std::mutex> lk(cmdMu);
+        return dynamicPorts.count(p) != 0;
+    }
+
+    void bump_refused_port() {
+        std::lock_guard<std::mutex> lk(statusMu);
+        ++status.refusedPortPkts;
+    }
+
+    size_t stream_count_for_slot(uint8_t slot) const {
+        size_t n = 0;
+        for (const auto& [k, st] : tcpStreams) {
+            if (st.peerSlot == slot) ++n;
+        }
+        return n;
+    }
+
 
     bool send_raw_encrypted(const EndpointAddr& ep, uint8_t msgType, const uint8_t* plain, size_t plainLen) {
         std::vector<uint8_t> pkt;
@@ -712,6 +757,11 @@ struct DirectTunnel::Impl {
             const int      payloadLen  = static_cast<int>(plain.size() - 5);
 
             if (mode == DirectTunnelMode::Host) {
+                const uint16_t targetPort = (flags & 0x02u) ? cfg.steamPort : dstPort;
+                if (!is_local_port_allowed(targetPort)) {
+                    bump_refused_port();
+                    return;
+                }
                 // Entrega o pacote UDP do Convidado no loopback do Host a partir do IP virtual 127.10.0.<senderSlot>
                 const uint32_t key = (uint32_t(senderSlot) << 16) | uint32_t(origSrcPort);
                 auto it = hostUdpReplies.find(key);
@@ -723,7 +773,6 @@ struct DirectTunnel::Impl {
                 }
                 it->second.lastUsedMs = nowMs;
 
-                const uint16_t targetPort = (flags & 0x02u) ? cfg.steamPort : dstPort;
                 sockaddr_in dst{};
                 dst.sin_family = AF_INET;
                 dst.sin_port   = htons(targetPort);
@@ -775,10 +824,37 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgTcpOpen && plain.size() >= 6) {
             const uint32_t sid        = rd32(plain.data());
             const uint16_t targetPort = rd16(plain.data() + 4);
+            const uint64_t key        = stream_key(senderSlot, sid);
+
+            uint8_t nack[5]{};
+            wr32(nack, sid);
+            nack[4] = 0;
+
+            // Quem abre o stream marca o bit 31: Host usa 1, Guest usa 0. Assim os ids dos dois lados nunca colidem.
+            const bool sidFromHost   = (sid & 0x80000000u) != 0;
+            const bool expectHostSid = (mode == DirectTunnelMode::Guest);
+            if (sid == 0 || sidFromHost != expectHostSid || tcpStreams.count(key) != 0) {
+                // sid inválido ou já em uso: recusa sem mexer no stream existente (antes sobrescrevia e vazava o socket)
+                bump_refused_port();
+                return;
+            }
+            if (!is_local_port_allowed(targetPort)) {
+                Logger::instance().warn("DirectNet", "TcpOpen recusado para a porta local não anunciada " +
+                                                         std::to_string(targetPort) + " (slot " +
+                                                         std::to_string(senderSlot) + ").");
+                bump_refused_port();
+                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
+                return;
+            }
+            if (stream_count_for_slot(senderSlot) >= kMaxStreamsPerPeer) {
+                bump_refused_port();
+                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
+                return;
+            }
 
             SOCKET cs = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             bool ok = false;
-            if (cs != INVALID_SOCKET && targetPort != 0) {
+            if (cs != INVALID_SOCKET) {
                 set_nonblocking(cs);
                 BOOL nodelay = TRUE;
                 setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
@@ -795,7 +871,7 @@ struct DirectTunnel::Impl {
                     st.localConnecting = (rc != 0);
                     st.remoteReady     = true;
                     st.lastActivityMs  = nowMs;
-                    tcpStreams[sid]    = std::move(st);
+                    tcpStreams[key]    = std::move(st);
                     ok = true;
                     std::lock_guard<std::mutex> lk(statusMu);
                     ++status.tcpStreamsOpened;
@@ -804,11 +880,8 @@ struct DirectTunnel::Impl {
                 }
             }
             if (!ok) {
-                uint8_t ack[5]{};
-                wr32(ack, sid);
-                ack[4] = 0;
-                send_to_peer(senderSlot, kMsgTcpOpenAck, ack, sizeof(ack));
-            } else if (!tcpStreams[sid].localConnecting) {
+                send_to_peer(senderSlot, kMsgTcpOpenAck, nack, sizeof(nack));
+            } else if (!tcpStreams[key].localConnecting) {
                 uint8_t ack[5]{};
                 wr32(ack, sid);
                 ack[4] = 1;
@@ -820,7 +893,7 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgTcpOpenAck && plain.size() >= 5) {
             const uint32_t sid = rd32(plain.data());
             const bool ok = (plain[4] != 0);
-            auto it = tcpStreams.find(sid);
+            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
             if (it == tcpStreams.end()) return;
             if (ok) {
                 it->second.remoteReady    = true;
@@ -835,7 +908,7 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgTcpData && plain.size() >= 8) {
             const uint32_t sid = rd32(plain.data());
             const uint32_t seq = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(sid);
+            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
             if (it == tcpStreams.end()) return;
             TcpStream& st = it->second;
             st.lastActivityMs = nowMs;
@@ -861,7 +934,7 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgTcpAck && plain.size() >= 8) {
             const uint32_t sid = rd32(plain.data());
             const uint32_t ack = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(sid);
+            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
             if (it == tcpStreams.end()) return;
             TcpStream& st = it->second;
             st.lastActivityMs = nowMs;
@@ -877,7 +950,7 @@ struct DirectTunnel::Impl {
         if (msgType == kMsgTcpClose && plain.size() >= 8) {
             const uint32_t sid      = rd32(plain.data());
             const uint32_t finalSeq = rd32(plain.data() + 4);
-            auto it = tcpStreams.find(sid);
+            auto it = tcpStreams.find(stream_key(senderSlot, sid));  // Só o dono do stream (slot) o alcança
             if (it == tcpStreams.end()) return;
             it->second.remoteClosed   = true;
             it->second.remoteFinalSeq = finalSeq;
@@ -1253,7 +1326,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
                     st.sock           = cli;
                     st.remoteReady    = false;
                     st.lastActivityMs = tickMs;
-                    im->tcpStreams[sid] = std::move(st);
+                    im->tcpStreams[stream_key(tf.targetSlot, sid)] = std::move(st);
 
                     uint8_t openPkt[6]{};
                     wr32(openPkt, sid);
@@ -1638,7 +1711,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
                     st.sock           = cli;
                     st.remoteReady    = false;
                     st.lastActivityMs = tickMs;
-                    im->tcpStreams[sid] = std::move(st);
+                    im->tcpStreams[stream_key(tf.targetSlot, sid)] = std::move(st);
 
                     uint8_t openPkt[6]{};
                     wr32(openPkt, sid);
@@ -1758,6 +1831,7 @@ bool DirectTunnel::add_guest_punch_return(const PunchReturnCode& pr) {
 void DirectTunnel::add_dynamic_game_port(uint16_t port) {
     if (!running_.load() || !impl_ || port == 0) return;
     std::lock_guard<std::mutex> lk(impl_->cmdMu);
+    impl_->dynamicPorts.insert(port);
     impl_->pendingGamePorts.push_back(port);
 }
 

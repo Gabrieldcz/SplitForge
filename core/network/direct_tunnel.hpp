@@ -62,6 +62,7 @@ struct DirectTunnelStatus {
     uint64_t                       encryptedTxPkts  = 0;
     uint64_t                       encryptedRxPkts  = 0;
     uint64_t                       droppedAuthPkts  = 0;
+    uint64_t                       refusedPortPkts  = 0;      // TCP/UDP recusados por mirarem uma porta local não anunciada
     uint64_t                       udpRelayed       = 0;
     uint64_t                       tcpStreamsOpened = 0;
     uint64_t                       tcpBytesRelayed  = 0;
@@ -106,7 +107,8 @@ public:
     // O Host cola o código de retorno SFP|... opcional do Guest para fazer hole punch simultâneo em firewalls rígidos/CGNAT
     bool add_guest_punch_return(const PunchReturnCode& pr);
 
-    // Adiciona explicitamente um encaminhamento extra de porta de jogo UDP/TCP durante a execução (ex.: Valheim 2456)
+    // Adiciona explicitamente um encaminhamento extra de porta de jogo UDP/TCP durante a execução (ex.: Valheim 2456).
+    // A porta também passa a ser aceita como destino de TCP/UDP vindo do outro PC (só portas anunciadas são aceitas).
     void add_dynamic_game_port(uint16_t port);
 
     void stop();

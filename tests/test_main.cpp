@@ -3485,6 +3485,8 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
         }
 
         // Pede uma porta de relay TCP dinâmica via Control RPC do Guest e roda 4 streams TCP simultâneos de 16KB!
+        // (protocolo v3: o Host só aceita TCP para portas anunciadas, então o eco entra como porta dinâmica)
+        hostTun.add_dynamic_game_port(echoPort);
         uint16_t relayPort = 0;
         const uint16_t gCtrl = guestTun.control_rpc_port();
         if (tunReady && gCtrl != 0) {
@@ -3636,6 +3638,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 
 #include "test_melhorias_hook.inc"
 #include "test_melhorias_core.inc"
+#include "test_melhorias_rede.inc"
 int main() {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
@@ -3665,6 +3668,7 @@ int main() {
     test_melhorias_core(tempRoot);
 
     test_melhorias_hook(tempRoot);
+    test_melhorias_rede(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
