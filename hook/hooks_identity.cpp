@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include "shared/utf8_util.hpp"
 
@@ -98,7 +99,7 @@ BOOL WINAPI Detour_GetUserNameA(LPSTR lpBuffer, LPDWORD pcbBuffer) {
     if (guard.entered && is_active() && has_flag(sf::HookFlag_IdentityIsolate) && !is_caller_os_or_driver_module()) {
         const std::wstring uw = build_player_user_w();
         note_identity_spoof("GetUserNameA", uw);
-        return write_ansi_out(lpBuffer, pcbBuffer, sf::wide_to_utf8(uw), /*includeNullInSuccess=*/true, ERROR_INSUFFICIENT_BUFFER);
+        return write_ansi_out(lpBuffer, pcbBuffer, logic::wide_to_acp(uw), /*includeNullInSuccess=*/true, ERROR_INSUFFICIENT_BUFFER);
     }
     return g_origGetUserNameA ? g_origGetUserNameA(lpBuffer, pcbBuffer) : FALSE;
 }
@@ -118,7 +119,7 @@ BOOL WINAPI Detour_GetComputerNameA(LPSTR lpBuffer, LPDWORD nSize) {
     if (guard.entered && is_active() && has_flag(sf::HookFlag_IdentityIsolate) && !is_caller_os_or_driver_module()) {
         const std::wstring cw = build_player_computer_w();
         note_identity_spoof("GetComputerNameA", cw);
-        return write_ansi_out(lpBuffer, nSize, sf::wide_to_utf8(cw), /*includeNullInSuccess=*/false, ERROR_BUFFER_OVERFLOW);
+        return write_ansi_out(lpBuffer, nSize, logic::wide_to_acp(cw), /*includeNullInSuccess=*/false, ERROR_BUFFER_OVERFLOW);
     }
     return g_origGetComputerNameA ? g_origGetComputerNameA(lpBuffer, nSize) : FALSE;
 }
@@ -144,7 +145,7 @@ BOOL WINAPI Detour_GetComputerNameExA(COMPUTER_NAME_FORMAT NameType, LPSTR lpBuf
         }
         const std::wstring cw = build_player_computer_w();
         note_identity_spoof("GetComputerNameExA", cw);
-        return write_ansi_out(lpBuffer, nSize, sf::wide_to_utf8(cw), /*includeNullInSuccess=*/false, ERROR_MORE_DATA);
+        return write_ansi_out(lpBuffer, nSize, logic::wide_to_acp(cw), /*includeNullInSuccess=*/false, ERROR_MORE_DATA);
     }
     return g_origGetComputerNameExA ? g_origGetComputerNameExA(NameType, lpBuffer, nSize) : FALSE;
 }

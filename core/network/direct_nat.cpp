@@ -1,6 +1,7 @@
 #include "core/network/direct_nat.hpp"
 
 #include "core/diagnostics/logger.hpp"
+#include "core/network/net_util.hpp"
 #include "shared/utf8_util.hpp"
 
 #include <bcrypt.h>
@@ -38,40 +39,25 @@ bool parse_ipv4_octets(const std::string& ip, uint8_t out[4]) {
     return true;
 }
 
-void write_be16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-    p[1] = static_cast<uint8_t>(v & 0xFFu);
-}
-
-void write_be32(uint8_t* p, uint32_t v) {
-    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
-    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-    p[3] = static_cast<uint8_t>(v & 0xFFu);
-}
-
-uint16_t read_be16(const uint8_t* p) {
-    return static_cast<uint16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1]));
-}
-
-uint32_t read_be32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
-}
+using net::rd16;
+using net::rd32;
+using net::wr16;
+using net::wr32;
 
 bool parse_stun_response(const uint8_t* buf, int len, const uint8_t txId[12],
                          int expectFamily, std::string& outIp, uint16_t& outPort) {
     if (len < 20) return false;
-    const uint16_t msgType = read_be16(buf);
-    const uint16_t msgLen  = read_be16(buf + 2);
-    const uint32_t cookie  = read_be32(buf + 4);
+    const uint16_t msgType = rd16(buf);
+    const uint16_t msgLen  = rd16(buf + 2);
+    const uint32_t cookie  = rd32(buf + 4);
     if (msgType != 0x0101u || cookie != kStunMagicCookie) return false;
     if (std::memcmp(buf + 8, txId, 12) != 0) return false;
 
     const int end = std::min(len, 20 + static_cast<int>(msgLen));
     int pos = 20;
     while (pos + 4 <= end) {
-        const uint16_t aType = read_be16(buf + pos);
-        const uint16_t aLen  = read_be16(buf + pos + 2);
+        const uint16_t aType = rd16(buf + pos);
+        const uint16_t aLen  = rd16(buf + pos + 2);
         pos += 4;
         if (pos + aLen > end) break;
         const uint8_t* val = buf + pos;
@@ -80,8 +66,8 @@ bool parse_stun_response(const uint8_t* buf, int len, const uint8_t txId[12],
             const uint8_t fam = val[1];
             const bool isXor = (aType == 0x0020u);
             if (fam == 0x01u && expectFamily == AF_INET) {
-                uint16_t port = read_be16(val + 2);
-                uint32_t ip   = read_be32(val + 4);
+                uint16_t port = rd16(val + 2);
+                uint32_t ip   = rd32(val + 4);
                 if (isXor) {
                     port ^= static_cast<uint16_t>(kStunMagicCookie >> 16);
                     ip   ^= kStunMagicCookie;
@@ -95,7 +81,7 @@ bool parse_stun_response(const uint8_t* buf, int len, const uint8_t txId[12],
                     return true;
                 }
             } else if (fam == 0x02u && expectFamily == AF_INET6 && aLen >= 20) {
-                uint16_t port = read_be16(val + 2);
+                uint16_t port = rd16(val + 2);
                 uint8_t addrBytes[16]{};
                 std::memcpy(addrBytes, val + 4, 16);
                 if (isXor) {
@@ -159,8 +145,7 @@ bool http_exchange_v4(const std::string& host, uint16_t port, const std::string&
         freeaddrinfo(res);
         return false;
     }
-    u_long nb = 1;
-    ioctlsocket(s, FIONBIO, &nb);
+    net::set_nonblocking(s);
 
     const int rc = connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
     freeaddrinfo(res);
@@ -369,9 +354,9 @@ bool DirectNat::stun_query_v4(SOCKET boundUdp4, const char* stunHost, uint16_t s
     if (getaddrinfo(stunHost, portStr.c_str(), &hints, &res) != 0 || !res) return false;
 
     uint8_t req[20]{};
-    write_be16(req, 0x0001u);
-    write_be16(req + 2, 0u);
-    write_be32(req + 4, kStunMagicCookie);
+    wr16(req, 0x0001u);
+    wr16(req + 2, 0u);
+    wr32(req + 4, kStunMagicCookie);
     BCryptGenRandom(nullptr, req + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 
     const int sent = sendto(boundUdp4, reinterpret_cast<const char*>(req), sizeof(req), 0,
@@ -414,9 +399,9 @@ bool DirectNat::stun_query_v6(SOCKET boundUdp6, const char* stunHost, uint16_t s
     if (getaddrinfo(stunHost, portStr.c_str(), &hints, &res) != 0 || !res) return false;
 
     uint8_t req[20]{};
-    write_be16(req, 0x0001u);
-    write_be16(req + 2, 0u);
-    write_be32(req + 4, kStunMagicCookie);
+    wr16(req, 0x0001u);
+    wr16(req + 2, 0u);
+    wr32(req + 4, kStunMagicCookie);
     BCryptGenRandom(nullptr, req + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 
     const int sent = sendto(boundUdp6, reinterpret_cast<const char*>(req), sizeof(req), 0,

@@ -1,46 +1,14 @@
 // Testes das melhorias de segurança e robustez da rede (DirectNet protocolo v3 + servidor Photon embutido).
 // Incluído por test_main.cpp logo antes de main(): usa SF_CHECK, g_passed/g_failed e o alias fs de lá.
 
+#include "core/network/net_util.hpp"
+
 #include <array>
 #include <cstring>
 
 namespace melhorias_rede_detail {
 
 constexpr const char* kKeyHex = "00112233445566778899aabbccddeeff";
-
-// Escrita/leitura big-endian e bind UDP em loopback, locais ao teste
-inline void put16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>(v >> 8);
-    p[1] = static_cast<uint8_t>(v);
-}
-inline void put32(uint8_t* p, uint32_t v) {
-    put16(p, static_cast<uint16_t>(v >> 16));
-    put16(p + 2, static_cast<uint16_t>(v));
-}
-inline void put64(uint8_t* p, uint64_t v) {
-    put32(p, static_cast<uint32_t>(v >> 32));
-    put32(p + 4, static_cast<uint32_t>(v));
-}
-inline uint32_t get32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
-}
-
-SOCKET bind_udp_lo(uint16_t port, uint16_t* outPort = nullptr) {
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_port   = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-    if (bind(s, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) != 0) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    int len = sizeof(a);
-    getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
-    if (outPort) *outPort = ntohs(a.sin_port);
-    return s;
-}
 
 // "Guest" falso que fala o protocolo v3 na mão, para mandar pacotes forjados/repetidos ao Host
 struct FakePeer {
@@ -90,8 +58,8 @@ struct FakePeer {
 
     std::vector<uint8_t> hello(uint32_t nonce, uint64_t ctr) const {
         std::vector<uint8_t> p(10, 0);
-        put32(p.data(), sf::direct_msg::HelloMagic);
-        put32(p.data() + 4, nonce);
+        sf::net::wr32(p.data(), sf::direct_msg::HelloMagic);
+        sf::net::wr32(p.data() + 4, nonce);
         return send(sf::direct_msg::PunchHello, ctr, p);
     }
 
@@ -128,15 +96,15 @@ struct FakePeer {
 
 std::vector<uint8_t> tcp_open_plain(uint32_t sid, uint16_t port) {
     std::vector<uint8_t> p(6, 0);
-    put32(p.data(), sid);
-    put16(p.data() + 4, port);
+    sf::net::wr32(p.data(), sid);
+    sf::net::wr16(p.data() + 4, port);
     return p;
 }
 
 std::vector<uint8_t> tcp_data_plain(uint32_t sid, uint32_t seq, const std::string& data) {
     std::vector<uint8_t> p(8 + data.size(), 0);
-    put32(p.data(), sid);
-    put32(p.data() + 4, seq);
+    sf::net::wr32(p.data(), sid);
+    sf::net::wr32(p.data() + 4, seq);
     std::memcpy(p.data() + 8, data.data(), data.size());
     return p;
 }
@@ -193,19 +161,19 @@ std::vector<uint8_t> photon_datagram(uint8_t cmdType, uint8_t channel, const std
     d[12] = cmdType;
     d[13] = channel;
     d[14] = 1;
-    put32(d.data() + 16, cmdLen);
-    put32(d.data() + 20, relSeq);
+    sf::net::wr32(d.data() + 16, cmdLen);
+    sf::net::wr32(d.data() + 20, relSeq);
     if (!cmdBody.empty()) std::memcpy(d.data() + 24, cmdBody.data(), cmdBody.size());
     return d;
 }
 
 std::vector<uint8_t> photon_fragment_body(uint32_t totalLen, uint32_t fragCount, uint32_t fragNum, size_t chunk) {
     std::vector<uint8_t> b(20 + chunk, 0x5A);
-    put32(b.data() + 0, 1);         // startSeq
-    put32(b.data() + 4, fragCount);
-    put32(b.data() + 8, fragNum);
-    put32(b.data() + 12, totalLen);
-    put32(b.data() + 16, fragNum * static_cast<uint32_t>(chunk));  // offset
+    sf::net::wr32(b.data() + 0, 1);         // startSeq
+    sf::net::wr32(b.data() + 4, fragCount);
+    sf::net::wr32(b.data() + 8, fragNum);
+    sf::net::wr32(b.data() + 12, totalLen);
+    sf::net::wr32(b.data() + 16, fragNum * static_cast<uint32_t>(chunk));  // offset
     return b;
 }
 
@@ -280,7 +248,7 @@ void test_melhorias_rede(const fs::path& tempRoot) {
     // Guest falso 1 entra (slot 2)
     const auto hello1 = g1.hello(0x1111u, 1000);
     const bool ack1 = g1.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 &&
-                      get32(plain.data()) == 0x1111u && plain[4] == 2;
+                      sf::net::rd32(plain.data()) == 0x1111u && plain[4] == 2;
     SF_CHECK(ack1, "Guest falso autenticado recebeu PunchAck no slot 2");
     g2.hello(0x2222u, 5000);
     const bool ack2 = g2.wait_for(sf::direct_msg::PunchAck, plain, 1500) && plain.size() >= 5 && plain[4] == 3;
@@ -292,7 +260,7 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         SOCKET secret = make_tcp_listener(0, secretPort);
         g1.send(sf::direct_msg::TcpOpen, 1001, tcp_open_plain(5, secretPort));
         const bool gotAck = g1.wait_for(sf::direct_msg::TcpOpenAck, plain, 1500);
-        SF_CHECK(gotAck && plain.size() >= 5 && get32(plain.data()) == 5 && plain[4] == 0,
+        SF_CHECK(gotAck && plain.size() >= 5 && sf::net::rd32(plain.data()) == 5 && plain[4] == 0,
                  "TcpOpen para porta local não anunciada (" + std::to_string(secretPort) + ") recusado com OpenAck=0");
         SF_CHECK(!readable_within(secret, 300), "Serviço local não anunciado não recebeu nenhuma conexão pelo túnel");
         SF_CHECK(host.get_status().refusedPortPkts >= 1, "Contador refusedPortPkts registrou a recusa");
@@ -300,12 +268,13 @@ void test_melhorias_rede(const fs::path& tempRoot) {
 
         // UDP para porta não anunciada também é descartado; para a porta do Steam é entregue
         uint16_t udpSecretPort = 0;
-        SOCKET udpSecret = bind_udp_lo(0, &udpSecretPort);
-        SOCKET steamRx   = bind_udp_lo(hcfg.steamPort);
+        sf::net::UdpBindOptions uo;
+        SOCKET udpSecret = sf::net::bind_udp_v4("127.0.0.1", 0, uo, &udpSecretPort);
+        SOCKET steamRx   = sf::net::bind_udp_v4("127.0.0.1", hcfg.steamPort, uo);
         auto udp_plain = [](uint16_t dstPort, const std::string& payload) {
             std::vector<uint8_t> p(5 + payload.size(), 0);
-            put16(p.data(), 40000);
-            put16(p.data() + 2, dstPort);
+            sf::net::wr16(p.data(), 40000);
+            sf::net::wr16(p.data() + 2, dstPort);
             p[4] = 0;
             std::memcpy(p.data() + 5, payload.data(), payload.size());
             return p;
@@ -360,7 +329,7 @@ void test_melhorias_rede(const fs::path& tempRoot) {
     {
         const std::string g1Ep = ":" + std::to_string(g1.port());
         std::vector<uint8_t> ping(8, 0);
-        put64(ping.data(), GetTickCount64());
+        sf::net::wr64(ping.data(), GetTickCount64());
         const auto pingPkt = g1.send(sf::direct_msg::Ping, 2000, ping);
         SF_CHECK(g1.wait_for(sf::direct_msg::Pong, plain, 1500), "Ping legítimo respondido com Pong");
 

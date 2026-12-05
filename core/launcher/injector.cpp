@@ -100,12 +100,14 @@ bool inject_hook_dll_suspended(HANDLE hProcess,
 
     const DWORD wait1 = WaitForSingleObject(hLoadThread, 15000);
     CloseHandle(hLoadThread);
-    VirtualFreeEx(hProcess, remotePath, 0, MEM_RELEASE);
 
     if (wait1 != WAIT_OBJECT_0) {
+        // NÃO libera remotePath: o LoadLibraryW remoto ainda pode estar lendo esse texto. Vazar alguns bytes
+        // no processo alvo é muito melhor do que um acesso a memória liberada (crash do jogo).
         if (outErr) *outErr = "Timed out waiting for remote LoadLibraryW";
         return false;
     }
+    VirtualFreeEx(hProcess, remotePath, 0, MEM_RELEASE);
 
     // Localiza o endereço base completo de 64 bits de splitforge_hook64.dll no processo remoto
     HMODULE remoteBase = find_remote_module_base(hProcess, hookDllPath.filename().wstring());

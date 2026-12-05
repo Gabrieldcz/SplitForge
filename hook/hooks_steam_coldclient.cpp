@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include "shared/utf8_util.hpp"
 
@@ -305,7 +306,7 @@ LSTATUS WINAPI Detour_RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions
 LSTATUS WINAPI Detour_RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult) {
     RegHookGuard guard;
     if (guard.entered && is_active() && lpSubKey && phkResult) {
-        const std::wstring wSub = sf::utf8_to_wide(lpSubKey);
+        const std::wstring wSub = logic::acp_to_wide(lpSubKey);  // APIs *A usam a página de código ANSI, não UTF-8
         if (has_flag(sf::HookFlag_SteamColdClient)) {
             if (HKEY virt = match_virtual_steam_subkey(hKey, wSub)) {
                 *phkResult = virt;
@@ -363,7 +364,7 @@ LSTATUS WINAPI Detour_RegCreateKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD Reserved
                                       LPDWORD lpdwDisposition) {
     RegHookGuard guard;
     if (guard.entered && is_active() && lpSubKey && phkResult) {
-        const std::wstring wSub = sf::utf8_to_wide(lpSubKey);
+        const std::wstring wSub = logic::acp_to_wide(lpSubKey);  // APIs *A usam a página de código ANSI, não UTF-8
         if (has_flag(sf::HookFlag_SteamColdClient)) {
             if (HKEY virt = match_virtual_steam_subkey(hKey, wSub)) {
                 *phkResult = virt;
@@ -376,7 +377,7 @@ LSTATUS WINAPI Detour_RegCreateKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD Reserved
             std::wstring virtSub;
             if (build_isolated_hkcu_subkey(hKey, wSub, virtSub)) {
                 note_game_reg_redirect("RegCreateKeyExA", wSub, virtSub);
-                std::wstring wClass = lpClass ? sf::utf8_to_wide(lpClass) : L"";
+                std::wstring wClass = lpClass ? logic::acp_to_wide(lpClass) : L"";
                 return g_origRegCreateKeyExW
                            ? g_origRegCreateKeyExW(hKey, virtSub.c_str(), Reserved,
                                                    lpClass ? wClass.data() : nullptr, dwOptions,
@@ -429,7 +430,7 @@ LSTATUS WINAPI Detour_RegGetValueA(HKEY hKey, LPCSTR lpSubKey, LPCSTR lpValue, D
                                    LPDWORD pdwType, PVOID pvData, LPDWORD pcbData) {
     RegHookGuard guard;
     if (guard.entered && is_active()) {
-        const std::wstring wSub = (lpSubKey && lpSubKey[0]) ? sf::utf8_to_wide(lpSubKey) : L"";
+        const std::wstring wSub = (lpSubKey && lpSubKey[0]) ? logic::acp_to_wide(lpSubKey) : L"";
         if (has_flag(sf::HookFlag_SteamColdClient)) {
             HKEY virt = nullptr;
             if (is_virtual_key(hKey)) {
@@ -438,7 +439,7 @@ LSTATUS WINAPI Detour_RegGetValueA(HKEY hKey, LPCSTR lpSubKey, LPCSTR lpValue, D
                 virt = match_virtual_steam_subkey(hKey, wSub);
             }
             if (virt) {
-                const std::wstring valLower = lpValue ? sf::to_lower_wide(sf::utf8_to_wide(lpValue)) : L"";
+                const std::wstring valLower = lpValue ? sf::to_lower_wide(logic::acp_to_wide(lpValue)) : L"";
                 return serve_virtual_steam_value(
                     virt, valLower, false, pdwType, static_cast<LPBYTE>(pvData), pcbData);
             }
@@ -446,7 +447,7 @@ LSTATUS WINAPI Detour_RegGetValueA(HKEY hKey, LPCSTR lpSubKey, LPCSTR lpValue, D
         if (!wSub.empty() && has_flag(sf::HookFlag_GameRegIsolate)) {
             std::wstring virtSub;
             if (build_isolated_hkcu_subkey(hKey, wSub, virtSub)) {
-                const std::string aVirt = sf::wide_to_utf8(virtSub);
+                const std::string aVirt = logic::wide_to_acp(virtSub);
                 const LSTATUS rc = g_origRegGetValueA
                                        ? g_origRegGetValueA(hKey, aVirt.c_str(), lpValue, dwFlags, pdwType, pvData, pcbData)
                                        : ERROR_FILE_NOT_FOUND;

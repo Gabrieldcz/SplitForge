@@ -20,7 +20,9 @@ using SetProcessDpiAwarenessContextFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
 constexpr DWORD kDwmwaWindowCornerPreference = 33;
 constexpr DWORD kDwmwcpDoNotRound            = 1;
 
-bool rect_differs(const RECT& actual, const SharedRect& target, int tolerancePx = 3) {
+}  // namespace
+
+bool WindowManager::rect_drifted(const RECT& actual, const SharedRect& target, int tolerancePx) {
     const int w = actual.right - actual.left;
     const int h = actual.bottom - actual.top;
     return std::abs(actual.left - target.x) > tolerancePx ||
@@ -28,8 +30,6 @@ bool rect_differs(const RECT& actual, const SharedRect& target, int tolerancePx 
            std::abs(w - target.width) > tolerancePx ||
            std::abs(h - target.height) > tolerancePx;
 }
-
-}  // namespace
 
 WindowManager::~WindowManager() {
     stop_guardian();
@@ -204,7 +204,7 @@ bool WindowManager::apply_window_layout(HWND hwnd, const SharedRect& targetRect,
 
     // Segunda passada caso a remoção das bordas ou o ajuste de área cliente do GLFW/SDL tenha deslocado o retângulo externo
     RECT actualAfter{};
-    if (GetWindowRect(hwnd, &actualAfter) && rect_differs(actualAfter, targetRect, 2)) {
+    if (GetWindowRect(hwnd, &actualAfter) && rect_drifted(actualAfter, targetRect)) {
         SetWindowPos(hwnd, zOrder, targetRect.x, targetRect.y, targetRect.width, targetRect.height,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
@@ -270,7 +270,7 @@ void WindowManager::on_window_moved(HWND hwnd) {
     if (!found || !IsWindow(hwnd)) return;
 
     RECT actual{};
-    if (GetWindowRect(hwnd, &actual) && rect_differs(actual, match.targetRect)) {
+    if (GetWindowRect(hwnd, &actual) && rect_drifted(actual, match.targetRect)) {
         apply_window_layout(hwnd, match.targetRect, match.stripBorders, match.coverTaskbar);
     }
 }
@@ -297,36 +297,26 @@ void WindowManager::stop_guardian() {
     }
 }
 
-void WindowManager::enforce_all_now() {
-    std::vector<ManagedWindow> copy;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        copy = managed_;
-    }
-    for (const auto& mw : copy) {
-        if (mw.hwnd && IsWindow(mw.hwnd)) {
-            apply_window_layout(mw.hwnd, mw.targetRect, mw.stripBorders, mw.coverTaskbar);
-        }
-    }
-}
-
 bool WindowManager::register_session_hotkeys(
     HWND hostHwnd, uint32_t repoMod, uint32_t repoVk, uint32_t stopMod, uint32_t stopVk) {
     unregister_session_hotkeys(hostHwnd);
     if (!hostHwnd) return false;
 
+    // GetLastError é lido logo após cada RegisterHotKey (chamadas seguintes sobrescreveriam o erro)
     const BOOL ok1 = RegisterHotKey(hostHwnd, kHotkeyRepositionId, repoMod | MOD_NOREPEAT, repoVk);
+    const DWORD err1 = ok1 ? 0 : GetLastError();
     const BOOL ok2 = RegisterHotKey(hostHwnd, kHotkeyStopAllId, stopMod | MOD_NOREPEAT, stopVk);
+    const DWORD err2 = ok2 ? 0 : GetLastError();
     const BOOL ok3 = RegisterHotKey(hostHwnd, kHotkeyToggleTopmostId, MOD_CONTROL | MOD_NOREPEAT, 'T');
     const BOOL ok4 = RegisterHotKey(hostHwnd, kHotkeyToggleAspectId, MOD_CONTROL | MOD_NOREPEAT, 'M');
     const BOOL ok5 = RegisterHotKey(hostHwnd, kHotkeyToggleKbmId, MOD_CONTROL | MOD_NOREPEAT, VK_HOME);
     const BOOL ok6 = RegisterHotKey(hostHwnd, kHotkeyToggleMinimizeId, MOD_CONTROL | MOD_NOREPEAT, VK_DOWN);
     hotkeysRegistered_ = (ok1 || ok2 || ok3 || ok4 || ok5 || ok6);
     if (!ok1) {
-        Logger::instance().warn("Window", "Failed registering reposition hotkey: " + format_win32_error(GetLastError()));
+        Logger::instance().warn("Window", "Failed registering reposition hotkey: " + format_win32_error(err1));
     }
     if (!ok2) {
-        Logger::instance().warn("Window", "Failed registering stop-all hotkey: " + format_win32_error(GetLastError()));
+        Logger::instance().warn("Window", "Failed registering stop-all hotkey: " + format_win32_error(err2));
     }
     return ok1 && ok2;
 }

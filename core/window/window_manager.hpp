@@ -44,7 +44,6 @@ public:
     void start_guardian();
     void stop_guardian();
     void set_guardian_paused(bool paused);
-    void enforce_all_now();
 
     // Fundo Win32 preto puro e sem custo atrás das janelas com tarjas da tela dividida (só na thread de UI!)
     void create_backdrops(const std::vector<SharedRect>& monitorRects, bool topmost);

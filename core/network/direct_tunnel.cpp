@@ -6,6 +6,7 @@
 #include "core/network/direct_tunnel.hpp"
 
 #include "core/diagnostics/logger.hpp"
+#include "core/network/net_util.hpp"
 #include "shared/utf8_util.hpp"
 
 #include <bcrypt.h>
@@ -34,6 +35,13 @@ namespace sf {
 
 namespace {
 
+using net::rd16;
+using net::rd32;
+using net::rd64;
+using net::wr16;
+using net::wr32;
+using net::wr64;
+
 constexpr uint8_t kProtoVer = kDirectProtoVersion;
 
 constexpr uint32_t kRpcReqMagic  = 0x53464350u;  // "SFCP"
@@ -58,35 +66,6 @@ constexpr size_t kHdrCtrOff   = 5;
 constexpr size_t kHdrIvOff    = 13;
 constexpr size_t kHdrSize     = 29;
 constexpr size_t kTagSize     = 16;
-
-void wr16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-    p[1] = static_cast<uint8_t>(v & 0xFFu);
-}
-
-void wr32(uint8_t* p, uint32_t v) {
-    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
-    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-    p[3] = static_cast<uint8_t>(v & 0xFFu);
-}
-
-void wr64(uint8_t* p, uint64_t v) {
-    wr32(p, static_cast<uint32_t>(v >> 32));
-    wr32(p + 4, static_cast<uint32_t>(v & 0xFFFFFFFFu));
-}
-
-uint16_t rd16(const uint8_t* p) {
-    return static_cast<uint16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1]));
-}
-
-uint32_t rd32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
-}
-
-uint64_t rd64(const uint8_t* p) {
-    return (uint64_t(rd32(p)) << 32) | uint64_t(rd32(p + 4));
-}
 
 bool sha256_raw(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
     BCRYPT_ALG_HANDLE hAlg = nullptr;
@@ -269,19 +248,6 @@ private:
     BCRYPT_HASH_HANDLE hmac_    = nullptr;
 };
 
-void set_nonblocking(SOCKET s) {
-    u_long nb = 1;
-    ioctlsocket(s, FIONBIO, &nb);
-}
-
-void disable_udp_connreset(SOCKET s) {
-    // Evita que erros ICMP de porta inalcançável do Windows (WSAECONNRESET 10054) derrubem os sockets UDP compartilhados
-    BOOL newBehavior = FALSE;
-    DWORD bytesRet = 0;
-    constexpr DWORD kSioUdpConnreset = 0x9800000Cu;
-    WSAIoctl(s, kSioUdpConnreset, &newBehavior, sizeof(newBehavior), nullptr, 0, &bytesRet, nullptr, nullptr);
-}
-
 struct EndpointAddr {
     bool         isIpv6 = false;
     sockaddr_in  v4{};
@@ -326,64 +292,10 @@ struct EndpointAddr {
 };
 
 SOCKET bind_loopback_udp(const std::string& bindIp, uint16_t port, bool allowReuse, uint16_t* outPort = nullptr) {
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-    if (allowReuse) {
-        BOOL reuse = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    }
-    BOOL bcast = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
-    disable_udp_connreset(s);
-    set_nonblocking(s);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port   = htons(port);
-    if (inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr) != 1) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    if (bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    if (outPort) {
-        sockaddr_in actual{};
-        int len = sizeof(actual);
-        if (getsockname(s, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-            *outPort = ntohs(actual.sin_port);
-        }
-    }
-    return s;
-}
-
-SOCKET bind_loopback_tcp_listener(const std::string& bindIp, uint16_t port, uint16_t* outPort = nullptr) {
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-    BOOL reuse = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    set_nonblocking(s);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port   = htons(port);
-    if (inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr) != 1) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    if (bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 || listen(s, 16) != 0) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    if (outPort) {
-        sockaddr_in actual{};
-        int len = sizeof(actual);
-        if (getsockname(s, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-            *outPort = ntohs(actual.sin_port);
-        }
-    }
-    return s;
+    net::UdpBindOptions opt;
+    opt.reuseAddr = allowReuse;
+    opt.broadcast = true;
+    return net::bind_udp_v4(bindIp, port, opt, outPort);
 }
 
 uint64_t stream_key(uint8_t slot, uint32_t sid) {
@@ -767,7 +679,7 @@ struct DirectTunnel::Impl {
             }
         }
         uint16_t actualPort = 0;
-        SOCKET ls = bind_loopback_tcp_listener(bindIp, requestedLocalPort, &actualPort);
+        SOCKET ls = net::bind_tcp_listener_v4(bindIp, requestedLocalPort, 16, &actualPort);
         if (ls == INVALID_SOCKET || actualPort == 0) return 0;
         tcpForwarders.push_back(TcpForwarder{ls, actualPort, targetSlot, remotePort, bindIp, isStatic});
         return actualPort;
@@ -1259,9 +1171,8 @@ struct DirectTunnel::Impl {
         bool ok = false;
         bool connecting = false;
         if (cs != INVALID_SOCKET) {
-            set_nonblocking(cs);
-            BOOL nodelay = TRUE;
-            setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+            net::set_nonblocking(cs);
+            net::set_tcp_nodelay(cs);
             sockaddr_in dst{};
             dst.sin_family = AF_INET;
             dst.sin_port   = htons(targetPort);
@@ -1324,7 +1235,27 @@ struct DirectTunnel::Impl {
                reinterpret_cast<const sockaddr*>(&from), fromLen);
     }
 
-    // ---------- Manutenção periódica ----------
+    // ---------- Laço da thread ----------
+
+    void drain_commands(uint64_t nowMs) {
+        std::lock_guard<std::mutex> lk(cmdMu);
+        if (!pendingPunchAdds.empty()) {
+            for (const auto& ep : pendingPunchAdds) punchTargets.push_back(ep);
+            pendingPunchAdds.clear();
+            punchUntilMs = nowMs + 30000;
+            lastPunchMs  = 0;
+        }
+        for (uint16_t gp : pendingGamePorts) {
+            if (mode == DirectTunnelMode::Host) {
+                for (auto& [slot, p] : peers) ensure_host_peer_udp_ingress(p, gp);
+            } else {
+                ensure_guest_udp_proxy("127.10.0.1", gp, gp, 0x00u);
+                if (cfg.bindLocalhostGameProxy) ensure_guest_udp_proxy("127.0.0.1", gp, gp, 0x00u);
+                ensure_tcp_forwarder("127.10.0.1", gp, 1, gp, true);
+            }
+        }
+        pendingGamePorts.clear();
+    }
 
     void periodic(uint64_t nowMs) {
         if (mode == DirectTunnelMode::Host) {
@@ -1420,6 +1351,242 @@ struct DirectTunnel::Impl {
         return std::max<uint64_t>(wait, 1);
     }
 
+    void read_outer(SOCKET s, bool isV6, uint64_t tickMs) {
+        uint8_t rxBuf[4096];
+        for (int iter = 0; iter < 32; ++iter) {
+            EndpointAddr from{};
+            from.isIpv6 = isV6;
+            int flen = isV6 ? static_cast<int>(sizeof(from.v6)) : static_cast<int>(sizeof(from.v4));
+            sockaddr* fp = isV6 ? reinterpret_cast<sockaddr*>(&from.v6) : reinterpret_cast<sockaddr*>(&from.v4);
+            const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0, fp, &flen);
+            if (n <= 0) break;
+            handle_outer_packet(from, rxBuf, n, tickMs);
+        }
+    }
+
+    void forward_local_udp(SOCKET s, uint8_t slot, uint16_t dstPort, uint8_t flags, bool rememberClient,
+                           size_t proxyIdx) {
+        uint8_t rxBuf[4096];
+        sockaddr_in from{};
+        int flen = sizeof(from);
+        const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf) - 5, 0,
+                               reinterpret_cast<sockaddr*>(&from), &flen);
+        if (n <= 0) return;
+        const uint16_t srcPort = ntohs(from.sin_port);
+        if (rememberClient) {
+            guestClientAddrBySrcPort[srcPort] = from;
+            guestProxyIdxBySrcPort[srcPort]   = proxyIdx;
+        }
+        std::vector<uint8_t> pkt(5 + static_cast<size_t>(n));
+        wr16(pkt.data(), srcPort);
+        wr16(pkt.data() + 2, dstPort);
+        pkt[4] = flags;
+        std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
+        send_to_peer(slot, direct_msg::UdpPacket, pkt.data(), pkt.size());
+    }
+
+    void accept_forwarders(fd_set& rfds, uint64_t tickMs) {
+        for (auto& tf : tcpForwarders) {
+            if (!FD_ISSET(tf.listenSock, &rfds)) continue;
+            SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
+            if (cli == INVALID_SOCKET) continue;
+            auto pit = peers.find(tf.targetSlot);
+            if (pit == peers.end() || !pit->second.connected) {
+                closesocket(cli);  // Ninguém do outro lado ainda: recusa na hora em vez de pendurar
+                continue;
+            }
+            net::set_nonblocking(cli);
+            net::set_tcp_nodelay(cli);
+
+            uint32_t sid = 0;
+            for (int guard = 0; guard < 4; ++guard) {
+                const uint32_t seq = (nextStreamSeq++) & 0x7FFFFFFFu;
+                if (seq == 0) continue;
+                sid = (mode == DirectTunnelMode::Host) ? (0x80000000u | seq) : seq;
+                if (tcpStreams.count(stream_key(tf.targetSlot, sid)) == 0) break;
+                sid = 0;
+            }
+            if (sid == 0) {
+                closesocket(cli);
+                continue;
+            }
+            TcpStream st{};
+            st.streamId       = sid;
+            st.peerSlot       = tf.targetSlot;
+            st.sock           = cli;
+            st.remoteReady    = false;
+            st.lastActivityMs = tickMs;
+            tcpStreams.emplace(stream_key(tf.targetSlot, sid), std::move(st));
+
+            uint8_t openPkt[6]{};
+            wr32(openPkt, sid);
+            wr16(openPkt + 4, tf.remotePort);
+            send_to_peer(tf.targetSlot, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
+            std::lock_guard<std::mutex> lk(statusMu);
+            ++status.tcpStreamsOpened;
+        }
+    }
+
+    // I/O dos streams TCP ativos (comum a Host e Guest)
+    void pump_streams(fd_set& rfds, fd_set& wfds, uint64_t tickMs) {
+        for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
+            auto& st = it->second;
+            bool drop = false;
+            if (st.sock != INVALID_SOCKET && st.localConnecting && FD_ISSET(st.sock, &wfds)) {
+                int err = 0;
+                int errLen = sizeof(err);
+                getsockopt(st.sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
+                st.localConnecting = false;
+                send_open_ack(st.peerSlot, st.streamId, err == 0);
+                if (err != 0) drop = true;
+            }
+            if (!drop && st.sock != INVALID_SOCKET && !st.localConnecting) {
+                if (!st.localTxBuf.empty() && FD_ISSET(st.sock, &wfds)) {
+                    const int wn = send(st.sock, reinterpret_cast<const char*>(st.localTxBuf.data()),
+                                        static_cast<int>(st.localTxBuf.size()), 0);
+                    if (wn > 0) {
+                        st.localTxBuf.erase(st.localTxBuf.begin(), st.localTxBuf.begin() + wn);
+                        st.lastActivityMs = tickMs;
+                    } else if (wn < 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+                        drop = true;
+                    }
+                }
+                if (!drop && !st.localReadEof && st.remoteReady &&
+                    (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow && FD_ISSET(st.sock, &rfds)) {
+                    uint8_t chunk[kTcpChunkSize];
+                    const int rn = recv(st.sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
+                    if (rn > 0) {
+                        const uint32_t seq = st.nextSendSeq++;
+                        PendingChunk pc;
+                        pc.data.assign(chunk, chunk + rn);
+                        pc.lastSentMs = tickMs;
+                        send_tcp_chunk(st, seq, pc.data);
+                        st.inFlight[seq] = std::move(pc);
+                        st.lastActivityMs = tickMs;
+                        std::lock_guard<std::mutex> lk(statusMu);
+                        status.tcpBytesRelayed += static_cast<uint64_t>(rn);
+                    } else if (rn == 0 || (rn < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+                        st.localReadEof = true;
+                        if (!st.closeSent) {
+                            st.closeSent = true;
+                            send_tcp_close(st.peerSlot, st.streamId, st.nextSendSeq);
+                        }
+                    }
+                }
+            }
+            if (!drop && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty()) {
+                if (st.sock != INVALID_SOCKET) shutdown(st.sock, SD_SEND);
+                if (st.localReadEof && st.inFlight.empty()) drop = true;
+            }
+            if (drop) {
+                close_stream(st);
+                it = tcpStreams.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // Retransmite blocos TCP sem ACK após 75ms e descarta streams mortos/ociosos
+    void retransmit_streams(uint64_t tickMs) {
+        for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
+            auto& st = it->second;
+            bool dead = false;
+            for (auto& [seq, pc] : st.inFlight) {
+                if (tickMs - pc.lastSentMs >= kTcpRetransmitMs) {
+                    pc.lastSentMs = tickMs;
+                    if (++pc.retries > kTcpMaxRetries) {
+                        dead = true;
+                        break;
+                    }
+                    send_tcp_chunk(st, seq, pc.data);
+                }
+            }
+            if (dead || (st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
+                         tickMs - st.lastActivityMs > 4000)) {
+                close_stream(st);
+                it = tcpStreams.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void run_loop(const std::atomic<bool>& stopFlag) {
+        while (!stopFlag.load()) {
+            const uint64_t nowMs = GetTickCount64();
+            drain_commands(nowMs);
+            periodic(nowMs);
+
+            fd_set rfds, wfds;
+            FD_ZERO(&rfds);
+            FD_ZERO(&wfds);
+            if (udp6     != INVALID_SOCKET) FD_SET(udp6,     &rfds);
+            if (udp4     != INVALID_SOCKET) FD_SET(udp4,     &rfds);
+            if (ctrlSock != INVALID_SOCKET) FD_SET(ctrlSock, &rfds);
+            for (auto& [slot, p] : peers) {
+                for (auto& kv : p.hostIngressUdp) FD_SET(kv.first, &rfds);
+            }
+            for (auto& [k, rs] : hostUdpReplies) FD_SET(rs.sock, &rfds);
+            for (auto& up : guestUdpProxies) FD_SET(up.sock, &rfds);
+            for (auto& tf : tcpForwarders) FD_SET(tf.listenSock, &rfds);
+            for (auto& [sid, st] : tcpStreams) {
+                if (st.sock == INVALID_SOCKET) continue;
+                if (st.localConnecting) {
+                    FD_SET(st.sock, &wfds);
+                } else {
+                    if (!st.localReadEof && st.remoteReady && (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow) {
+                        FD_SET(st.sock, &rfds);
+                    }
+                    if (!st.localTxBuf.empty()) FD_SET(st.sock, &wfds);
+                }
+            }
+
+            const uint64_t waitMs = compute_wait_ms(nowMs);
+            timeval tv{};
+            tv.tv_sec  = static_cast<long>(waitMs / 1000);
+            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
+            const int ready = select(0, &rfds, &wfds, nullptr, &tv);
+            const uint64_t tickMs = GetTickCount64();
+
+            if (ready > 0) {
+                if (udp6 != INVALID_SOCKET && FD_ISSET(udp6, &rfds)) read_outer(udp6, true, tickMs);
+                if (udp4 != INVALID_SOCKET && FD_ISSET(udp4, &rfds)) read_outer(udp4, false, tickMs);
+                if (ctrlSock != INVALID_SOCKET && FD_ISSET(ctrlSock, &rfds)) handle_ctrl_rpc();
+
+                if (mode == DirectTunnelMode::Host) {
+                    // Entrada UDP local do Host (jogos do Host -> IP virtual do Convidado 127.10.0.<slot>)
+                    for (auto& [slot, p] : peers) {
+                        for (auto& kv : p.hostIngressUdp) {
+                            if (!FD_ISSET(kv.first, &rfds)) continue;
+                            const uint8_t flags = (kv.second == cfg.steamPort) ? 0x03u : 0x01u;
+                            forward_local_udp(kv.first, slot, kv.second, flags, false, 0);
+                        }
+                    }
+                    // Respostas UDP locais do Host (jogos do Host respondendo para 127.10.0.<slot>:efêmera -> Guest)
+                    for (auto& [k, rs] : hostUdpReplies) {
+                        if (!FD_ISSET(rs.sock, &rfds)) continue;
+                        rs.lastUsedMs = tickMs;
+                        forward_local_udp(rs.sock, rs.peerSlot, rs.guestSrcPort, 0x00u, false, 0);
+                    }
+                } else {
+                    // Sockets UDP de proxy local do Guest -> criptografa e encaminha ao Host
+                    for (size_t idx = 0; idx < guestUdpProxies.size(); ++idx) {
+                        auto& up = guestUdpProxies[idx];
+                        if (!FD_ISSET(up.sock, &rfds)) continue;
+                        forward_local_udp(up.sock, 1, up.remoteDstPort, up.flags, true, idx);
+                    }
+                }
+
+                accept_forwarders(rfds, tickMs);
+                pump_streams(rfds, wfds, tickMs);
+            }
+
+            retransmit_streams(tickMs);
+            sync_status_snapshot();
+        }
+    }
+
     void sync_status_snapshot() {
         std::lock_guard<std::mutex> lk(statusMu);
         status.peers.clear();
@@ -1475,6 +1642,41 @@ struct DirectTunnel::Impl {
         txCounter = initial_tx_counter();
         return true;
     }
+
+    // Abre os sockets externos dual-stack; devolve false se nenhum dos dois abriu
+    bool open_outer_sockets(uint16_t port) {
+        const net::DualStackUdp ds = net::bind_dual_stack_udp(port);
+        udp6        = ds.udp6;
+        udp4        = ds.udp4;
+        boundV6Port = ds.port6;
+        boundV4Port = ds.port4;
+        if (udp6 == INVALID_SOCKET && udp4 == INVALID_SOCKET) {
+            Logger::instance().error("DirectNet", "Falha no bind UDP do túnel na porta " + std::to_string(port) +
+                                                      " (erro WSA " + std::to_string(ds.wsaErr) + ").");
+            return false;
+        }
+        return true;
+    }
+
+    NatProbeResult probe(bool external, bool tryUpnp) {
+        NatProbeResult r;
+        if (external) {
+            r = DirectNat::probe_network(udp6, boundV6Port, udp4, boundV4Port, tryUpnp);
+        } else {
+            r.localLanIpv4   = "127.0.0.1";
+            r.hasPublicIpv6  = (udp6 != INVALID_SOCKET);
+            r.publicIpv6     = "::1";
+            r.publicIpv6Port = boundV6Port;
+            r.hasPublicIpv4  = (udp4 != INVALID_SOCKET);
+            r.publicIpv4     = "127.0.0.1";
+            r.publicIpv4Port = boundV4Port;
+            r.summary        = "Modo de teste DirectNet em loopback";
+        }
+        // Passa os sockets externos para não bloqueantes DEPOIS que as sondagens STUN terminam
+        if (udp6 != INVALID_SOCKET) net::set_nonblocking(udp6);
+        if (udp4 != INVALID_SOCKET) net::set_nonblocking(udp4);
+        return r;
+    }
 };
 
 DirectTunnel::DirectTunnel() = default;
@@ -1517,48 +1719,8 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         return false;
     }
 
-    // 1. Vincula o socket externo IPv6 (IPV6_V6ONLY=1 para o IPv4 vincular limpo na mesmíssima porta!)
-    impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-    if (impl->udp6 != INVALID_SOCKET) {
-        DWORD v6only = 1;
-        setsockopt(impl->udp6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
-        disable_udp_connreset(impl->udp6);
-        sockaddr_in6 b6{};
-        b6.sin6_family = AF_INET6;
-        b6.sin6_port   = htons(cfg.tunnelPort);
-        if (bind(impl->udp6, reinterpret_cast<const sockaddr*>(&b6), sizeof(b6)) == 0) {
-            sockaddr_in6 actual{};
-            int len = sizeof(actual);
-            if (getsockname(impl->udp6, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-                impl->boundV6Port = ntohs(actual.sin6_port);
-            }
-        } else {
-            closesocket(impl->udp6);
-            impl->udp6 = INVALID_SOCKET;
-        }
-    }
-
-    // 2. Vincula o socket externo IPv4
-    impl->udp4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (impl->udp4 != INVALID_SOCKET) {
-        disable_udp_connreset(impl->udp4);
-        sockaddr_in b4{};
-        b4.sin_family      = AF_INET;
-        b4.sin_addr.s_addr = htonl(INADDR_ANY);
-        b4.sin_port        = htons(cfg.tunnelPort ? cfg.tunnelPort : impl->boundV6Port);
-        if (bind(impl->udp4, reinterpret_cast<const sockaddr*>(&b4), sizeof(b4)) == 0) {
-            sockaddr_in actual{};
-            int len = sizeof(actual);
-            if (getsockname(impl->udp4, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-                impl->boundV4Port = ntohs(actual.sin_port);
-            }
-        } else {
-            closesocket(impl->udp4);
-            impl->udp4 = INVALID_SOCKET;
-        }
-    }
-
-    if (impl->udp6 == INVALID_SOCKET && impl->udp4 == INVALID_SOCKET) {
+    // 1-2. Sockets externos IPv6 (V6ONLY) + IPv4 na mesma porta
+    if (!impl->open_outer_sockets(cfg.tunnelPort)) {
         delete impl;
         WSACleanup();
         if (outErr) {
@@ -1571,26 +1733,10 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         return false;
     }
 
-    // 3. Sonda NAT/STUN/UPnP usando EXATAMENTE os sockets vinculados para os mapeamentos de porta do NAT baterem com o nosso túnel!
-    NatProbeResult probe;
-    if (cfg.probeExternalNat) {
-        probe = DirectNat::probe_network(impl->udp6, impl->boundV6Port, impl->udp4, impl->boundV4Port, cfg.tryUpnpMap);
-    } else {
-        probe.localLanIpv4   = "127.0.0.1";
-        probe.hasPublicIpv6  = (impl->udp6 != INVALID_SOCKET);
-        probe.publicIpv6     = "::1";
-        probe.publicIpv6Port = impl->boundV6Port;
-        probe.hasPublicIpv4  = (impl->udp4 != INVALID_SOCKET);
-        probe.publicIpv4     = "127.0.0.1";
-        probe.publicIpv4Port = impl->boundV4Port;
-        probe.summary        = "Modo de teste DirectNet em loopback";
-    }
+    // 3. Sonda NAT/STUN/UPnP usando EXATAMENTE os sockets vinculados para os mapeamentos de porta do NAT baterem com o túnel
+    const NatProbeResult probe = impl->probe(cfg.probeExternalNat, cfg.tryUpnpMap);
 
-    // Passa os sockets externos para não bloqueantes DEPOIS que as sondagens STUN terminam
-    if (impl->udp6 != INVALID_SOCKET) set_nonblocking(impl->udp6);
-    if (impl->udp4 != INVALID_SOCKET) set_nonblocking(impl->udp4);
-
-    // 4. Vincula o socket RPC de Controle em localhost (usado pelo HookFlag_LanSocketBridge para roteamento TCP dinâmico por IP virtual)
+    // 4. Socket RPC de Controle em localhost (usado pelo HookFlag_LanSocketBridge para roteamento TCP dinâmico por IP virtual)
     impl->ctrlSock = bind_loopback_udp("127.0.0.1", 0, false, &impl->ctrlPort);
 
     DirectInvite inv{};
@@ -1637,247 +1783,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
             ", ctrlRpc=" + std::to_string(impl->ctrlPort) + ", protocolo v" + std::to_string(kProtoVer) + ") — " +
             probe.summary);
 
-    worker_ = std::thread([this]() {
-        auto* im = impl_;
-        while (!stopFlag_.load()) {
-            const uint64_t nowMs = GetTickCount64();
-
-            // Esvazia os comandos da thread da UI
-            {
-                std::lock_guard<std::mutex> lk(im->cmdMu);
-                if (!im->pendingPunchAdds.empty()) {
-                    for (const auto& ep : im->pendingPunchAdds) im->punchTargets.push_back(ep);
-                    im->pendingPunchAdds.clear();
-                    im->punchUntilMs = nowMs + 30000;
-                    im->lastPunchMs  = 0;
-                }
-                for (uint16_t gp : im->pendingGamePorts) {
-                    for (auto& [slot, p] : im->peers) {
-                        im->ensure_host_peer_udp_ingress(p, gp);
-                    }
-                }
-                im->pendingGamePorts.clear();
-            }
-
-            // Hole-punch de saída, expiração de pares em silêncio e keepalive
-            im->periodic(nowMs);
-
-            fd_set rfds, wfds;
-            FD_ZERO(&rfds);
-            FD_ZERO(&wfds);
-            if (im->udp6     != INVALID_SOCKET) FD_SET(im->udp6,     &rfds);
-            if (im->udp4     != INVALID_SOCKET) FD_SET(im->udp4,     &rfds);
-            if (im->ctrlSock != INVALID_SOCKET) FD_SET(im->ctrlSock, &rfds);
-            for (auto& [slot, p] : im->peers) {
-                for (auto& kv : p.hostIngressUdp) FD_SET(kv.first, &rfds);
-            }
-            for (auto& [k, rs] : im->hostUdpReplies) FD_SET(rs.sock, &rfds);
-            for (auto& tf : im->tcpForwarders) FD_SET(tf.listenSock, &rfds);
-            for (auto& [sid, st] : im->tcpStreams) {
-                if (st.sock == INVALID_SOCKET) continue;
-                if (st.localConnecting) {
-                    FD_SET(st.sock, &wfds);
-                } else {
-                    if (!st.localReadEof && st.remoteReady && (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow) {
-                        FD_SET(st.sock, &rfds);
-                    }
-                    if (!st.localTxBuf.empty()) {
-                        FD_SET(st.sock, &wfds);
-                    }
-                }
-            }
-
-            const uint64_t waitMs = im->compute_wait_ms(nowMs);
-            timeval tv{};
-            tv.tv_sec  = static_cast<long>(waitMs / 1000);
-            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
-            const int ready = select(0, &rfds, &wfds, nullptr, &tv);
-            const uint64_t tickMs = GetTickCount64();
-
-            if (ready > 0) {
-                // 1. Pacotes criptografados externos IPv6 e IPv4
-                uint8_t rxBuf[4096]{};
-                if (im->udp6 != INVALID_SOCKET && FD_ISSET(im->udp6, &rfds)) {
-                    for (int iter = 0; iter < 32; ++iter) {
-                        EndpointAddr from{};
-                        from.isIpv6 = true;
-                        int flen = sizeof(from.v6);
-                        const int n = recvfrom(im->udp6, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
-                                               reinterpret_cast<sockaddr*>(&from.v6), &flen);
-                        if (n <= 0) break;
-                        im->handle_outer_packet(from, rxBuf, n, tickMs);
-                    }
-                }
-                if (im->udp4 != INVALID_SOCKET && FD_ISSET(im->udp4, &rfds)) {
-                    for (int iter = 0; iter < 32; ++iter) {
-                        EndpointAddr from{};
-                        from.isIpv6 = false;
-                        int flen = sizeof(from.v4);
-                        const int n = recvfrom(im->udp4, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
-                                               reinterpret_cast<sockaddr*>(&from.v4), &flen);
-                        if (n <= 0) break;
-                        im->handle_outer_packet(from, rxBuf, n, tickMs);
-                    }
-                }
-                if (im->ctrlSock != INVALID_SOCKET && FD_ISSET(im->ctrlSock, &rfds)) {
-                    im->handle_ctrl_rpc();
-                }
-
-                // 2. Entrada UDP local do Host (jogos do Host -> IP virtual do Convidado 127.10.0.<slot>)
-                for (auto& [slot, p] : im->peers) {
-                    for (auto& kv : p.hostIngressUdp) {
-                        if (!FD_ISSET(kv.first, &rfds)) continue;
-                        sockaddr_in from{};
-                        int flen = sizeof(from);
-                        const int n = recvfrom(kv.first, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf) - 5, 0,
-                                               reinterpret_cast<sockaddr*>(&from), &flen);
-                        if (n <= 0) continue;
-                        std::vector<uint8_t> pkt(5 + static_cast<size_t>(n));
-                        wr16(pkt.data(), ntohs(from.sin_port));
-                        wr16(pkt.data() + 2, kv.second);
-                        pkt[4] = (kv.second == im->cfg.steamPort) ? 0x03u : 0x01u;
-                        std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                        im->send_to_peer(slot, direct_msg::UdpPacket, pkt.data(), pkt.size());
-                    }
-                }
-
-                // 3. Respostas UDP locais do Host (jogos do Host respondendo para 127.10.0.<slot>:efêmera -> Guest)
-                for (auto& [k, rs] : im->hostUdpReplies) {
-                    if (!FD_ISSET(rs.sock, &rfds)) continue;
-                    sockaddr_in from{};
-                    int flen = sizeof(from);
-                    const int n = recvfrom(rs.sock, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf) - 5, 0,
-                                           reinterpret_cast<sockaddr*>(&from), &flen);
-                    if (n <= 0) continue;
-                    rs.lastUsedMs = tickMs;
-                    std::vector<uint8_t> pkt(5 + static_cast<size_t>(n));
-                    wr16(pkt.data(), ntohs(from.sin_port));
-                    wr16(pkt.data() + 2, rs.guestSrcPort);
-                    pkt[4] = 0x00u;
-                    std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                    im->send_to_peer(rs.peerSlot, direct_msg::UdpPacket, pkt.data(), pkt.size());
-                }
-
-                // 4. Accepts do forwarder TCP local (streams TCP dinâmicos Host -> Guest!)
-                for (auto& tf : im->tcpForwarders) {
-                    if (!FD_ISSET(tf.listenSock, &rfds)) continue;
-                    SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
-                    if (cli == INVALID_SOCKET) continue;
-                    auto pit = im->peers.find(tf.targetSlot);
-                    if (pit == im->peers.end() || !pit->second.connected) {
-                        closesocket(cli);  // Ninguém do outro lado ainda: recusa na hora em vez de pendurar
-                        continue;
-                    }
-                    set_nonblocking(cli);
-                    BOOL nodelay = TRUE;
-                    setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-
-                    const uint32_t sid = 0x80000000u | (im->nextStreamSeq++);
-                    Impl::TcpStream st{};
-                    st.streamId       = sid;
-                    st.peerSlot       = tf.targetSlot;
-                    st.sock           = cli;
-                    st.remoteReady    = false;
-                    st.lastActivityMs = tickMs;
-                    im->tcpStreams[stream_key(tf.targetSlot, sid)] = std::move(st);
-
-                    uint8_t openPkt[6]{};
-                    wr32(openPkt, sid);
-                    wr16(openPkt + 4, tf.remotePort);
-                    im->send_to_peer(tf.targetSlot, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
-                    std::lock_guard<std::mutex> lk(im->statusMu);
-                    ++im->status.tcpStreamsOpened;
-                }
-
-                // 5. I/O dos streams TCP ativos
-                for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
-                    auto& st = it->second;
-                    bool drop = false;
-                    if (st.sock != INVALID_SOCKET && st.localConnecting && FD_ISSET(st.sock, &wfds)) {
-                        int err = 0;
-                        int errLen = sizeof(err);
-                        getsockopt(st.sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
-                        st.localConnecting = false;
-                        uint8_t ack[5]{};
-                        wr32(ack, st.streamId);
-                        ack[4] = (err == 0) ? 1 : 0;
-                        im->send_to_peer(st.peerSlot, direct_msg::TcpOpenAck, ack, sizeof(ack));
-                        if (err != 0) drop = true;
-                    }
-                    if (!drop && st.sock != INVALID_SOCKET && !st.localConnecting) {
-                        if (!st.localTxBuf.empty() && FD_ISSET(st.sock, &wfds)) {
-                            const int wn = send(st.sock, reinterpret_cast<const char*>(st.localTxBuf.data()),
-                                                static_cast<int>(st.localTxBuf.size()), 0);
-                            if (wn > 0) {
-                                st.localTxBuf.erase(st.localTxBuf.begin(), st.localTxBuf.begin() + wn);
-                                st.lastActivityMs = tickMs;
-                            } else if (wn < 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
-                                drop = true;
-                            }
-                        }
-                        if (!drop && !st.localReadEof && st.remoteReady &&
-                            (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow && FD_ISSET(st.sock, &rfds)) {
-                            uint8_t chunk[kTcpChunkSize]{};
-                            const int rn = recv(st.sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
-                            if (rn > 0) {
-                                const uint32_t seq = st.nextSendSeq++;
-                                Impl::PendingChunk pc;
-                                pc.data.assign(chunk, chunk + rn);
-                                pc.lastSentMs = tickMs;
-                                im->send_tcp_chunk(st, seq, pc.data);
-                                st.inFlight[seq] = std::move(pc);
-                                st.lastActivityMs = tickMs;
-                                std::lock_guard<std::mutex> lk(im->statusMu);
-                                im->status.tcpBytesRelayed += static_cast<uint64_t>(rn);
-                            } else if (rn == 0 || (rn < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
-                                st.localReadEof = true;
-                                if (!st.closeSent) {
-                                    st.closeSent = true;
-                                    im->send_tcp_close(st.peerSlot, st.streamId, st.nextSendSeq);
-                                }
-                            }
-                        }
-                    }
-                    if (!drop && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty()) {
-                        if (st.sock != INVALID_SOCKET) shutdown(st.sock, SD_SEND);
-                        if (st.localReadEof && st.inFlight.empty()) drop = true;
-                    }
-                    if (drop) {
-                        im->close_stream(st);
-                        it = im->tcpStreams.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-
-            // Retransmite blocos TCP sem ACK após 75ms e descarta streams ociosos
-            for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
-                auto& st = it->second;
-                bool dead = false;
-                for (auto& [seq, pc] : st.inFlight) {
-                    if (tickMs - pc.lastSentMs >= 75) {
-                        pc.lastSentMs = tickMs;
-                        ++pc.retries;
-                        if (pc.retries > 40) {
-                            dead = true;
-                            break;
-                        }
-                        im->send_tcp_chunk(st, seq, pc.data);
-                    }
-                }
-                if (dead || (st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
-                             tickMs - st.lastActivityMs > 4000)) {
-                    im->close_stream(st);
-                    it = im->tcpStreams.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-
-            im->sync_status_snapshot();
-        }
-    });
+    worker_ = std::thread([this]() { impl_->run_loop(stopFlag_); });
     return true;
 }
 
@@ -1912,69 +1818,16 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     if (impl->myClientNonce == 0) impl->myClientNonce = GetCurrentProcessId() ^ static_cast<uint32_t>(GetTickCount64());
     if (impl->myClientNonce == 0) impl->myClientNonce = 1;
 
-    // Faz bind dos sockets UDP externos dual-stack (portas efêmeras por padrão no Guest!)
-    impl->udp6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-    if (impl->udp6 != INVALID_SOCKET) {
-        DWORD v6only = 1;
-        setsockopt(impl->udp6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
-        disable_udp_connreset(impl->udp6);
-        sockaddr_in6 b6{};
-        b6.sin6_family = AF_INET6;
-        b6.sin6_port   = htons(0);
-        if (bind(impl->udp6, reinterpret_cast<const sockaddr*>(&b6), sizeof(b6)) == 0) {
-            sockaddr_in6 actual{};
-            int len = sizeof(actual);
-            if (getsockname(impl->udp6, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-                impl->boundV6Port = ntohs(actual.sin6_port);
-            }
-        } else {
-            closesocket(impl->udp6);
-            impl->udp6 = INVALID_SOCKET;
-        }
-    }
-
-    impl->udp4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (impl->udp4 != INVALID_SOCKET) {
-        disable_udp_connreset(impl->udp4);
-        sockaddr_in b4{};
-        b4.sin_family      = AF_INET;
-        b4.sin_addr.s_addr = htonl(INADDR_ANY);
-        b4.sin_port        = htons(0);
-        if (bind(impl->udp4, reinterpret_cast<const sockaddr*>(&b4), sizeof(b4)) == 0) {
-            sockaddr_in actual{};
-            int len = sizeof(actual);
-            if (getsockname(impl->udp4, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
-                impl->boundV4Port = ntohs(actual.sin_port);
-            }
-        } else {
-            closesocket(impl->udp4);
-            impl->udp4 = INVALID_SOCKET;
-        }
-    }
-
-    if (impl->udp6 == INVALID_SOCKET && impl->udp4 == INVALID_SOCKET) {
+    // Sockets UDP externos dual-stack (portas efêmeras no Guest)
+    if (!impl->open_outer_sockets(0)) {
         delete impl;
         WSACleanup();
         if (outErr) *outErr = "Não foi possível abrir os sockets UDP do DirectNet neste PC. Verifique o firewall e tente de novo.";
         return false;
     }
 
-    // Sonda os endpoints públicos do próprio Guest para ele já ter um código de retorno de hole punch SFP|... se precisar!
-    NatProbeResult probe;
-    if (localCfg.probeExternalNat) {
-        probe = DirectNat::probe_network(impl->udp6, impl->boundV6Port, impl->udp4, impl->boundV4Port, false);
-    } else {
-        probe.localLanIpv4   = "127.0.0.1";
-        probe.hasPublicIpv6  = (impl->udp6 != INVALID_SOCKET);
-        probe.publicIpv6     = "::1";
-        probe.publicIpv6Port = impl->boundV6Port;
-        probe.hasPublicIpv4  = (impl->udp4 != INVALID_SOCKET);
-        probe.publicIpv4     = "127.0.0.1";
-        probe.publicIpv4Port = impl->boundV4Port;
-    }
-
-    if (impl->udp6 != INVALID_SOCKET) set_nonblocking(impl->udp6);
-    if (impl->udp4 != INVALID_SOCKET) set_nonblocking(impl->udp4);
+    // Sonda os endpoints públicos do próprio Guest para ele já ter um código de retorno de hole punch SFP|... se precisar
+    const NatProbeResult probe = impl->probe(localCfg.probeExternalNat, false);
 
     // Monta a lista de candidatos do Host (disputa IPv6, IPv4 público e IPv4 da LAN ao mesmo tempo!)
     EndpointAddr ep{};
@@ -1994,7 +1847,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         return false;
     }
 
-    // Faz bind dos proxies locais do Host virtual do Guest em 127.10.0.1!
+    // Proxies locais do Host virtual do Guest em 127.10.0.1
     impl->ctrlSock     = bind_loopback_udp("127.0.0.1", 0, false, &impl->ctrlPort);
     impl->guestSteamTx = bind_loopback_udp("127.10.0.1", 0, true);
 
@@ -2003,7 +1856,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     impl->ensure_guest_udp_proxy("127.10.0.1", impl->cfg.photonMasterPort, impl->cfg.photonMasterPort, 0x00u);
     impl->ensure_guest_udp_proxy("127.10.0.1", impl->cfg.photonGamePort, impl->cfg.photonGamePort, 0x00u);
 
-    // Pré-registra forwarders TCP do Photon em 127.10.0.1 para os clientes TCP Photon do Guest conectarem sem atrito
+    // Encaminhadores TCP do Photon em 127.10.0.1 para os clientes TCP Photon do Guest conectarem sem atrito
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpNamePort,   1, impl->cfg.photonTcpNamePort, true);
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpMasterPort, 1, impl->cfg.photonTcpMasterPort, true);
     impl->ensure_tcp_forwarder("127.10.0.1", impl->cfg.photonTcpGamePort,   1, impl->cfg.photonTcpGamePort, true);
@@ -2042,223 +1895,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     stopFlag_.store(false);
     running_.store(true);
 
-    worker_ = std::thread([this]() {
-        auto* im = impl_;
-        while (!stopFlag_.load()) {
-            const uint64_t nowMs = GetTickCount64();
-
-            // Aplica as portas de jogo dinâmicas adicionadas durante a execução
-            {
-                std::lock_guard<std::mutex> lk(im->cmdMu);
-                for (uint16_t gp : im->pendingGamePorts) {
-                    im->ensure_guest_udp_proxy("127.10.0.1", gp, gp, 0x00u);
-                    if (im->cfg.bindLocalhostGameProxy) im->ensure_guest_udp_proxy("127.0.0.1", gp, gp, 0x00u);
-                    im->ensure_tcp_forwarder("127.10.0.1", gp, 1, gp, true);
-                }
-                im->pendingGamePorts.clear();
-            }
-
-            // Hole-punch até conectar, keepalive e detecção de Host perdido
-            im->periodic(nowMs);
-
-            fd_set rfds, wfds;
-            FD_ZERO(&rfds);
-            FD_ZERO(&wfds);
-            if (im->udp6     != INVALID_SOCKET) FD_SET(im->udp6,     &rfds);
-            if (im->udp4     != INVALID_SOCKET) FD_SET(im->udp4,     &rfds);
-            if (im->ctrlSock != INVALID_SOCKET) FD_SET(im->ctrlSock, &rfds);
-            for (auto& up : im->guestUdpProxies) FD_SET(up.sock, &rfds);
-            for (auto& tf : im->tcpForwarders)   FD_SET(tf.listenSock, &rfds);
-            for (auto& [sid, st] : im->tcpStreams) {
-                if (st.sock == INVALID_SOCKET) continue;
-                if (st.localConnecting) {
-                    FD_SET(st.sock, &wfds);
-                } else {
-                    if (!st.localReadEof && st.remoteReady && (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow) {
-                        FD_SET(st.sock, &rfds);
-                    }
-                    if (!st.localTxBuf.empty()) {
-                        FD_SET(st.sock, &wfds);
-                    }
-                }
-            }
-
-            const uint64_t waitMs = im->compute_wait_ms(nowMs);
-            timeval tv{};
-            tv.tv_sec  = static_cast<long>(waitMs / 1000);
-            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
-            const int ready = select(0, &rfds, &wfds, nullptr, &tv);
-            const uint64_t tickMs = GetTickCount64();
-
-            if (ready > 0) {
-                uint8_t rxBuf[4096]{};
-                if (im->udp6 != INVALID_SOCKET && FD_ISSET(im->udp6, &rfds)) {
-                    for (int iter = 0; iter < 32; ++iter) {
-                        EndpointAddr from{};
-                        from.isIpv6 = true;
-                        int flen = sizeof(from.v6);
-                        const int n = recvfrom(im->udp6, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
-                                               reinterpret_cast<sockaddr*>(&from.v6), &flen);
-                        if (n <= 0) break;
-                        im->handle_outer_packet(from, rxBuf, n, tickMs);
-                    }
-                }
-                if (im->udp4 != INVALID_SOCKET && FD_ISSET(im->udp4, &rfds)) {
-                    for (int iter = 0; iter < 32; ++iter) {
-                        EndpointAddr from{};
-                        from.isIpv6 = false;
-                        int flen = sizeof(from.v4);
-                        const int n = recvfrom(im->udp4, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
-                                               reinterpret_cast<sockaddr*>(&from.v4), &flen);
-                        if (n <= 0) break;
-                        im->handle_outer_packet(from, rxBuf, n, tickMs);
-                    }
-                }
-                if (im->ctrlSock != INVALID_SOCKET && FD_ISSET(im->ctrlSock, &rfds)) {
-                    im->handle_ctrl_rpc();
-                }
-
-                // Sockets UDP de proxy local do Guest -> criptografa e encaminha ao Host
-                for (size_t idx = 0; idx < im->guestUdpProxies.size(); ++idx) {
-                    auto& up = im->guestUdpProxies[idx];
-                    if (!FD_ISSET(up.sock, &rfds)) continue;
-                    sockaddr_in from{};
-                    int flen = sizeof(from);
-                    const int n = recvfrom(up.sock, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf) - 5, 0,
-                                           reinterpret_cast<sockaddr*>(&from), &flen);
-                    if (n <= 0) continue;
-                    const uint16_t srcPort = ntohs(from.sin_port);
-                    im->guestClientAddrBySrcPort[srcPort] = from;
-                    im->guestProxyIdxBySrcPort[srcPort]   = idx;
-
-                    std::vector<uint8_t> pkt(5 + static_cast<size_t>(n));
-                    wr16(pkt.data(), srcPort);
-                    wr16(pkt.data() + 2, up.remoteDstPort);
-                    pkt[4] = up.flags;
-                    std::memcpy(pkt.data() + 5, rxBuf, static_cast<size_t>(n));
-                    im->send_to_peer(1, direct_msg::UdpPacket, pkt.data(), pkt.size());
-                }
-
-                // Accepts do forwarder TCP local (streams TCP Guest -> Host!)
-                for (auto& tf : im->tcpForwarders) {
-                    if (!FD_ISSET(tf.listenSock, &rfds)) continue;
-                    SOCKET cli = accept(tf.listenSock, nullptr, nullptr);
-                    if (cli == INVALID_SOCKET) continue;
-                    auto pit = im->peers.find(tf.targetSlot);
-                    if (pit == im->peers.end() || !pit->second.connected) {
-                        closesocket(cli);  // Ninguém do outro lado ainda: recusa na hora em vez de pendurar
-                        continue;
-                    }
-                    set_nonblocking(cli);
-                    BOOL nodelay = TRUE;
-                    setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-
-                    const uint32_t sid = (im->nextStreamSeq++) & 0x7FFFFFFFu;
-                    Impl::TcpStream st{};
-                    st.streamId       = sid;
-                    st.peerSlot       = 1;
-                    st.sock           = cli;
-                    st.remoteReady    = false;
-                    st.lastActivityMs = tickMs;
-                    im->tcpStreams[stream_key(tf.targetSlot, sid)] = std::move(st);
-
-                    uint8_t openPkt[6]{};
-                    wr32(openPkt, sid);
-                    wr16(openPkt + 4, tf.remotePort);
-                    im->send_to_peer(1, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
-                    std::lock_guard<std::mutex> lk(im->statusMu);
-                    ++im->status.tcpStreamsOpened;
-                }
-
-                // I/O dos streams TCP ativos
-                for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
-                    auto& st = it->second;
-                    bool drop = false;
-                    if (st.sock != INVALID_SOCKET && st.localConnecting && FD_ISSET(st.sock, &wfds)) {
-                        int err = 0;
-                        int errLen = sizeof(err);
-                        getsockopt(st.sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
-                        st.localConnecting = false;
-                        uint8_t ack[5]{};
-                        wr32(ack, st.streamId);
-                        ack[4] = (err == 0) ? 1 : 0;
-                        im->send_to_peer(st.peerSlot, direct_msg::TcpOpenAck, ack, sizeof(ack));
-                        if (err != 0) drop = true;
-                    }
-                    if (!drop && st.sock != INVALID_SOCKET && !st.localConnecting) {
-                        if (!st.localTxBuf.empty() && FD_ISSET(st.sock, &wfds)) {
-                            const int wn = send(st.sock, reinterpret_cast<const char*>(st.localTxBuf.data()),
-                                                static_cast<int>(st.localTxBuf.size()), 0);
-                            if (wn > 0) {
-                                st.localTxBuf.erase(st.localTxBuf.begin(), st.localTxBuf.begin() + wn);
-                                st.lastActivityMs = tickMs;
-                            } else if (wn < 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
-                                drop = true;
-                            }
-                        }
-                        if (!drop && !st.localReadEof && st.remoteReady &&
-                            (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow && FD_ISSET(st.sock, &rfds)) {
-                            uint8_t chunk[kTcpChunkSize]{};
-                            const int rn = recv(st.sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
-                            if (rn > 0) {
-                                const uint32_t seq = st.nextSendSeq++;
-                                Impl::PendingChunk pc;
-                                pc.data.assign(chunk, chunk + rn);
-                                pc.lastSentMs = tickMs;
-                                im->send_tcp_chunk(st, seq, pc.data);
-                                st.inFlight[seq] = std::move(pc);
-                                st.lastActivityMs = tickMs;
-                                std::lock_guard<std::mutex> lk(im->statusMu);
-                                im->status.tcpBytesRelayed += static_cast<uint64_t>(rn);
-                            } else if (rn == 0 || (rn < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
-                                st.localReadEof = true;
-                                if (!st.closeSent) {
-                                    st.closeSent = true;
-                                    im->send_tcp_close(st.peerSlot, st.streamId, st.nextSendSeq);
-                                }
-                            }
-                        }
-                    }
-                    if (!drop && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty()) {
-                        if (st.sock != INVALID_SOCKET) shutdown(st.sock, SD_SEND);
-                        if (st.localReadEof && st.inFlight.empty()) drop = true;
-                    }
-                    if (drop) {
-                        im->close_stream(st);
-                        it = im->tcpStreams.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-
-            // Retransmite blocos TCP sem ACK após 75ms
-            for (auto it = im->tcpStreams.begin(); it != im->tcpStreams.end(); ) {
-                auto& st = it->second;
-                bool dead = false;
-                for (auto& [seq, pc] : st.inFlight) {
-                    if (tickMs - pc.lastSentMs >= 75) {
-                        pc.lastSentMs = tickMs;
-                        ++pc.retries;
-                        if (pc.retries > 40) {
-                            dead = true;
-                            break;
-                        }
-                        im->send_tcp_chunk(st, seq, pc.data);
-                    }
-                }
-                if (dead || (st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
-                             tickMs - st.lastActivityMs > 4000)) {
-                    im->close_stream(st);
-                    it = im->tcpStreams.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-
-            im->sync_status_snapshot();
-        }
-    });
+    worker_ = std::thread([this]() { impl_->run_loop(stopFlag_); });
     return true;
 }
 

@@ -7,6 +7,7 @@
 
 #include "core/diagnostics/logger.hpp"
 #include "core/network/lan_network.hpp"
+#include "core/network/net_util.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -150,39 +151,10 @@ enum class ServerRole : uint8_t {
     GameServer   = 2,
 };
 
-// true para loopback, redes privadas RFC 1918, CGNAT/Tailscale 100.64/10, link-local e as faixas de VPN de jogo
-// mais comuns (Radmin 26.x, Hamachi 25.x). Usado para recusar origens da internet pública.
-bool is_local_or_vpn_ipv4(const in_addr& a) {
-    const uint32_t ip = ntohl(a.s_addr);
-    const uint32_t b0 = (ip >> 24) & 0xFFu;
-    const uint32_t b1 = (ip >> 16) & 0xFFu;
-    if (b0 == 127u || b0 == 10u || b0 == 26u || b0 == 25u) return true;
-    if (b0 == 192u && b1 == 168u) return true;
-    if (b0 == 172u && b1 >= 16u && b1 <= 31u) return true;
-    if (b0 == 169u && b1 == 254u) return true;
-    if (b0 == 100u && b1 >= 64u && b1 <= 127u) return true;
-    return false;
-}
-
-uint16_t rd_be16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-uint32_t rd_be32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) |
-           (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) |
-           static_cast<uint32_t>(p[3]);
-}
-void wr_be16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>((v >> 8) & 0xFF);
-    p[1] = static_cast<uint8_t>(v & 0xFF);
-}
-void wr_be32(uint8_t* p, uint32_t v) {
-    p[0] = static_cast<uint8_t>((v >> 24) & 0xFF);
-    p[1] = static_cast<uint8_t>((v >> 16) & 0xFF);
-    p[2] = static_cast<uint8_t>((v >> 8) & 0xFF);
-    p[3] = static_cast<uint8_t>(v & 0xFF);
-}
+inline uint16_t rd_be16(const uint8_t* p) { return net::rd16(p); }
+inline uint32_t rd_be32(const uint8_t* p) { return net::rd32(p); }
+inline void wr_be16(uint8_t* p, uint16_t v) { net::wr16(p, v); }
+inline void wr_be32(uint8_t* p, uint32_t v) { net::wr32(p, v); }
 
 uint32_t photon_crc32(const uint8_t* buf, size_t len) {
     static uint32_t table[256]{};
@@ -433,7 +405,7 @@ struct PhotonLocalServer::Impl {
     // No modo Auto o servidor escuta em todas as interfaces, mas só atende loopback/LAN/VPN (nunca a internet pública)
     bool source_allowed(const sockaddr_in& from) const {
         if (cfg.bindScope != PhotonBindScope::Auto) return true;
-        return is_local_or_vpn_ipv4(from.sin_addr);
+        return net::is_local_or_vpn_ipv4(from.sin_addr);
     }
 
     size_t peer_limit() const {
@@ -1656,10 +1628,8 @@ struct PhotonLocalServer::Impl {
                 continue;
             }
 
-            u_long nb = 1;
-            ioctlsocket(c, FIONBIO, &nb);
-            BOOL nodelay = TRUE;
-            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+            net::set_nonblocking(c);
+            net::set_tcp_nodelay(c);
 
             const uint64_t epKey = (1ULL << 48) | endpoint_key(cliAddr);
             auto np = std::make_unique<PeerState>();
@@ -1817,58 +1787,21 @@ struct PhotonLocalServer::Impl {
 namespace {
 
 SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* outErr) {
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) {
-        if (outErr) *outErr = "Não foi possível criar o socket UDP " + std::to_string(port) + " do servidor Photon local.";
-        return INVALID_SOCKET;
-    }
-    BOOL reuse = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    // Desliga os erros ICMP de porta inalcançável WSAECONNRESET (10054) do Windows em sockets UDP não conectados
-    BOOL newBehavior = FALSE;
-    DWORD bytesRet = 0;
-    constexpr DWORD kSioUdpConnReset = _WSAIOW(IOC_VENDOR, 12);
-    WSAIoctl(s, kSioUdpConnReset, &newBehavior, sizeof(newBehavior), nullptr, 0, &bytesRet, nullptr, nullptr);
-
-    u_long nonBlock = 1;
-    ioctlsocket(s, FIONBIO, &nonBlock);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr);
-    addr.sin_port   = htons(port);
-    if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-        const int werr = WSAGetLastError();
-        closesocket(s);
-        if (outErr) {
-            *outErr = "Não foi possível abrir a porta UDP " + std::to_string(port) +
-                      " do servidor Photon local (erro WSA " + std::to_string(werr) +
-                      "). Feche o outro programa ou jogo que está usando essa porta e tente de novo.";
-        }
-        return INVALID_SOCKET;
+    net::UdpBindOptions opt;
+    opt.reuseAddr = true;
+    int werr = 0;
+    SOCKET s = net::bind_udp_v4(bindIp, port, opt, nullptr, &werr);
+    if (s == INVALID_SOCKET && outErr) {
+        *outErr = "Não foi possível abrir a porta UDP " + std::to_string(port) +
+                  " do servidor Photon local (erro WSA " + std::to_string(werr) +
+                  "). Feche o outro programa ou jogo que está usando essa porta e tente de novo.";
     }
     return s;
 }
 
 SOCKET bind_tcp_listen_socket(const std::string& bindIp, uint16_t port) {
     if (port == 0) return INVALID_SOCKET;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-
-    BOOL reuse = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    u_long nonBlock = 1;
-    ioctlsocket(s, FIONBIO, &nonBlock);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr);
-    addr.sin_port   = htons(port);
-    if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR || listen(s, SOMAXCONN) == SOCKET_ERROR) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    return s;
+    return net::bind_tcp_listener_v4(bindIp, port, SOMAXCONN);
 }
 
 }  // namespace

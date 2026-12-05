@@ -121,29 +121,35 @@ bool install_audio_route_hooks() {
     if (state().cfg.audioDeviceId[0] == L'\0') return true;
 
     bool ok = false;
+    // No Windows 10/11 o ole32!CoCreateInstance é só um encaminhamento para o combase!CoCreateInstance: o
+    // GetProcAddress devolve o MESMO endereço nos dois. Cria o hook uma vez só e trata MH_ERROR_ALREADY_CREATED
+    // como "já interceptado" (o detour do ole32 e o do combase fazem exatamente a mesma coisa).
+    auto hook_once = [&](void* addr, void* detour, void** orig) {
+        if (!addr) return;
+        const MH_STATUS st = MH_CreateHook(addr, detour, orig);
+        if (st == MH_OK || st == MH_ERROR_ALREADY_CREATED) ok = true;
+    };
+
+    void* ole32CoCreate = nullptr;
     HMODULE ole32 = GetModuleHandleW(L"ole32.dll");
     if (!ole32) ole32 = LoadLibraryW(L"ole32.dll");
     if (ole32) {
-        void* addr = reinterpret_cast<void*>(GetProcAddress(ole32, "CoCreateInstance"));
-        if (addr && MH_CreateHook(addr, reinterpret_cast<void*>(&Detour_CoCreateInstanceOle32),
-                                  reinterpret_cast<void**>(&g_origCoCreateInstanceOle32)) == MH_OK) {
-            ok = true;
-        }
+        ole32CoCreate = reinterpret_cast<void*>(GetProcAddress(ole32, "CoCreateInstance"));
+        hook_once(ole32CoCreate, reinterpret_cast<void*>(&Detour_CoCreateInstanceOle32),
+                  reinterpret_cast<void**>(&g_origCoCreateInstanceOle32));
     }
 
     HMODULE combase = GetModuleHandleW(L"combase.dll");
     if (!combase) combase = LoadLibraryW(L"combase.dll");
     if (combase) {
         void* addr = reinterpret_cast<void*>(GetProcAddress(combase, "CoCreateInstance"));
-        if (addr && MH_CreateHook(addr, reinterpret_cast<void*>(&Detour_CoCreateInstanceCombase),
-                                  reinterpret_cast<void**>(&g_origCoCreateInstanceCombase)) == MH_OK) {
-            ok = true;
+        if (addr && addr != ole32CoCreate) {
+            hook_once(addr, reinterpret_cast<void*>(&Detour_CoCreateInstanceCombase),
+                      reinterpret_cast<void**>(&g_origCoCreateInstanceCombase));
         }
         void* addrEx = reinterpret_cast<void*>(GetProcAddress(combase, "CoCreateInstanceEx"));
-        if (addrEx && MH_CreateHook(addrEx, reinterpret_cast<void*>(&Detour_CoCreateInstanceExCombase),
-                                    reinterpret_cast<void**>(&g_origCoCreateInstanceExCombase)) == MH_OK) {
-            ok = true;
-        }
+        hook_once(addrEx, reinterpret_cast<void*>(&Detour_CoCreateInstanceExCombase),
+                  reinterpret_cast<void**>(&g_origCoCreateInstanceExCombase));
     }
 
     if (ok) {

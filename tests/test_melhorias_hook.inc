@@ -319,6 +319,25 @@ void test_v4_mapped_sockets() {
     }
 }
 
+void test_ansi_codepage_conversion() {
+    SF_CHECK(logic::acp_to_wide("Software\\SplitForgeDummyVendor") == L"Software\\SplitForgeDummyVendor",
+             "ANSI (CP_ACP) -> UTF-16 conversion of ASCII registry path");
+    SF_CHECK(logic::wide_to_acp(L"SplitForge-P2") == "SplitForge-P2", "UTF-16 -> ANSI (CP_ACP) for GetUserNameA/GetComputerNameA");
+    SF_CHECK(logic::acp_to_wide(nullptr).empty() && logic::acp_to_wide("").empty(), "Empty/null ANSI strings convert to empty");
+
+    // "Configurações" com acento: o caminho *A precisa usar a página ANSI do sistema, igual ao Windows
+    const std::wstring accented = L"Configura\u00e7\u00f5es";
+    BOOL usedDefault = FALSE;
+    char acp[64]{};
+    const UINT cp = GetACP();
+    const int n = WideCharToMultiByte(CP_ACP, 0, accented.c_str(), -1, acp, sizeof(acp), nullptr,
+                                      (cp == CP_UTF8) ? nullptr : &usedDefault);
+    if (n > 0 && !usedDefault) {
+        SF_CHECK(logic::acp_to_wide(acp) == accented, "Accented ANSI registry/subkey name decoded with CP_ACP (not UTF-8)");
+        SF_CHECK(logic::wide_to_acp(accented) == std::string(acp), "Accented name encoded back with CP_ACP");
+    }
+}
+
 void test_telemetry_batching() {
     volatile LONG shared = 0;
     sf::hook::BatchedCounter c;
@@ -350,5 +369,6 @@ void test_melhorias_hook(const fs::path& tempRoot) {
     test_isolated_names();
     test_main_hwnd_eval_rate_limit();
     test_v4_mapped_sockets();
+    test_ansi_codepage_conversion();
     test_telemetry_batching();
 }

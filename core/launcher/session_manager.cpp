@@ -881,13 +881,8 @@ void SessionManager::tick() {
             const bool isTopmost = (GetWindowLongPtrW(mw.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
             const bool needTopmostFix = (!hostFocused && topmostActive_ && !isTopmost);
             if (GetWindowRect(mw.hwnd, &r)) {
-                const int w = r.right - r.left;
-                const int h = r.bottom - r.top;
-                const bool drifted =
-                    std::abs(r.left - mw.targetRect.x) > 4 ||
-                    std::abs(r.top - mw.targetRect.y) > 4 ||
-                    std::abs(w - mw.targetRect.width) > 4 ||
-                    std::abs(h - mw.targetRect.height) > 4;
+                // Mesma regra (e tolerância) do guardião de janelas
+                const bool drifted = WindowManager::rect_drifted(r, mw.targetRect);
                 if (drifted || needTopmostFix) {
                     WindowManager::apply_window_layout(mw.hwnd, mw.targetRect, mw.stripBorders, topmostActive_ && !hostFocused);
                     anyRepositioned = true;
