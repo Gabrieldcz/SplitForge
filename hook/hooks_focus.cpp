@@ -101,6 +101,10 @@ LRESULT CALLBACK SplitForge_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         LeaveCriticalSection(&g_wpLock);
     }
 
+    if (msg == WM_INPUT_DEVICE_CHANGE) {
+        notify_raw_input_device_change();
+    }
+
     if (is_active()) {
         if (has_flag(sf::HookFlag_FakeFocus)) {
             switch (msg) {
@@ -221,6 +225,9 @@ bool is_topmost_requested() {
 
 void filter_message(LPMSG lpMsg) {
     if (!lpMsg || !is_active()) return;
+    if (lpMsg->message == WM_INPUT_DEVICE_CHANGE) {
+        notify_raw_input_device_change();
+    }
     if (lpMsg->hwnd) {
         capture_main_hwnd_if_valid(lpMsg->hwnd);
     }

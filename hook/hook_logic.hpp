@@ -73,6 +73,81 @@ UINT filter_raw_input_buffer(RAWINPUT* pData, UINT count, size_t capacityBytes, 
 }
 
 // ============================================================================
+// Cache de classificação de dispositivos RawInput (época de hot-plug + validade + substituição em anel)
+// ============================================================================
+template <size_t N>
+struct HandleClassCache {
+    struct Entry {
+        HANDLE    hDevice = nullptr;
+        int       cls     = 0;
+        uint32_t  epoch   = 0;
+        ULONGLONG tick    = 0;
+    };
+    Entry  entries[N]{};
+    size_t used = 0;
+    size_t next = 0;  // próxima posição a ser substituída quando o cache estiver cheio
+
+    // Só acerta se a entrada é da época atual (nenhum hot-plug desde então) e ainda está dentro da validade (ttlMs)
+    bool lookup(HANDLE h, uint32_t epoch, ULONGLONG now, ULONGLONG ttlMs, int& outCls) const {
+        for (size_t i = 0; i < used; ++i) {
+            const Entry& e = entries[i];
+            if (e.hDevice == h) {
+                if (e.epoch != epoch || now - e.tick > ttlMs) return false;
+                outCls = e.cls;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void store(HANDLE h, int cls, uint32_t epoch, ULONGLONG now) {
+        for (size_t i = 0; i < used; ++i) {
+            if (entries[i].hDevice == h) {
+                entries[i] = {h, cls, epoch, now};
+                return;
+            }
+        }
+        // Reaproveita entradas de épocas antigas antes de expulsar uma válida
+        for (size_t i = 0; i < used; ++i) {
+            if (entries[i].epoch != epoch) {
+                entries[i] = {h, cls, epoch, now};
+                return;
+            }
+        }
+        if (used < N) {
+            entries[used++] = {h, cls, epoch, now};
+            return;
+        }
+        entries[next] = {h, cls, epoch, now};
+        next = (next + 1) % N;
+    }
+
+    void clear() {
+        used = 0;
+        next = 0;
+    }
+};
+
+// Leitura consistente de dados que o host reescreve ao vivo protegidos por um contador de sequência
+// (mesmo esquema do rectSeq/hidConfigSeq: ímpar = escrita em andamento, par = estável).
+// copy() copia os dados; a cópia só vale se o seq era par e não mudou durante ela. Retorna o seq usado ou -1.
+template <typename Copy>
+LONG seqlock_read(const volatile LONG* seq, int maxAttempts, Copy&& copy) {
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        const LONG s1 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+        if ((s1 & 1) != 0) {
+            YieldProcessor();
+            continue;
+        }
+        copy();
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);  // as cópias terminam antes de reler o seq
+        const LONG s2 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) return s1;
+    }
+    return -1;
+}
+
+// ============================================================================
 // Saved Games: pasta "Saved Games" dentro do _profile do jogador
 // ============================================================================
 inline bool ends_with_ci(std::wstring_view s, std::wstring_view suffix) {

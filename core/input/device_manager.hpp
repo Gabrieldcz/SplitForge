@@ -24,7 +24,10 @@ struct HidGamepadInfo {
     std::string  productName;     // Nome USB/HID amigável (ex.: "GameSir ..." ou "8BitDo ...")
     uint16_t     vid           = 0;
     uint16_t     pid           = 0;
-    int          igIndex       = -1;  // Dica IG_00..IG_03 extraída, se existir
+    // Número IG_xx do caminho de um controle XInput. ATENÇÃO: NÃO é o índice do XInput (0..3); é só uma dica de
+    // interface do driver. Nunca use para deduzir qual slot de XInput pertence a qual jogador.
+    int          igIndex       = -1;
+    std::wstring serial;          // Número de série HID (pode vir vazio em muitos controles)
     bool         activeNow     = false;
     uint64_t     lastInputTick = 0;
 };
@@ -48,6 +51,12 @@ public:
 
     // Extrai o devicePath normalizado em minúsculas de um LPARAM de WM_INPUT recebido (retorna vazio se não for gamepad HID)
     static std::wstring extract_hid_gamepad_path_from_wm_input(LPARAM lParam);
+
+    // Lê o número de série HID do dispositivo (vazio se o controle não expõe)
+    static std::wstring query_hid_serial(const std::wstring& devicePath);
+
+    // Assinatura barata da lista de dispositivos RawInput (muda quando algo é conectado/desconectado)
+    static uint64_t raw_device_list_signature();
 
     // Lista os endpoints de saída de áudio ativos do Windows via WASAPI COM (somente leitura)
     std::vector<AudioOutputDevice> enumerate_audio_outputs() const;

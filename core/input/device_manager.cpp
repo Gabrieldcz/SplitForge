@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 namespace sf {
 
@@ -25,6 +26,7 @@ const PROPERTYKEY kPkeyDeviceFriendlyName = {
     {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
 
 using HidD_GetProductStringFn      = BOOLEAN(WINAPI*)(HANDLE, PVOID, ULONG);
+using HidD_GetSerialNumberStringFn = BOOLEAN(WINAPI*)(HANDLE, PVOID, ULONG);
 using HidD_GetManufacturerStringFn = BOOLEAN(WINAPI*)(HANDLE, PVOID, ULONG);
 
 std::string query_hid_friendly_name(const std::wstring& devicePath, uint16_t vid, uint16_t pid) {
@@ -83,6 +85,7 @@ std::string query_hid_friendly_name(const std::wstring& devicePath, uint16_t vid
     return prod;
 }
 
+// Extrai o número IG_xx do caminho (dica de interface do driver XInput; NÃO é o índice 0..3 do XInput)
 int parse_ig_index(const std::wstring& lowerPath) {
     const size_t pos = lowerPath.find(L"&ig_");
     if (pos == std::wstring::npos || pos + 6 > lowerPath.size()) return -1;
@@ -189,17 +192,53 @@ std::vector<HidGamepadInfo> DeviceManager::enumerate_hid_gamepads() const {
         gp.pid         = pid;
         gp.igIndex     = parse_ig_index(lowerPath);
         gp.productName = query_hid_friendly_name(lowerPath, vid, pid);
+        gp.serial      = query_hid_serial(lowerPath);
         list.push_back(std::move(gp));
     }
 
-    // Ordena de forma determinística pelo índice IG_xx quando houver, para que IG_00 venha antes de IG_01
+    // Ordem determinística por VID/PID e caminho. O IG_xx não é usado: ele não corresponde ao índice do XInput.
     std::stable_sort(list.begin(), list.end(), [](const HidGamepadInfo& a, const HidGamepadInfo& b) {
-        const int ia = (a.igIndex >= 0) ? a.igIndex : 99;
-        const int ib = (b.igIndex >= 0) ? b.igIndex : 99;
-        if (ia != ib) return ia < ib;
+        if (a.vid != b.vid) return a.vid < b.vid;
+        if (a.pid != b.pid) return a.pid < b.pid;
         return a.devicePath < b.devicePath;
     });
     return list;
+}
+
+std::wstring DeviceManager::query_hid_serial(const std::wstring& devicePath) {
+    static HMODULE hidMod = LoadLibraryW(L"hid.dll");
+    static auto fnSerial = hidMod ? reinterpret_cast<HidD_GetSerialNumberStringFn>(
+        reinterpret_cast<void*>(GetProcAddress(hidMod, "HidD_GetSerialNumberString"))) : nullptr;
+    if (!fnSerial || devicePath.empty()) return {};
+    HANDLE h = CreateFileW(devicePath.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    wchar_t buf[128]{};
+    std::wstring out;
+    if (fnSerial(h, buf, sizeof(buf) - sizeof(wchar_t))) {
+        out = buf;
+        while (!out.empty() && (out.back() == L' ' || out.back() == L'\0')) out.pop_back();
+    }
+    CloseHandle(h);
+    return out;
+}
+
+uint64_t DeviceManager::raw_device_list_signature() {
+    UINT count = 0;
+    if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0) return 0;
+    std::vector<RAWINPUTDEVICELIST> devs(count);
+    if (count > 0 && GetRawInputDeviceList(devs.data(), &count, sizeof(RAWINPUTDEVICELIST)) == static_cast<UINT>(-1)) {
+        return 0;
+    }
+    // FNV-1a sobre os handles (os handles mudam quando um dispositivo reconecta)
+    uint64_t h = 1469598103934665603ULL ^ count;
+    for (UINT i = 0; i < count; ++i) {
+        const uint64_t v = reinterpret_cast<uintptr_t>(devs[i].hDevice) ^ (static_cast<uint64_t>(devs[i].dwType) << 56);
+        for (int b = 0; b < 8; ++b) {
+            h ^= (v >> (b * 8)) & 0xFFu;
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
 }
 
 bool DeviceManager::register_host_raw_input(HWND hostHwnd) {

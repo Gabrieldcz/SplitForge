@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -247,15 +248,29 @@ GetRawInputDataFn         g_origGetRawInputData         = nullptr;
 GetRawInputBufferFn       g_origGetRawInputBuffer       = nullptr;
 CreateFileWFn             g_origCreateFileW             = nullptr;
 
-std::wstring g_allowedHidLower;
-std::wstring g_spoofedIg00PathLower;
-
-struct HandleClassEntry {
-    HANDLE hDevice = nullptr;
-    int    cls     = 0;  // 0 = não é gamepad (permitir), 1 = gamepad permitido, -1 = gamepad bloqueado
+// Configuração de HID do jogador (allowedHidPath / VID / PID / blockedHidPaths). Começa com a cópia do início
+// (state().cfg) e é recarregada ao vivo da memória compartilhada quando o host muda o hidConfigSeq (controle
+// reconectado). Instantâneo imutável trocado sob SRWLOCK: quem está no meio de uma chamada fica com o antigo.
+struct HidConfigSnapshot {
+    uint16_t                  vid = 0;
+    uint16_t                  pid = 0;
+    std::wstring              allowedLower;       // caminho HID normalizado do controle do jogador
+    std::wstring              spoofedIg00Lower;   // mesmo caminho com &ig_00 (spoof do slot 0)
+    std::vector<std::wstring> blockedLower;       // caminhos HID normalizados dos controles dos outros jogadores
 };
-HandleClassEntry g_handleCache[64]{};
-size_t           g_handleCacheCount = 0;
+
+SRWLOCK                                  g_hidCfgLock = SRWLOCK_INIT;
+std::shared_ptr<const HidConfigSnapshot> g_hidCfg;
+std::atomic<LONG>                        g_hidCfgSeenSeq{-1};  // último hidConfigSeq (par) aplicado
+std::atomic<bool>                        g_hidCfgReloading{false};
+
+// Cache de classificação por handle: 0 = não é gamepad (permitir), 1 = gamepad permitido, -1 = gamepad bloqueado.
+// Invalida em hot-plug (época nova quando a lista de dispositivos muda ou chega WM_INPUT_DEVICE_CHANGE), expira em
+// 10 s (o Windows pode reaproveitar o HANDLE de um controle desconectado) e usa substituição em anel quando enche.
+logic::HandleClassCache<64> g_handleCache{};
+std::atomic<uint32_t>       g_rawDeviceEpoch{1};
+std::atomic<UINT>           g_lastRawDeviceCount{0};
+constexpr ULONGLONG         kHandleCacheTtlMs = 10000;
 
 std::wstring rewrite_ig_to_00(const std::wstring& lowerPath) {
     std::wstring out = lowerPath;
@@ -299,13 +314,85 @@ bool hid_paths_equal(const std::wstring& a, const std::wstring& b) {
     return !pa.empty() && pa == pb;
 }
 
-bool path_matches_blocked_hid(const std::wstring& rawLowerPath) {
-    const std::wstring normPath = normalize_hid_path_lower(rawLowerPath);
-    const auto& cfg = state().cfg;
-    const uint32_t count = std::min<uint32_t>(cfg.blockedHidCount, static_cast<uint32_t>(sf::kMaxBlockedHids));
+std::shared_ptr<const HidConfigSnapshot> make_hid_snapshot(uint16_t vid, uint16_t pid, const wchar_t* allowedPath,
+                                                           uint32_t blockedCount, const wchar_t (*blockedPaths)[sf::kMaxHidPathBuf]) {
+    auto snap = std::make_shared<HidConfigSnapshot>();
+    snap->vid = vid;
+    snap->pid = pid;
+    snap->allowedLower = normalize_hid_path_lower(std::wstring_view(allowedPath, wcsnlen(allowedPath, sf::kMaxHidPathBuf)));
+    if (!snap->allowedLower.empty() && state().cfg.assignedXInputSlot > 0) {
+        snap->spoofedIg00Lower = rewrite_ig_to_00(snap->allowedLower);
+    }
+    const uint32_t count = std::min<uint32_t>(blockedCount, static_cast<uint32_t>(sf::kMaxBlockedHids));
     for (uint32_t i = 0; i < count; ++i) {
-        if (cfg.blockedHidPaths[i][0] == L'\0') continue;
-        const std::wstring blk = normalize_hid_path_lower(cfg.blockedHidPaths[i]);
+        const size_t len = wcsnlen(blockedPaths[i], sf::kMaxHidPathBuf);
+        if (len == 0) continue;
+        snap->blockedLower.push_back(normalize_hid_path_lower(std::wstring_view(blockedPaths[i], len)));
+    }
+    return snap;
+}
+
+void publish_hid_snapshot(std::shared_ptr<const HidConfigSnapshot> snap) {
+    AcquireSRWLockExclusive(&g_hidCfgLock);
+    g_hidCfg.swap(snap);
+    ReleaseSRWLockExclusive(&g_hidCfgLock);
+    // snap (o antigo) é liberado aqui, fora do lock
+}
+
+// Recarrega allowedHidPath/VID/PID/blockedHidPaths da memória compartilhada quando o host muda o hidConfigSeq.
+// Leitura consistente estilo seqlock: só aceita a cópia se o seq era par e não mudou durante a cópia.
+void maybe_reload_hid_config() {
+    HookConfig* sh = state().sharedCfg;
+    if (!sh) return;
+    const LONG seqNow = load_acquire(&sh->hidConfigSeq);
+    if ((seqNow & 1) != 0 || seqNow == g_hidCfgSeenSeq.load(std::memory_order_acquire)) return;
+    if (g_hidCfgReloading.exchange(true, std::memory_order_acq_rel)) return;  // outra thread já está recarregando
+
+    // Cópia no heap (16 caminhos de 260 wchar = ~8 KB), fora de qualquer lock
+    struct RawHidCfg {
+        uint16_t vid, pid;
+        uint32_t blockedCount;
+        wchar_t  allowed[sf::kMaxHidPathBuf];
+        wchar_t  blocked[sf::kMaxBlockedHids][sf::kMaxHidPathBuf];
+    };
+    auto raw = std::make_unique<RawHidCfg>();
+    const LONG seqUsed = logic::seqlock_read(&sh->hidConfigSeq, 8, [&] {
+        raw->vid          = sh->allowedVid;
+        raw->pid          = sh->allowedPid;
+        raw->blockedCount = sh->blockedHidCount;
+        std::memcpy(raw->allowed, sh->allowedHidPath, sizeof(raw->allowed));
+        std::memcpy(raw->blocked, sh->blockedHidPaths, sizeof(raw->blocked));
+    });
+    const bool ok = (seqUsed >= 0);
+    if (ok) {
+        raw->allowed[sf::kMaxHidPathBuf - 1] = L'\0';
+        publish_hid_snapshot(make_hid_snapshot(raw->vid, raw->pid, raw->allowed, raw->blockedCount, raw->blocked));
+        g_hidCfgSeenSeq.store(seqUsed, std::memory_order_release);
+        // Classificações em cache (RawInput/WinMM) foram feitas com a lista antiga
+        notify_raw_input_device_change();
+        hook_log("HID config reloaded live (seq %ld): VID %04X PID %04X, %u blocked HID path(s).",
+                 static_cast<long>(seqUsed), static_cast<unsigned>(raw->vid), static_cast<unsigned>(raw->pid),
+                 static_cast<unsigned>(std::min<uint32_t>(raw->blockedCount, static_cast<uint32_t>(sf::kMaxBlockedHids))));
+    }
+    g_hidCfgReloading.store(false, std::memory_order_release);
+}
+
+// Instantâneo atual da configuração de HID (confere antes se o host publicou uma nova)
+std::shared_ptr<const HidConfigSnapshot> hid_config() {
+    maybe_reload_hid_config();
+    AcquireSRWLockShared(&g_hidCfgLock);
+    std::shared_ptr<const HidConfigSnapshot> snap = g_hidCfg;
+    ReleaseSRWLockShared(&g_hidCfgLock);
+    if (!snap) {
+        static const HidConfigSnapshot kEmpty{};
+        return std::shared_ptr<const HidConfigSnapshot>(std::shared_ptr<const HidConfigSnapshot>(), &kEmpty);
+    }
+    return snap;
+}
+
+bool path_matches_blocked_hid(const HidConfigSnapshot& hid, const std::wstring& rawLowerPath) {
+    const std::wstring normPath = normalize_hid_path_lower(rawLowerPath);
+    for (const std::wstring& blk : hid.blockedLower) {
         if (hid_paths_equal(normPath, blk)) return true;
     }
     return false;
@@ -314,15 +401,15 @@ bool path_matches_blocked_hid(const std::wstring& rawLowerPath) {
 int classify_raw_hid_handle(HANDLE hDevice) {
     if (!hDevice || !g_origGetRawInputDeviceInfoW) return 0;
 
-    EnterCriticalSection(&g_xiLock);
-    for (size_t i = 0; i < g_handleCacheCount; ++i) {
-        if (g_handleCache[i].hDevice == hDevice) {
-            const int c = g_handleCache[i].cls;
-            LeaveCriticalSection(&g_xiLock);
-            return c;
-        }
+    const auto hid = hid_config();  // pode subir a época do cache se o host mudou a configuração de HID
+    const uint32_t epoch = g_rawDeviceEpoch.load(std::memory_order_acquire);
+    {
+        int cached = 0;
+        EnterCriticalSection(&g_xiLock);
+        const bool hit = g_handleCache.lookup(hDevice, epoch, GetTickCount64(), kHandleCacheTtlMs, cached);
+        LeaveCriticalSection(&g_xiLock);
+        if (hit) return cached;
     }
-    LeaveCriticalSection(&g_xiLock);
 
     int cls = 0;
     RID_DEVICE_INFO info{};
@@ -345,10 +432,10 @@ int classify_raw_hid_handle(HANDLE hDevice) {
                 }
             }
             if (!lowerPath.empty()) {
-                if (path_matches_blocked_hid(lowerPath)) {
+                if (path_matches_blocked_hid(*hid, lowerPath)) {
                     cls = -1;
-                } else if (!g_allowedHidLower.empty()) {
-                    cls = hid_paths_equal(lowerPath, g_allowedHidLower) ? 1 : -1;
+                } else if (!hid->allowedLower.empty()) {
+                    cls = hid_paths_equal(lowerPath, hid->allowedLower) ? 1 : -1;
                 } else {
                     cls = 1;
                 }
@@ -357,9 +444,7 @@ int classify_raw_hid_handle(HANDLE hDevice) {
     }
 
     EnterCriticalSection(&g_xiLock);
-    if (g_handleCacheCount < 64) {
-        g_handleCache[g_handleCacheCount++] = {hDevice, cls};
-    }
+    g_handleCache.store(hDevice, cls, epoch, GetTickCount64());
     LeaveCriticalSection(&g_xiLock);
     return cls;
 }
@@ -369,6 +454,10 @@ UINT WINAPI Detour_GetRawInputDeviceList(PRAWINPUTDEVICELIST pList, PUINT puiNum
     const UINT rc = g_origGetRawInputDeviceList(pList, puiNumDevices, cbSize);
     if (!is_active() || !has_flag(sf::HookFlag_RawInputFilter) || rc == static_cast<UINT>(-1) || pList == nullptr) {
         return rc;
+    }
+    // Lista com outro tamanho = controle conectado/desconectado -> nova época do cache de classificação
+    if (g_lastRawDeviceCount.exchange(rc) != rc) {
+        notify_raw_input_device_change();
     }
 
     UINT writeIdx = 0;
@@ -501,15 +590,16 @@ HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWOR
         (lpFileName[6] == L'd' || lpFileName[6] == L'D') &&
         lpFileName[7] == L'#') {
         const std::wstring lower = normalize_hid_path_lower(lpFileName);
-        if (path_matches_blocked_hid(lower)) {
+        const auto hid = hid_config();
+        if (path_matches_blocked_hid(*hid, lower)) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->rawInputDroppedCount);
             SetLastError(ERROR_ACCESS_DENIED);
             return INVALID_HANDLE_VALUE;
         }
         // Desfaz o spoof do IG_00 de volta ao caminho HID real do jogador se a engine tentar abrir o nome falsificado
-        if (!g_spoofedIg00PathLower.empty() && !g_allowedHidLower.empty() &&
-            hid_paths_equal(lower, g_spoofedIg00PathLower) && !hid_paths_equal(lower, g_allowedHidLower)) {
-            return g_origCreateFileW(g_allowedHidLower.c_str(), dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate);
+        if (!hid->spoofedIg00Lower.empty() && !hid->allowedLower.empty() &&
+            hid_paths_equal(lower, hid->spoofedIg00Lower) && !hid_paths_equal(lower, hid->allowedLower)) {
+            return g_origCreateFileW(hid->allowedLower.c_str(), dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate);
         }
     }
     return g_origCreateFileW ? g_origCreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTemplate)
@@ -560,7 +650,8 @@ BOOL CALLBACK Detour_DiEnumFilterCbW(const MinimalDiDeviceInstanceW* inst, LPVOI
         }
         const uint16_t vid = LOWORD(inst->guidProduct.Data1);
         const uint16_t pid = HIWORD(inst->guidProduct.Data1);
-        if (state().cfg.allowedVid != 0 && (vid != state().cfg.allowedVid || pid != state().cfg.allowedPid)) {
+        const auto hid = hid_config();
+        if (hid->vid != 0 && (vid != hid->vid || pid != hid->pid)) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
             return 1;  // Pula o controle de outro jogador
         }
@@ -611,7 +702,7 @@ HRESULT STDMETHODCALLTYPE Detour_Di8CreateDeviceW(void* self, REFGUID rguid, voi
             const GUID* kDipropGuidAndPath = reinterpret_cast<const GUID*>(static_cast<uintptr_t>(12));
             if (SUCCEEDED(getPropFn(*ppDev, kDipropGuidAndPath, &prop.diph)) && prop.wszPath[0] != L'\0') {
                 const std::wstring normPath = normalize_hid_path_lower(prop.wszPath);
-                if (path_matches_blocked_hid(normPath)) {
+                if (path_matches_blocked_hid(*hid_config(), normPath)) {
                     auto relFn = reinterpret_cast<DiDevReleaseFn>(vt[2]);
                     relFn(*ppDev);
                     *ppDev = nullptr;
@@ -796,6 +887,11 @@ HMODULE WINAPI Detour_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD 
 
 }  // namespace
 
+void notify_raw_input_device_change() {
+    // Nova época: todas as classificações em cache ficam inválidas (handle reaproveitado / controle trocado)
+    g_rawDeviceEpoch.fetch_add(1, std::memory_order_acq_rel);
+}
+
 bool install_xinput_and_input_hooks() {
     g_loadLibTls.init();
     if (!g_xiLockInit) {
@@ -803,9 +899,15 @@ bool install_xinput_and_input_hooks() {
         g_xiLockInit = true;
     }
 
-    g_allowedHidLower = normalize_hid_path_lower(state().cfg.allowedHidPath);
-    if (!g_allowedHidLower.empty() && state().cfg.assignedXInputSlot > 0) {
-        g_spoofedIg00PathLower = rewrite_ig_to_00(g_allowedHidLower);
+    {
+        const auto& cfg = state().cfg;
+        publish_hid_snapshot(make_hid_snapshot(cfg.allowedVid, cfg.allowedPid, cfg.allowedHidPath,
+                                               cfg.blockedHidCount, cfg.blockedHidPaths));
+        // A cópia do início já corresponde ao hidConfigSeq atual (se estável); mudanças depois disso são recarregadas
+        if (state().sharedCfg) {
+            const LONG seq = load_acquire(&state().sharedCfg->hidConfigSeq);
+            if ((seq & 1) == 0) g_hidCfgSeenSeq.store(seq, std::memory_order_release);
+        }
     }
 
     // 1. DLLs de XInput já carregadas + observador de carregamento dinâmico
@@ -878,7 +980,9 @@ bool install_xinput_and_input_hooks() {
             }
         }
 
-        if (has_flag(sf::HookFlag_RawInputFilter) && (state().cfg.blockedHidCount > 0 || !g_spoofedIg00PathLower.empty())) {
+        // Instalado sempre que o filtro está ligado: a lista de HIDs bloqueados pode ganhar caminhos ao vivo
+        // (controle reconectado), e o desvio é barato para caminhos que não são \\?\hid#
+        if (has_flag(sf::HookFlag_RawInputFilter)) {
             void* cfAddr = kb ? reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW")) : nullptr;
             if (!cfAddr) {
                 HMODULE k32 = GetModuleHandleW(L"kernel32.dll");

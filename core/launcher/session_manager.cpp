@@ -314,13 +314,15 @@ bool SessionManager::start_session(const GameEntry& game,
     const bool doSimultaneous = settings.simultaneousLaunch || (profile.launchDelayMs <= 0);
     const std::wstring profileIdW = sanitize_profile_id_w(profile.id.empty() ? game.id : profile.id);
 
-    // Fase 0: pré-atribui de forma determinística controles HID únicos entre os jogadores (sem disputa de lock)
+    // Fase 0: usa SÓ o controle HID atribuído a cada jogador. O IG_xx do caminho NÃO é o índice do XInput,
+    // então nunca deduzimos o controle por ele; faltando atribuição, avisa no log em vez de chutar.
     struct PreparedSlot {
         PlayerSlotConfig     slot;
         uint64_t             steamId = 0;
         std::wstring         allowedHidLower;
         uint16_t             allowedVid = 0;
         uint16_t             allowedPid = 0;
+        std::wstring         allowedSerial;
         InstanceWorkspace    workspace;
         SteamEmuDeployResult emuDeploy;
         std::vector<wchar_t> childEnvBlock;
@@ -350,47 +352,31 @@ bool SessionManager::start_session(const GameEntry& game,
         ps.allowedPid      = ps.slot.hidPid;
 
         if (is_gamepad_input_slot(ps.slot.xinputSlot)) {
-            const bool alreadyClaimed = !ps.allowedHidLower.empty() && claimedHidPaths.count(ps.allowedHidLower) > 0;
-            if ((ps.allowedHidLower.empty() || alreadyClaimed) && !allConnectedGamepads.empty()) {
-                const HidGamepadInfo* pick = nullptr;
-                if (ps.slot.xinputSlot >= 0) {
-                    for (const auto& gp : allConnectedGamepads) {
-                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
-                        if (claimedHidPaths.count(gpLow) == 0 && gp.igIndex == ps.slot.xinputSlot) {
-                            pick = &gp;
-                            break;
-                        }
-                    }
-                } else {
-                    // Slot só HID/DirectInput (P5..P12): prefere primeiro gamepads HID/DInput que não sejam XInput
-                    for (const auto& gp : allConnectedGamepads) {
-                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
-                        if (claimedHidPaths.count(gpLow) == 0 && gp.igIndex < 0) {
-                            pick = &gp;
-                            break;
-                        }
-                    }
-                }
-                if (!pick) {
-                    for (const auto& gp : allConnectedGamepads) {
-                        const std::wstring gpLow = to_lower_wide(gp.devicePath);
-                        if (claimedHidPaths.count(gpLow) == 0) {
-                            pick = &gp;
-                            break;
-                        }
+            if (ps.allowedHidLower.empty()) {
+                Logger::instance().warn("Session", ps.slot.nickname + " has no gamepad assigned: only the XInput slot " +
+                                                   std::to_string(ps.slot.xinputSlot) +
+                                                   " remap applies and every HID/RawInput gamepad stays hidden from this player.");
+            } else if (claimedHidPaths.count(ps.allowedHidLower) > 0) {
+                Logger::instance().warn("Session", "Gamepad of " + ps.slot.nickname +
+                                                   " is already assigned to another player; ignoring the duplicate assignment.");
+                ps.allowedHidLower.clear();
+                ps.allowedVid = 0;
+                ps.allowedPid = 0;
+            } else {
+                bool connected = false;
+                for (const auto& gp : allConnectedGamepads) {
+                    if (to_lower_wide(gp.devicePath) == ps.allowedHidLower) {
+                        connected = true;
+                        ps.allowedSerial = gp.serial;
+                        if (ps.allowedVid == 0) ps.allowedVid = gp.vid;
+                        if (ps.allowedPid == 0) ps.allowedPid = gp.pid;
+                        break;
                     }
                 }
-                if (pick) {
-                    if (alreadyClaimed) {
-                        Logger::instance().warn("Session", "Auto-reassigned duplicate HID gamepad for " +
-                                                           ps.slot.nickname + " to " + pick->productName);
-                    }
-                    ps.allowedHidLower = to_lower_wide(pick->devicePath);
-                    ps.allowedVid      = pick->vid;
-                    ps.allowedPid      = pick->pid;
+                if (!connected) {
+                    Logger::instance().warn("Session", "Assigned gamepad of " + ps.slot.nickname +
+                                                       " is not connected right now; it will be picked up again if it reconnects.");
                 }
-            }
-            if (!ps.allowedHidLower.empty()) {
                 claimedHidPaths.insert(ps.allowedHidLower);
             }
         }
@@ -1241,6 +1227,8 @@ void SessionManager::rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& 
         }
         for (HookConfig* cfg : cfgs) {
             const bool gamepadSlot = is_gamepad_input_slot(inst.slot.xinputSlot);
+            // Seqlock: ímpar = escrita em andamento; a DLL só relê quando o valor volta a ser par.
+            InterlockedIncrement(&cfg->hidConfigSeq);
             safe_wcscpy(cfg->allowedHidPath, kMaxHidPathBuf, gamepadSlot ? inst.allowedHidLower : std::wstring());
             cfg->allowedVid = inst.allowedVid;
             cfg->allowedPid = inst.allowedPid;
@@ -1254,6 +1242,7 @@ void SessionManager::rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& 
             for (uint32_t k = blkIdx; k < kMaxBlockedHids; ++k) cfg->blockedHidPaths[k][0] = L'\0';
             MemoryBarrier();
             cfg->blockedHidCount = blkIdx;
+            InterlockedIncrement(&cfg->hidConfigSeq);  // par = estável
         }
     }
 }

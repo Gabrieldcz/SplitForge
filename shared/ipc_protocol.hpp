@@ -8,7 +8,7 @@
 namespace sf {
 
 constexpr uint32_t kIpcMagic             = 0x53504647u;  // "SPFG"
-constexpr uint32_t kIpcVersion           = 11u;
+constexpr uint32_t kIpcVersion           = 12u;
 constexpr size_t   kMaxPathBuf           = 520;
 constexpr size_t   kMaxHidPathBuf        = 260;
 constexpr size_t   kMaxBlockedHids       = 16;
@@ -152,6 +152,9 @@ struct alignas(8) HookConfig {
     volatile LONG      directTunnelRelays;
     volatile LONG      virtualIpBinds;
     volatile LONG      identitySpoofs;
+    // seqlock das atualizações ao vivo de allowedHidPath/allowedVid/allowedPid/blockedHidPaths/blockedHidCount
+    // (controle reconectado). Mesmo esquema do rectSeq: ímpar = escrita em andamento, par = estável.
+    volatile LONG      hidConfigSeq;
 };
 
 inline void write_live_target_rect(HookConfig* cfg, const SharedRect& r) {

@@ -8,7 +8,25 @@ using namespace ui_detail;
 void SplitForgeApp::draw_player_panel(int index) {
     auto& slot = playerSlots_[index];
     const float panelW = ImGui::GetContentRegionAvail().x;
-    const float panelH = (layoutPreset_ == LayoutPreset::Custom) ? s(156.0f) : s(120.0f);
+    // Aviso quando o jogador está sem controle definido (o vínculo exato vem só do "Detectar")
+    std::string padWarning;
+    if (slot.xinputSlot >= 0 && slot.xinputSlot < 4) {
+        if (!xinputSlots_[slot.xinputSlot].connected) {
+            padWarning = "Controle " + std::to_string(slot.xinputSlot + 1) + " desconectado. Ligue o controle ou clique em Detectar.";
+        } else if (slot.hidDevicePath.empty()) {
+            padWarning = "Controle ainda não identificado. Clique em Detectar e aperte um botão no controle deste jogador.";
+        }
+    } else if (slot.xinputSlot == kInputSlotHidOnly) {
+        if (slot.hidDevicePath.empty()) {
+            padWarning = "Sem controle atribuído. Clique em Detectar e aperte um botão no controle deste jogador.";
+        } else {
+            const bool present = std::any_of(hidGamepads_.begin(), hidGamepads_.end(),
+                                             [&](const HidGamepadInfo& gp) { return gp.devicePath == slot.hidDevicePath; });
+            if (!present) padWarning = "O controle deste jogador está desconectado. Ligue-o de novo ou clique em Detectar.";
+        }
+    }
+    const float panelH = ((layoutPreset_ == LayoutPreset::Custom) ? s(156.0f) : s(120.0f)) +
+                         (padWarning.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing());
 
     ImGui::PushID(index);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));  // #1A1E24
@@ -119,25 +137,19 @@ void SplitForgeApp::draw_player_panel(int index) {
             slot.hidVid = slot.hidPid = 0;
         }
         for (int xi = 0; xi < 4; ++xi) {
-            std::string name = "Controle " + std::to_string(xi + 1);
-            const HidGamepadInfo* matchedHid = nullptr;
-            for (const auto& gp : hidGamepads_) {
-                if (gp.igIndex == xi) { matchedHid = &gp; break; }
-            }
-            if (!matchedHid && static_cast<size_t>(xi) < hidGamepads_.size()) {
-                matchedHid = &hidGamepads_[static_cast<size_t>(xi)];
-            }
-            if (matchedHid) name += " — " + matchedHid->productName;
+            // Só o número do XInput: qual aparelho físico é esse só se sabe pelo "Detectar"
+            std::string name = "Controle " + std::to_string(xi + 1) +
+                               (xinputSlots_[xi].connected ? "" : " (desconectado)");
             if (ImGui::Selectable(name.c_str(), slot.xinputSlot == xi)) {
-                slot.xinputSlot = xi;
-                if (matchedHid) {
-                    slot.hidDevicePath  = matchedHid->devicePath;
-                    slot.hidVid         = matchedHid->vid;
-                    slot.hidPid         = matchedHid->pid;
-                    slot.hidProductName = matchedHid->productName;
+                if (slot.xinputSlot != xi) {
+                    slot.hidDevicePath.clear();
+                    slot.hidVid = slot.hidPid = 0;
+                    slot.hidProductName.clear();
                 }
+                slot.xinputSlot = xi;
             }
         }
+        ImGui::TextDisabled("Para ligar ao aparelho exato, use \"Detectar\" e aperte um botão.");
         ImGui::Separator();
         ImGui::TextDisabled("Controle Extra HID / DirectInput (5P..12P):");
         if (ImGui::Selectable("HID/DirectInput Automatico (sem XInput)",
@@ -204,6 +216,10 @@ void SplitForgeApp::draw_player_panel(int index) {
             }
         }
         ImGui::EndCombo();
+    }
+
+    if (!padWarning.empty()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.0f), "%s", padWarning.c_str());
     }
 
     if (layoutPreset_ == LayoutPreset::Custom) {

@@ -57,6 +57,17 @@ struct HookRuntimeState {
 
 HookRuntimeState& state();
 
+// Leitura com semântica acquire de um LONG compartilhado com o host (sem o lock cmpxchg do InterlockedCompareExchange)
+inline LONG load_acquire(const volatile LONG* p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    const LONG v = *p;
+    _ReadWriteBarrier();
+    return v;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
 inline bool is_active() {
     auto& st = state();
     if (!st.hooksActive.load(std::memory_order_acquire)) return false;
@@ -114,5 +125,6 @@ bool install_dxgi_hooks();
 bool install_lan_socket_hooks();
 bool install_identity_hooks();
 void on_module_loaded_dxgi(HMODULE mod);
+void notify_raw_input_device_change();  // Implementado em hooks_xinput.cpp (WM_INPUT_DEVICE_CHANGE -> nova época do cache)
 
 }  // namespace sf::hook

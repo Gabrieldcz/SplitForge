@@ -119,6 +119,54 @@ void test_raw_input_bounds() {
     }
 }
 
+void test_raw_handle_cache() {
+    logic::HandleClassCache<64> cache;
+    int cls = 0;
+    const auto h = [](uintptr_t v) { return reinterpret_cast<HANDLE>(v); };
+
+    cache.store(h(0x10), -1, 1, 1000);
+    SF_CHECK(cache.lookup(h(0x10), 1, 1500, 10000, cls) && cls == -1, "RawInput cache hit within same epoch and TTL");
+    SF_CHECK(!cache.lookup(h(0x10), 2, 1500, 10000, cls), "Hot-plug (new epoch) invalidates cached RawInput classification");
+    SF_CHECK(!cache.lookup(h(0x10), 1, 20000, 10000, cls), "Cached RawInput classification expires after TTL");
+
+    // Mais de 64 dispositivos: continua guardando (anel), os mais recentes ficam
+    logic::HandleClassCache<64> ring;
+    for (uintptr_t i = 1; i <= 70; ++i) ring.store(h(i * 16), static_cast<int>(i % 2), 5, 100);
+    SF_CHECK(ring.lookup(h(70 * 16), 5, 200, 10000, cls) && cls == 0, "RawInput cache keeps storing past 64 entries (ring)");
+    SF_CHECK(!ring.lookup(h(1 * 16), 5, 200, 10000, cls), "Oldest RawInput cache entry replaced by ring policy");
+    SF_CHECK(ring.used == 64, "RawInput cache never grows past its capacity");
+
+    // Entrada de época antiga é reaproveitada antes de expulsar uma válida
+    ring.store(h(0x9999), 1, 6, 300);
+    SF_CHECK(ring.lookup(h(0x9999), 6, 300, 10000, cls) && cls == 1, "New-epoch entry stored by recycling a stale slot");
+}
+
+void test_hid_config_seqlock() {
+    // Campo novo no FIM do HookConfig (layout antigo intacto) e versão do IPC nova
+    SF_CHECK(offsetof(sf::HookConfig, hidConfigSeq) >= offsetof(sf::HookConfig, identitySpoofs) + sizeof(LONG) &&
+                 sf::kIpcVersion >= 12u,
+             "HookConfig::hidConfigSeq appended after the last existing field and kIpcVersion bumped");
+
+    volatile LONG seq = 4;
+    int copies = 0;
+    SF_CHECK(logic::seqlock_read(&seq, 8, [&] { ++copies; }) == 4 && copies == 1,
+             "Live HID config read accepted when hidConfigSeq is even and unchanged");
+
+    seq = 5;  // host no meio da escrita
+    copies = 0;
+    SF_CHECK(logic::seqlock_read(&seq, 4, [&] { ++copies; }) == -1 && copies == 0,
+             "Live HID config never copied while the host is writing (odd hidConfigSeq)");
+
+    seq = 6;
+    SF_CHECK(logic::seqlock_read(&seq, 3, [&] { seq = seq + 2; }) == -1,
+             "Live HID config copy discarded when the host rewrote it during the copy (torn read)");
+
+    seq = 8;
+    int round = 0;
+    SF_CHECK(logic::seqlock_read(&seq, 8, [&] { if (round++ == 0) seq = 10; }) == 10,
+             "Live HID config read retries and returns the newer stable seq");
+}
+
 void test_saved_games_redirect() {
     SF_CHECK(logic::derive_saved_games_dir(L"C:\\WS\\P2\\_profile\\Documents", L"", L"", L"") ==
                  L"C:\\WS\\P2\\_profile\\Saved Games",
@@ -148,6 +196,8 @@ void test_melhorias_hook(const fs::path& tempRoot) {
     std::cout << "-- Test Melhorias Hook: RawInput bounds, caches, WinMM VID/PID, Saved Games, FileMapping names, v4-mapped sockets --\n";
     using namespace sf_melhorias_hook_tests;
     test_raw_input_bounds();
+    test_raw_handle_cache();
+    test_hid_config_seqlock();
     test_saved_games_redirect();
     test_saved_games_directory_creation(tempRoot);
 }

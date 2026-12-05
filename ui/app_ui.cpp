@@ -170,74 +170,22 @@ void SplitForgeApp::on_raw_input(LPARAM lParam) {
 }
 
 void SplitForgeApp::auto_pair_player_controllers() {
+    // Não adivinha mais qual controle físico é de qual jogador: o número IG_xx do caminho do dispositivo
+    // NÃO é o índice do XInput, e a ordem da lista HID muda a cada conexão. O vínculo com o controle
+    // exato só é feito pelo "Detectar" (o jogador aperta um botão e o caminho do dispositivo é gravado).
+    // Aqui só garantimos que um mesmo caminho não fique com dois jogadores. Um caminho de controle
+    // desconectado continua guardado: quando ele volta, o vínculo continua valendo.
     std::vector<std::wstring> claimed;
-    claimed.reserve(hidGamepads_.size());
-    auto is_claimed = [&](const std::wstring& path) {
-        return std::find(claimed.begin(), claimed.end(), path) != claimed.end();
-    };
-
-    // Passo 1: pareia os slots XInput (0..3) primeiro pelo índice &IG_0x exato, depois recorre aos gamepads restantes
-    for (size_t i = 0; i < playerSlots_.size(); ++i) {
-        auto& slot = playerSlots_[i];
-        if (slot.xinputSlot < 0) continue;
-        const HidGamepadInfo* pick = nullptr;
-        for (const auto& gp : hidGamepads_) {
-            if (gp.igIndex == slot.xinputSlot && !is_claimed(gp.devicePath)) {
-                pick = &gp;
-                break;
-            }
-        }
-        if (!pick) {
-            for (const auto& gp : hidGamepads_) {
-                if (!is_claimed(gp.devicePath)) {
-                    pick = &gp;
-                    break;
-                }
-            }
-        }
-        if (pick) {
-            slot.hidDevicePath  = pick->devicePath;
-            slot.hidVid         = pick->vid;
-            slot.hidPid         = pick->pid;
-            slot.hidProductName = pick->productName;
-            claimed.push_back(pick->devicePath);
-        } else {
+    claimed.reserve(playerSlots_.size());
+    for (auto& slot : playerSlots_) {
+        if (slot.hidDevicePath.empty()) continue;
+        if (std::find(claimed.begin(), claimed.end(), slot.hidDevicePath) != claimed.end()) {
             slot.hidDevicePath.clear();
             slot.hidVid = slot.hidPid = 0;
             slot.hidProductName.clear();
+            continue;
         }
-    }
-
-    // Passo 2: pareia os slots só HID/DirectInput (P5..P12) com controles físicos extras além do XInput 0..3
-    for (size_t i = 0; i < playerSlots_.size(); ++i) {
-        auto& slot = playerSlots_[i];
-        if (slot.xinputSlot != kInputSlotHidOnly) continue;
-        const HidGamepadInfo* pick = nullptr;
-        for (const auto& gp : hidGamepads_) {
-            if (gp.igIndex < 0 && !is_claimed(gp.devicePath)) {
-                pick = &gp;
-                break;
-            }
-        }
-        if (!pick) {
-            for (const auto& gp : hidGamepads_) {
-                if (!is_claimed(gp.devicePath)) {
-                    pick = &gp;
-                    break;
-                }
-            }
-        }
-        if (pick) {
-            slot.hidDevicePath  = pick->devicePath;
-            slot.hidVid         = pick->vid;
-            slot.hidPid         = pick->pid;
-            slot.hidProductName = pick->productName;
-            claimed.push_back(pick->devicePath);
-        } else {
-            slot.hidDevicePath.clear();
-            slot.hidVid = slot.hidPid = 0;
-            slot.hidProductName.clear();
-        }
+        claimed.push_back(slot.hidDevicePath);
     }
 }
 
@@ -534,7 +482,8 @@ void SplitForgeApp::render_frame() {
                         const uint16_t prevPid     = slot.hidPid;
                         const std::string prevName = slot.hidProductName;
 
-                        slot.xinputSlot     = (gp.igIndex >= 0 && gp.igIndex < 4) ? gp.igIndex : kInputSlotHidOnly;
+                        // Nenhum slot XInput mexeu junto: é um controle só HID/DirectInput (o IG_xx não diz o slot XInput)
+                        slot.xinputSlot     = kInputSlotHidOnly;
                         slot.hidDevicePath  = gp.devicePath;
                         slot.hidVid         = gp.vid;
                         slot.hidPid         = gp.pid;
