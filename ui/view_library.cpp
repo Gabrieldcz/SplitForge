@@ -29,7 +29,7 @@ void SplitForgeApp::draw_sidebar() {
 
     ImGui::Spacing();
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##search", "Buscar jogo...", searchBuf_, sizeof(searchBuf_));
+    ImGui::InputTextWithHint("##search", "Buscar jogo…", searchBuf_, sizeof(searchBuf_));
 
     ImGui::Spacing();
     const float btnH = s(31.0f);
@@ -45,7 +45,7 @@ void SplitForgeApp::draw_sidebar() {
     }
     ImGui::SameLine(0.0f, s(5.0f));
     if (ImGui::Button("+ Pasta", ImVec2(btnW, btnH))) {
-        const fs::path dir = browse_folder_dialog(L"Selecionar Pasta de Jogos (Epic, GOG, Standalone)");
+        const fs::path dir = browse_folder_dialog(L"Escolha uma pasta de jogos (Epic, GOG, jogos avulsos)");
         if (!dir.empty()) {
             settings_.customScanFolders.push_back(dir);
             library_.save_settings(settingsPath_, settings_);
@@ -53,7 +53,7 @@ void SplitForgeApp::draw_sidebar() {
         }
     }
     ImGui::SameLine(0.0f, s(5.0f));
-    if (ImGui::Button(startupInProgress_.load() ? "..." : "Atualizar", ImVec2(-1.0f, btnH))) {
+    if (ImGui::Button(startupInProgress_.load() ? "…" : "Atualizar", ImVec2(-1.0f, btnH))) {
         begin_async_startup(true);
     }
 
@@ -151,7 +151,7 @@ void SplitForgeApp::draw_sidebar() {
         }
         library_.save_settings(settingsPath_, settings_);
         remove_game_at(hideGameIdx);
-        show_toast("Ocultado: " + hidName + " (restaure em Configuracoes)", false, 5000);
+        show_toast("Ocultado: " + hidName + " (restaure em Configurações)", false, 5000);
     } else if (removeManualIdx >= 0 && removeManualIdx < static_cast<int>(games_.size())) {
         const std::string rmExeLow = to_lower_ascii(wide_to_utf8(games_[removeManualIdx].executablePath.wstring()));
         const std::string rmName   = games_[removeManualIdx].name;
@@ -181,12 +181,12 @@ void SplitForgeApp::draw_sidebar() {
         ImGui::PopStyleColor(3);
     };
 
-    std::string netLabel = "Amigos Remotos";
+    std::string netLabel = "Amigos pela internet";
     if (!settings_.remotePeerIps.empty()) {
         netLabel += " (" + std::to_string(settings_.remotePeerIps.size()) + ")";
     }
     nav_footer_btn(netLabel.c_str(), MainNavView::Network);
-    nav_footer_btn("Configuracoes", MainNavView::Settings);
+    nav_footer_btn("Configurações", MainNavView::Settings);
     nav_footer_btn("Logs", MainNavView::Logs);
 
     int connectedPads = 0;
@@ -293,9 +293,9 @@ void SplitForgeApp::draw_hero_banner(const GameEntry& game) {
     char meta[192]{};
     const char* srcLbl = (game.source == GameSource::Steam)
                              ? "Steam"
-                             : (game.source == GameSource::Folder ? "Jogo Externo" : "Manual");
+                             : (game.source == GameSource::Folder ? "Jogo de fora da Steam" : "Adicionado à mão");
     const char* netLbl = activeProfile_.steamEmu.enableLocalPhotonServer
-                             ? "  •  Servidor Photon Local"
+                             ? "  •  Servidor Photon local"
                              : (activeProfile_.steamEmu.enabled ? "  •  Steam LAN" : "");
     std::snprintf(meta, sizeof(meta), "%s  •  %s%s", srcLbl, game.engineHint.c_str(), netLbl);
     if (fonts_.small) ImGui::PushFont(fonts_.small);
@@ -334,6 +334,9 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
         if (fonts_.bold) ImGui::PopFont();
         ImGui::PopStyleColor(4);
         ImGui::EndDisabled();
+        if (blocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Resolva os itens em vermelho logo abaixo antes de iniciar.");
+        }
     } else {
         const bool kbmFree = sessionMgr_.is_kbm_unlocked();
         if (kbmFree) {
@@ -341,7 +344,7 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.945f, 0.561f, 0.263f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
         }
-        if (ImGui::Button(kbmFree ? "Teclado: LIVRE (Ctrl+Home)" : "Teclado (Ctrl+Home)", ImVec2(s(190.0f), ctaH))) {
+        if (ImGui::Button(kbmFree ? "Teclado: livre (Ctrl+Home)" : "Teclado (Ctrl+Home)", ImVec2(s(190.0f), ctaH))) {
             sessionMgr_.toggle_kbm_unlock();
         }
         if (kbmFree) ImGui::PopStyleColor(3);
@@ -421,13 +424,13 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
                 begin_async_preflight();
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("Multi-monitor: ate %d jogadores (6 por monitor)", maxP);
+                ImGui::SetTooltip("Vários monitores: até %d jogadores (6 por monitor)", maxP);
             }
             ImGui::EndDisabled();
         }
     }
 
-    // Sub-abas sublinhadas e alinhadas à direita (Sessao | Avancado)
+    // Sub-abas sublinhadas e alinhadas à direita (Sessão | Avançado)
     const float tab1W = s(92.0f);
     const float tab2W = s(108.0f);
     const float subTabW = tab1W + tab2W + s(8.0f);
@@ -449,9 +452,9 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
                                   IM_COL32(228, 123, 46, 255), 1.0f);
             }
         };
-        sub_btn("Sessao", GameSubTab::Session, tab1W);
+        sub_btn("Sessão", GameSubTab::Session, tab1W);
         ImGui::SameLine(0.0f, s(8.0f));
-        sub_btn("Avancado", GameSubTab::Profile, tab2W);
+        sub_btn("Avançado", GameSubTab::Profile, tab2W);
     }
 
     ImGui::EndChild();
@@ -462,7 +465,7 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
 void SplitForgeApp::draw_game_detail_view() {
     if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) {
         ImGui::SetCursorPos(ImVec2(s(40.0f), s(40.0f)));
-        ImGui::TextDisabled("Nenhum jogo encontrado. Use '+ Jogo' na barra lateral para adicionar qualquer executavel.");
+        ImGui::TextDisabled("Nenhum jogo encontrado. Use \"+ Jogo\" na barra lateral para adicionar qualquer executável.");
         return;
     }
 
@@ -471,6 +474,7 @@ void SplitForgeApp::draw_game_detail_view() {
 
     draw_hero_banner(game);
     draw_action_strip(game);
+    draw_launch_issues();
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(28.0f), s(20.0f)));
     ImGui::SetCursorPos(ImVec2(s(28.0f), ImGui::GetCursorPosY() + s(20.0f)));

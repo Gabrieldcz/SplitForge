@@ -57,5 +57,18 @@ void test_melhorias_ui(const fs::path& tempRoot) {
     SF_CHECK(!ul::should_render_on_idle_timeout(false, sigA, sigA), "Parado e sem mudança: não renderiza no timeout");
     SF_CHECK(ul::should_render_on_idle_timeout(false, sigA, sigB), "Parado com mudança: renderiza no timeout");
     SF_CHECK(ul::should_render_on_idle_timeout(true, sigA, sigA), "Com sessão/rede ativa: continua renderizando");
+
+    // --- Mensagens de erro amigáveis ---
+    const std::string e1 = ul::friendly_error_text("Failed binding DirectNet UDP tunnel port 47590");
+    SF_CHECK(e1.find("porta") != std::string::npos && e1.find("Failed") == std::string::npos,
+             "Erro de porta em inglês vira frase em português");
+    const std::string e2 = ul::friendly_error_text("Invalid DirectNet session key in invite code.");
+    SF_CHECK(e2.find("convite") != std::string::npos, "Chave inválida no convite vira mensagem sobre o convite");
+    const std::string e3 = ul::friendly_error_text("Something weird failed");
+    SF_CHECK(e3.rfind("Algo deu errado", 0) == 0 && e3.find("Something weird failed") != std::string::npos,
+             "Erro desconhecido em inglês ganha prefixo em português e mantém o detalhe");
+    const std::string e4 = ul::friendly_error_text("Não foi possível abrir o jogo");
+    SF_CHECK(e4 == "Não foi possível abrir o jogo.", "Mensagem já em português passa sem mudança");
+    SF_CHECK(ul::friendly_error_text("") == "Erro desconhecido.", "Mensagem vazia vira 'Erro desconhecido.'");
 }
 

@@ -1819,7 +1819,7 @@ namespace {
 SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* outErr) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
-        if (outErr) *outErr = "socket() failed for UDP port " + std::to_string(port);
+        if (outErr) *outErr = "Não foi possível criar o socket UDP " + std::to_string(port) + " do servidor Photon local.";
         return INVALID_SOCKET;
     }
     BOOL reuse = TRUE;
@@ -1841,7 +1841,9 @@ SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* ou
         const int werr = WSAGetLastError();
         closesocket(s);
         if (outErr) {
-            *outErr = "Failed binding UDP port " + std::to_string(port) + " (WSA error " + std::to_string(werr) + ")";
+            *outErr = "Não foi possível abrir a porta UDP " + std::to_string(port) +
+                      " do servidor Photon local (erro WSA " + std::to_string(werr) +
+                      "). Feche o outro programa ou jogo que está usando essa porta e tente de novo.";
         }
         return INVALID_SOCKET;
     }
@@ -1887,7 +1889,7 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
 
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        if (outErr) *outErr = "WSAStartup failed for embedded Photon server.";
+        if (outErr) *outErr = "Não foi possível iniciar a rede do Windows para o servidor Photon local (WSAStartup falhou).";
         delete impl_;
         impl_ = nullptr;
         return false;

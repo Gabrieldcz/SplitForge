@@ -46,9 +46,9 @@ bool SplitForgeApp::init(HWND hostHwnd,
     }
 
     Logger::instance().init(appDataDir_ / L"logs");
-    Logger::instance().info("App", "SplitForge starting up (fast cached boot, uiScale=" +
+    Logger::instance().info("App", "SplitForge iniciando (inicialização rápida com cache, escala=" +
                                        std::to_string(static_cast<int>(std::round(uiScale_ * 100.0f))) + "%" +
-                                       (retrobatReq_.active ? (", retrobatMode=" + retrobatReq_.mode) : "") + ").");
+                                       (retrobatReq_.active ? (", modo RetroBat=" + retrobatReq_.mode) : "") + ").");
 
     textures_.init(d3dDevice_);
     load_brand_logo();
@@ -126,30 +126,30 @@ void SplitForgeApp::shutdown() {
         library_.save_settings(settingsPath_, settings_);
     }
     textures_.shutdown();
-    Logger::instance().info("App", "SplitForge exited cleanly.");
+    Logger::instance().info("App", "SplitForge fechado corretamente.");
 }
 
 void SplitForgeApp::on_hotkey(int hotkeyId) {
     if (hotkeyId == WindowManager::kHotkeyRepositionId) {
         sessionMgr_.reposition_all();
-        show_toast("Telas reposicionadas e Fake Focus reativado.", false, 4000);
+        show_toast("Telas reposicionadas e foco reativado.", false, 4000);
     } else if (hotkeyId == WindowManager::kHotkeyToggleTopmostId) {
         sessionMgr_.toggle_topmost();
         show_toast(std::string("Barra de tarefas: ") +
-                       (sessionMgr_.is_topmost_active() ? "oculta (Topmost)" : "visivel"), false, 4000);
+                       (sessionMgr_.is_topmost_active() ? "oculta" : "visível"), false, 4000);
     } else if (hotkeyId == WindowManager::kHotkeyToggleAspectId) {
         sessionMgr_.toggle_menu_aspect_mode();
-        show_toast(std::string("Proporcao alternada ao vivo (Ctrl+M): ") +
-                       (sessionMgr_.is_aspect_toggled() ? "Modo Alternativo" : "Modo Padrao"), false, 4500);
+        show_toast(std::string("Proporção alternada ao vivo (Ctrl+M): ") +
+                       (sessionMgr_.is_aspect_toggled() ? "modo alternativo" : "modo padrão"), false, 4500);
     } else if (hotkeyId == WindowManager::kHotkeyToggleKbmId) {
         sessionMgr_.toggle_kbm_unlock();
         show_toast(sessionMgr_.is_kbm_unlocked()
-                       ? "Teclado e Mouse LIBERADOS (Ctrl+Home) — clique na tela desejada e digite!"
-                       : "Teclado e Mouse bloqueados nos slots de controle (Ctrl+Home para liberar).", false, 5500);
+                       ? "Teclado e mouse liberados (Ctrl+Home) — clique na tela desejada e digite!"
+                       : "Teclado e mouse bloqueados nas telas com controle (Ctrl+Home para liberar).", false, 5500);
     } else if (hotkeyId == WindowManager::kHotkeyToggleMinimizeId) {
         sessionMgr_.toggle_minimize_all();
         show_toast(sessionMgr_.is_minimized()
-                       ? "Todas as telas minimizadas (Ctrl+Down novamente para restaurar)."
+                       ? "Todas as telas minimizadas (Ctrl+Down de novo para restaurar)."
                        : "Telas restauradas no layout de tela dividida.", false, 4500);
     } else if (hotkeyId == WindowManager::kHotkeyStopAllId) {
         begin_async_stop();
@@ -359,7 +359,7 @@ void SplitForgeApp::begin_close() {
     stopRequested_.store(true);
     lastActivityTick_ = GetTickCount64();
     if (directTunnel_.get_status().running || netTasksPending_.load() > 0) {
-        Logger::instance().info("App", "Fechando conexões de rede antes de sair...");
+        Logger::instance().info("App", "Fechando conexões de rede antes de sair…");
         begin_async_net_stop();
     }
 }
@@ -384,7 +384,7 @@ fs::path SplitForgeApp::browse_exe_dialog() {
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = hostHwnd_;
-    ofn.lpstrFilter = L"Executaveis Windows (*.exe)\0*.exe\0Todos os arquivos (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Executáveis do Windows (*.exe)\0*.exe\0Todos os arquivos (*.*)\0*.*\0";
     ofn.lpstrFile   = fileBuf;
     ofn.nMaxFile    = MAX_PATH * 2;
     ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -497,8 +497,8 @@ void SplitForgeApp::render_frame() {
                         }
                     }
 
-                    show_toast(slot.nickname + " vinculado ao controle " +
-                                   (slot.hidProductName.empty() ? ("XInput #" + std::to_string(st.slot + 1)) : slot.hidProductName), false, 4500);
+                    show_toast(slot.nickname + " usa agora o controle " +
+                                   (slot.hidProductName.empty() ? ("Controle " + std::to_string(st.slot + 1)) : slot.hidProductName), false, 4500);
                     bindingPlayerIdx_ = -1;
                     lastActiveHidPath_.clear();
                     lastActiveHidTick_ = 0;
@@ -536,7 +536,7 @@ void SplitForgeApp::render_frame() {
                             }
                         }
 
-                        show_toast(slot.nickname + " vinculado via HID/DInput: " + gp.productName, false, 4500);
+                        show_toast(slot.nickname + " usa agora o controle " + gp.productName, false, 4500);
                         bindingPlayerIdx_ = -1;
                         lastActiveHidPath_.clear();
                         lastActiveHidTick_ = 0;
@@ -585,9 +585,11 @@ void SplitForgeApp::render_frame() {
     // Notificação toast discreta flutuando no canto inferior direito
     if (!toastMessage_.empty() && now < toastUntilTick_) {
         ImDrawList* fg = ImGui::GetForegroundDrawList();
-        const ImVec2 ts = ImGui::CalcTextSize(toastMessage_.c_str());
+        // Mensagens longas quebram linha em vez de serem cortadas na borda da janela
         const float padX = 16.0f, padY = 10.0f;
-        const float tw = std::min(ts.x + padX * 2.0f + 10.0f, vp->WorkSize.x - 40.0f);
+        const float wrapW = std::max(200.0f, std::min(s(560.0f), vp->WorkSize.x - 40.0f - padX * 2.0f - 10.0f));
+        const ImVec2 ts = ImGui::CalcTextSize(toastMessage_.c_str(), nullptr, false, wrapW);
+        const float tw = ts.x + padX * 2.0f + 10.0f;
         const float th = ts.y + padY * 2.0f;
         const ImVec2 p1(vp->WorkPos.x + vp->WorkSize.x - 20.0f, vp->WorkPos.y + vp->WorkSize.y - 20.0f);
         const ImVec2 p0(p1.x - tw, p1.y - th);
@@ -595,7 +597,8 @@ void SplitForgeApp::render_frame() {
         fg->AddRect(p0, p1, toastIsError_ ? IM_COL32(215, 78, 78, 220) : IM_COL32(55, 65, 82, 220), 6.0f);
         fg->AddRectFilled(p0, ImVec2(p0.x + 4.0f, p1.y),
                           toastIsError_ ? IM_COL32(225, 78, 78, 255) : IM_COL32(228, 123, 46, 255), 6.0f);
-        fg->AddText(ImVec2(p0.x + padX + 2.0f, p0.y + padY), IM_COL32(236, 240, 246, 255), toastMessage_.c_str());
+        fg->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p0.x + padX + 2.0f, p0.y + padY),
+                    IM_COL32(236, 240, 246, 255), toastMessage_.c_str(), nullptr, wrapW);
     }
 
     if (busyOverlayActive_.load()) {
@@ -680,7 +683,7 @@ void SplitForgeApp::draw_closing_overlay() {
     fg->AddRect(c0, c1, IM_COL32(52, 60, 74, 255), s(8.0f));
 
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
-    const char* title = "Fechando conexoes...";
+    const char* title = "Fechando conexões…";
     const ImVec2 tsz = ImGui::CalcTextSize(title);
     fg->AddText(ImVec2(c0.x + (cardW - tsz.x) * 0.5f, c0.y + s(22.0f)), IM_COL32(238, 242, 248, 255), title);
     if (fonts_.heading) ImGui::PopFont();
@@ -728,7 +731,7 @@ void SplitForgeApp::draw_busy_modal_overlay() {
     if (fonts_.heading) ImGui::PopFont();
 
     if (fonts_.small) ImGui::PushFont(fonts_.small);
-    fg->AddText(ImVec2(c0.x + s(78.0f), c0.y + s(56.0f)), IM_COL32(146, 156, 172, 255), "Preparando telas em paralelo...");
+    fg->AddText(ImVec2(c0.x + s(78.0f), c0.y + s(56.0f)), IM_COL32(146, 156, 172, 255), "Preparando as telas…");
     if (fonts_.small) ImGui::PopFont();
 
     const ImVec2 b0(c0.x + s(22.0f), c0.y + s(104.0f));

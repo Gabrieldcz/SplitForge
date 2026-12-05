@@ -121,4 +121,56 @@ inline bool should_render_on_idle_timeout(bool liveActivity, uint64_t lastRender
     return liveActivity || lastRenderedSignature != currentSignature;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Mensagens de erro amigáveis
+// ---------------------------------------------------------------------------------------------
+
+inline std::string lower_ascii_copy(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Converte mensagens técnicas (às vezes em inglês, vindas do núcleo) em texto simples em português.
+// Mensagens que já estão em português passam sem mudança. Mensagens desconhecidas em inglês
+// viram uma frase genérica com o detalhe técnico entre parênteses.
+inline std::string friendly_error_text(const std::string& raw) {
+    std::string msg = raw;
+    while (!msg.empty() && (msg.back() == '.' || msg.back() == ' ' || msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+    if (msg.empty()) return "Erro desconhecido.";
+
+    const std::string low = lower_ascii_copy(msg);
+    struct Rule { const char* needle; const char* text; };
+    static const Rule kRules[] = {
+        {"wsastartup",                "A rede do Windows não respondeu. Reinicie o SplitForge e tente de novo."},
+        {"session key",               "O código de convite está incompleto ou foi copiado errado. Peça um convite novo."},
+        {"deriving",                  "Não foi possível preparar a criptografia da conexão. Tente de novo."},
+        {"bind",                      "A porta de rede já está em uso por outro programa. Feche-o ou reinicie o PC."},
+        {"opening guest",             "Não foi possível abrir a conexão de rede neste PC. Verifique o firewall."},
+        {"no reachable host",         "O convite não tem um endereço alcançável. Peça ao anfitrião um convite novo."},
+        {"timed out",                 "O outro PC não respondeu a tempo. Verifique a internet dos dois lados."},
+        {"timeout",                   "O outro PC não respondeu a tempo. Verifique a internet dos dois lados."},
+        {"access is denied",          "O Windows negou acesso. Tente abrir o SplitForge de novo."},
+        {"access denied",             "O Windows negou acesso. Tente abrir o SplitForge de novo."},
+    };
+    for (const auto& r : kRules) {
+        if (low.find(r.needle) != std::string::npos) return r.text;
+    }
+
+    // Heurística: sem nenhum caractere acentuado (UTF-8 multibyte) e com palavras comuns do inglês = mensagem em inglês
+    bool hasNonAscii = false;
+    for (unsigned char c : msg) {
+        if (c >= 0x80) { hasNonAscii = true; break; }
+    }
+    static const char* kEnglishWords[] = {"failed", "error", "unable", "cannot", "could not", "unknown", "invalid", "not found", " the "};
+    bool looksEnglish = false;
+    if (!hasNonAscii) {
+        const std::string padded = " " + low + " ";
+        for (const char* w : kEnglishWords) {
+            if (padded.find(w) != std::string::npos) { looksEnglish = true; break; }
+        }
+    }
+    if (looksEnglish) return "Algo deu errado (detalhe técnico: " + msg + ").";
+    return msg + ".";
+}
+
 }  // namespace sf::ui_logic

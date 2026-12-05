@@ -225,7 +225,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
         recompute_slot_rects();
     };
     draw_option_row(
-        1, "Layout da Tela", layName,
+        1, "Divisão da tela", layName,
         [&]() { step_quick_layout(-1); },
         [&]() { step_quick_layout(1); });
 
@@ -233,7 +233,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     char aspectVal[96]{};
     const auto& r0 = playerSlots_[0].targetRect;
     std::snprintf(aspectVal, sizeof(aspectVal), "%s (%dx%d por tela)",
-                  (aspectFitMode_ == AspectFitMode::FillSlot) ? "Preencher Slot" : "16:9 Sem Cortes",
+                  (aspectFitMode_ == AspectFitMode::FillSlot) ? "Preencher a tela" : "16:9 sem cortes",
                   r0.width, r0.height);
     auto toggle_aspect = [&]() {
         aspectFitMode_ = (aspectFitMode_ == AspectFitMode::FillSlot)
@@ -242,13 +242,25 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
         settings_.aspectFitMode = static_cast<int>(aspectFitMode_);
         recompute_slot_rects();
     };
-    draw_option_row(2, "Proporcao", aspectVal, toggle_aspect, toggle_aspect);
+    draw_option_row(2, "Proporção", aspectVal, toggle_aspect, toggle_aspect);
 
     ImGui::Spacing();
     ImGui::Spacing();
 
     // Linha 3: botão principal grande de iniciar, em cobre forjado
     {
+        const bool blocked = preflight_.hasBlockers();
+        if (blocked) {
+            for (const auto& item : preflight_.items) {
+                if (item.severity != CheckSeverity::Blocker) continue;
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + rowW);
+                ImGui::TextColored(ImVec4(0.96f, 0.45f, 0.45f, 1.0f), "Não dá para iniciar: %s — %s",
+                                   item.title.c_str(), item.detail.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::Spacing();
+        }
+        ImGui::BeginDisabled(blocked);
         const bool focused = (quickFocusRow_ == 3);
         ImGui::PushStyleColor(ImGuiCol_Button, focused ? ImVec4(0.92f, 0.51f, 0.20f, 1.0f) : ImVec4(0.76f, 0.40f, 0.14f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.96f, 0.57f, 0.26f, 1.0f));
@@ -261,6 +273,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
         }
         if (fonts_.heading) ImGui::PopFont();
         ImGui::PopStyleColor(3);
+        ImGui::EndDisabled();
     }
 
     ImGui::Spacing();
@@ -270,7 +283,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
         const float halfW = (rowW - s(12.0f)) * 0.5f;
         const bool focused = (quickFocusRow_ == 4);
         ImGui::PushStyleColor(ImGuiCol_Border, focused ? ImVec4(0.894f, 0.482f, 0.180f, 1.0f) : ImVec4(0.24f, 0.28f, 0.35f, 1.0f));
-        if (ImGui::Button("Abrir Painel Completo (Y)", ImVec2(halfW, s(42.0f)))) {
+        if (ImGui::Button("Abrir painel completo (Y)", ImVec2(halfW, s(42.0f)))) {
             retrobatQuickMode_            = false;
             retrobatAutoExitAfterSession_ = false;
         }
@@ -283,7 +296,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
 
     ImGui::Spacing();
     if (fonts_.small) ImGui::PushFont(fonts_.small);
-    ImGui::TextDisabled("D-Pad / Analogico navega  •  A inicia  •  Ctrl+M alterna 16:9/Cheio ao vivo  •  Ctrl+Q volta ao RetroBat");
+    ImGui::TextDisabled("Direcional / analógico navega  •  A inicia  •  Ctrl+M alterna 16:9 / tela cheia ao vivo  •  Ctrl+Q volta ao RetroBat");
     if (fonts_.small) ImGui::PopFont();
 
     ImGui::EndGroup();

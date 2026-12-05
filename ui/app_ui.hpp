@@ -150,6 +150,8 @@ private:
     void draw_monitor_preview();
     void draw_preset_picker();
     void draw_preflight_and_telemetry();
+    // Bloqueios/avisos do preflight e o último erro ao iniciar, mostrados logo abaixo do botão de jogar
+    void draw_launch_issues();
     void draw_profile_subtab(const GameEntry& game);
     void draw_network_view();
     void draw_settings_view();
@@ -284,6 +286,7 @@ private:
     char        newPeerIpBuf_[64]{};
     char        inviteCodeBuf_[128]{};
     int         inviteOffsetChoice_ = 4;
+    std::string lastLaunchError_;  // Motivo completo da última falha ao iniciar (mostrado inteiro, sem cortar)
     std::string toastMessage_;
     bool        toastIsError_      = false;
     uint64_t    toastUntilTick_    = 0;

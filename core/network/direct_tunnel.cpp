@@ -1487,11 +1487,15 @@ std::string DirectTunnel::virtual_ip_for_slot(uint8_t slot) {
     return "127.10.0." + std::to_string(static_cast<unsigned>(slot));
 }
 
+namespace {
+const char* kErrWsa = "Não foi possível iniciar a rede do Windows (WSAStartup falhou). Reinicie o SplitForge e tente de novo.";
+}  // namespace
+
 bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr) {
     stop();
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        if (outErr) *outErr = "WSAStartup failed.";
+        if (outErr) *outErr = kErrWsa;
         return false;
     }
 
@@ -1509,7 +1513,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     if (!impl->init_crypto(impl->cfg.sessionKeyHex)) {
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "Failed deriving DirectNet session keys.";
+        if (outErr) *outErr = "Não foi possível preparar a criptografia da sessão DirectNet (chave inválida ou falha do Windows).";
         return false;
     }
 
@@ -1557,7 +1561,13 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     if (impl->udp6 == INVALID_SOCKET && impl->udp4 == INVALID_SOCKET) {
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "Failed binding DirectNet UDP tunnel port " + std::to_string(cfg.tunnelPort);
+        if (outErr) {
+            *outErr = cfg.tunnelPort != 0
+                          ? "Não foi possível abrir a porta UDP " + std::to_string(cfg.tunnelPort) +
+                                " do DirectNet. Feche o outro programa que está usando essa porta (ou outra cópia do "
+                                "SplitForge) e tente de novo."
+                          : "Não foi possível abrir uma porta UDP para o DirectNet neste PC.";
+        }
         return false;
     }
 
@@ -1573,7 +1583,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
         probe.hasPublicIpv4  = (impl->udp4 != INVALID_SOCKET);
         probe.publicIpv4     = "127.0.0.1";
         probe.publicIpv4Port = impl->boundV4Port;
-        probe.summary        = "Loopback DirectNet test mode";
+        probe.summary        = "Modo de teste DirectNet em loopback";
     }
 
     // Passa os sockets externos para não bloqueantes DEPOIS que as sondagens STUN terminam
@@ -1622,9 +1632,10 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
 
     Logger::instance().info(
         "DirectNet",
-        "Started DirectNet Host PC Server (UDP v6=" + std::to_string(impl->boundV6Port) +
+        "Servidor DirectNet do Host iniciado (UDP v6=" + std::to_string(impl->boundV6Port) +
             ", v4=" + std::to_string(impl->boundV4Port) +
-            ", ctrlRpc=" + std::to_string(impl->ctrlPort) + ") — " + probe.summary);
+            ", ctrlRpc=" + std::to_string(impl->ctrlPort) + ", protocolo v" + std::to_string(kProtoVer) + ") — " +
+            probe.summary);
 
     worker_ = std::thread([this]() {
         auto* im = impl_;
@@ -1874,7 +1885,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     stop();
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        if (outErr) *outErr = "WSAStartup failed.";
+        if (outErr) *outErr = kErrWsa;
         return false;
     }
 
@@ -1893,7 +1904,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     if (!impl->init_crypto(invite.sessionKeyHex)) {
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "Invalid DirectNet session key in invite code.";
+        if (outErr) *outErr = "O código de convite tem uma chave de sessão inválida. Peça um convite novo ao Host.";
         return false;
     }
     BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&impl->myClientNonce), sizeof(impl->myClientNonce),
@@ -1944,7 +1955,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     if (impl->udp6 == INVALID_SOCKET && impl->udp4 == INVALID_SOCKET) {
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "Failed opening Guest DirectNet UDP sockets.";
+        if (outErr) *outErr = "Não foi possível abrir os sockets UDP do DirectNet neste PC. Verifique o firewall e tente de novo.";
         return false;
     }
 
@@ -1979,7 +1990,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
         impl->cleanup_sockets();
         delete impl;
         WSACleanup();
-        if (outErr) *outErr = "No reachable Host IP/port found in SF3 invite.";
+        if (outErr) *outErr = "O convite não traz nenhum endereço do Host que dê para alcançar. Peça um convite novo ao Host.";
         return false;
     }
 
@@ -2262,7 +2273,8 @@ bool DirectTunnel::add_guest_punch_return(const PunchReturnCode& pr) {
 
     std::lock_guard<std::mutex> lk(impl_->cmdMu);
     for (const auto& e : eps) impl_->pendingPunchAdds.push_back(e);
-    Logger::instance().info("DirectNet", "Added Guest Hole-Punch return target (" + std::to_string(eps.size()) + " endpoint(s)).");
+    Logger::instance().info("DirectNet", "Alvo de Hole-Punch do Guest adicionado (" + std::to_string(eps.size()) +
+                                             " endereço(s)).");
     return true;
 }
 

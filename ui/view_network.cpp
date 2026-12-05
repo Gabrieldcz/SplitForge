@@ -1,4 +1,8 @@
-// Tela de jogar com amigos pela internet (conexão direta e modo alternativo por VPN/LAN).
+// Tela de jogar com amigos pela internet (conexão direta e, em "Avançado", o modo alternativo por VPN/LAN).
+//
+// O que o usuário comum usa fica no topo com nomes simples ("Abrir sala", "Copiar convite", "Entrar").
+// Termos técnicos (portas, offset da conta Steam, NAT, UPnP, convite SF1, estatísticas) ficam na seção
+// recolhida "Avançado" no fim da tela.
 #include "ui/app_ui_internal.hpp"
 
 namespace sf {
@@ -9,52 +13,46 @@ void SplitForgeApp::draw_network_view() {
     ImGui::BeginChild("NetworkScroll", ImVec2(0.0f, 0.0f), false);
     ImGui::SetCursorPos(ImVec2(s(32.0f), s(26.0f)));
     const float maxW = std::min(s(940.0f), ImGui::GetContentRegionAvail().x - s(64.0f));
-    ImGui::BeginChild("NetworkInner", ImVec2(maxW, 0.0f), false, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("NetworkInner", ImVec2(maxW, 0.0f), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
 
     if (fonts_.title) ImGui::PushFont(fonts_.title);
-    ImGui::Text("Amigos Remotos (Direto P2P — Sem Radmin e Sem ZeroTier)");
+    ImGui::Text("Jogar com amigos pela internet");
     if (fonts_.title) ImGui::PopFont();
     ImGui::TextWrapped(
-        "Seu proprio PC vira o servidor criptografado (IPv6 direto + STUN + UPnP automatico em 1 porta UDP): "
-        "jogue com ate 6 pessoas por monitor enquanto amigos em outro estado entram direto no seu PC, sem pagar servidor e sem instalar VPN.");
+        "Seu PC vira o anfitrião e seus amigos entram direto nele, com conexão criptografada. "
+        "Não precisa instalar VPN (Radmin, ZeroTier) nem pagar servidor.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
     const DirectTunnelStatus dt = directTunnel_.get_status();
-    const bool dtBusy = directNetBusy_.load();
+    const bool dtBusy     = directNetBusy_.load();
+    const bool dtStopping = directNetStopping_.load();
     const uint16_t sharePort = activeProfile_.steamEmu.listenPortBase ? activeProfile_.steamEmu.listenPortBase : 47584;
 
-    // === SEÇÃO A: PC HOST = SERVIDOR (ZERO VPN!) ===
+    const ImVec4 kGreen(0.32f, 0.88f, 0.56f, 1.0f);
+    const ImVec4 kAmber(0.95f, 0.72f, 0.25f, 1.0f);
+    const ImVec4 kRed(0.95f, 0.38f, 0.38f, 1.0f);
+
+    // === 1. RECEBER AMIGOS NO MEU PC ===
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
-    ImGui::Text("1. Hospedar no Meu PC (Modo Servidor Direto)");
+    ImGui::Text("1. Receber amigos no meu PC");
     if (fonts_.heading) ImGui::PopFont();
     ImGui::Spacing();
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));
-    ImGui::BeginChild("DirectHostCard", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(14.0f)));
+    // AutoResizeY: o cartão tem a altura do conteúdo (sem isso ocupava o resto da tela e escondia a seção 2)
+    ImGui::BeginChild("DirectHostCard", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar);
 
     if (!dt.running) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Porta direta do jogo (opcional — 0 = automatico Steam/Photon, 2456 = Valheim):");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(s(110.0f));
-        ImGui::InputInt("##d_gport", &directGamePort_, 0, 0);
-        directGamePort_ = std::clamp(directGamePort_, 0, 65530);
-
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Offset Steam do amigo no convite:");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(s(110.0f));
-        ImGui::InputInt("##d_off", &inviteOffsetChoice_, 4, 4);
-        inviteOffsetChoice_ = std::clamp(inviteOffsetChoice_, 4, 200);
+        ImGui::TextDisabled("Abra uma sala e mande o convite para seus amigos.");
         ImGui::Spacing();
-
-        ImGui::BeginDisabled(dtBusy);
+        ImGui::BeginDisabled(dtBusy || dtStopping);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.176f, 0.643f, 0.306f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.224f, 0.725f, 0.365f, 1.0f));
-        if (ImGui::Button(dtBusy ? "Iniciando Servidor Direto (STUN/UPnP)..." : "Hospedar Servidor Direto no Meu PC (Sem VPN)",
-                          ImVec2(s(390.0f), s(40.0f)))) {
+        if (ImGui::Button(dtBusy ? "Abrindo sala…" : "Abrir sala no meu PC", ImVec2(s(260.0f), s(40.0f)))) {
             directNetBusy_.store(true);
             {
                 std::lock_guard<std::mutex> lk(asyncMu_);
@@ -77,96 +75,93 @@ void SplitForgeApp::draw_network_view() {
         ImGui::PopStyleColor(2);
         ImGui::EndDisabled();
     } else if (dt.mode == DirectTunnelMode::Host) {
-        ImGui::TextColored(ImVec4(0.32f, 0.88f, 0.56f, 1.0f),
-                           "SERVIDOR DIRETO ATIVO (AES-256 + HMAC) • UDP %u • %zu amigo(s) conectado(s)",
-                           static_cast<unsigned>(dt.boundV6Port ? dt.boundV6Port : dt.boundV4Port),
-                           dt.peers.size());
-        ImGui::TextDisabled("Diagnostico real: %s", dt.natProbe.summary.c_str());
-        if (dt.natProbe.upnp.found) {
-            ImGui::TextDisabled("Roteador UPnP: %s • Porta mapeada: %s%s",
-                                dt.natProbe.upnp.gatewayName.c_str(),
-                                dt.natProbe.upnp.mapped ? "SIM" : "NAO",
-                                dt.natProbe.routerBehindCgnat ? " (IPv4 em CGNAT — usando IPv6 direto/Hole Punch)" : "");
+        ImGui::TextColored(kGreen, "Sala aberta  •  %zu amigo(s) conectado(s)", dt.peers.size());
+        if (!dt.problemMessage.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+            ImGui::TextWrapped("%s", dt.problemMessage.c_str());
+            ImGui::PopStyleColor();
         }
         ImGui::Spacing();
 
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.945f, 0.561f, 0.263f, 1.0f));
-        if (ImGui::Button("Copiar Convite Direto (SF2)", ImVec2(s(240.0f), s(38.0f)))) {
+        if (ImGui::Button("Copiar convite", ImVec2(s(200.0f), s(38.0f)))) {
             ImGui::SetClipboardText(dt.inviteCode.c_str());
-            show_toast("Convite Direto SF2 copiado! Envie para seu amigo colar no SplitForge dele.", false, 5500);
+            show_toast("Convite copiado! Mande para seu amigo colar no SplitForge dele.", false, 5500);
         }
         ImGui::PopStyleColor(2);
         ImGui::SameLine(0.0f, s(10.0f));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
-        ImGui::BeginDisabled(directNetStopping_.load());
-        if (ImGui::Button(directNetStopping_.load() ? "Encerrando..." : "Encerrar Servidor Direto", ImVec2(s(200.0f), s(38.0f)))) {
+        ImGui::BeginDisabled(dtStopping);
+        if (ImGui::Button(dtStopping ? "Fechando…" : "Fechar sala", ImVec2(s(160.0f), s(38.0f)))) {
             begin_async_net_stop();
         }
         ImGui::EndDisabled();
         ImGui::PopStyleColor();
 
+        // Amigo não conseguiu entrar: o código de resposta dele abre caminho pelo roteador dos dois lados
         ImGui::Spacing();
-        ImGui::TextDisabled("Se o roteador/CGNAT bloquear entrada direta, peca o codigo SFP do amigo e cole abaixo (Hole Punch simultaneo):");
-        ImGui::SetNextItemWidth(-s(200.0f));
-        ImGui::InputTextWithHint("##sfp_in", "SFP|2804:...|177.x.x.x|...|...|...", directPunchInBuf_, sizeof(directPunchInBuf_));
+        ImGui::TextWrapped("Seu amigo não conseguiu entrar? Peça a ele o código de resposta que aparece na tela dele e cole aqui:");
+        ImGui::SetNextItemWidth(-s(210.0f));
+        ImGui::InputTextWithHint("##sfp_in", "Código de resposta (começa com SFP|)", directPunchInBuf_, sizeof(directPunchInBuf_));
         ImGui::SameLine();
-        if (ImGui::Button("Perfurar NAT (SFP)", ImVec2(-1.0f, 0.0f))) {
+        if (ImGui::Button("Usar código do amigo", ImVec2(-1.0f, 0.0f))) {
             PunchReturnCode pr{};
             if (DirectNat::decode_punch_return(directPunchInBuf_, pr) && directTunnel_.add_guest_punch_return(pr)) {
                 directPunchInBuf_[0] = '\0';
-                show_toast("Hole Punch simultaneo enviado! O amigo deve conectar em segundos.", false, 5000);
+                show_toast("Código recebido! Seu amigo deve conectar em alguns segundos.", false, 5000);
             } else {
-                show_toast("Codigo SFP invalido.", true, 4500);
+                show_toast("Esse código de resposta não é válido. Peça ao amigo para copiar de novo.", true, 4500);
             }
         }
 
         if (!dt.peers.empty()) {
             ImGui::Spacing();
-            if (ImGui::BeginTable("DirectPeersTbl", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-                ImGui::TableSetupColumn("IP Virtual", ImGuiTableColumnFlags_WidthFixed, s(120.0f));
-                ImGui::TableSetupColumn("Endereco Remoto", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("Ping", ImGuiTableColumnFlags_WidthFixed, s(80.0f));
-                ImGui::TableSetupColumn("Pacotes", ImGuiTableColumnFlags_WidthFixed, s(140.0f));
+            if (ImGui::BeginTable("DirectPeersSimple", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Amigo", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Ping", ImGuiTableColumnFlags_WidthFixed, s(100.0f));
                 ImGui::TableHeadersRow();
+                int n = 1;
                 for (const auto& p : dt.peers) {
                     ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0); ImGui::TextColored(ImVec4(0.32f, 0.88f, 0.56f, 1.0f), "%s", p.virtualIp.c_str());
-                    ImGui::TableSetColumnIndex(1); ImGui::Text("%s", p.remoteEndpoint.c_str());
-                    ImGui::TableSetColumnIndex(2);
-                    if (p.rttMs >= 0) ImGui::Text("%d ms", p.rttMs); else ImGui::TextDisabled("...");
-                    ImGui::TableSetColumnIndex(3); ImGui::Text("%llu rx / %llu tx", (unsigned long long)p.rxPackets, (unsigned long long)p.txPackets);
+                    ImGui::TableSetColumnIndex(0); ImGui::TextColored(kGreen, "Amigo %d", n++);
+                    ImGui::TableSetColumnIndex(1);
+                    if (p.rttMs >= 0) ImGui::Text("%d ms", p.rttMs); else ImGui::TextDisabled("…");
                 }
                 ImGui::EndTable();
             }
         }
     } else {
-        ImGui::TextDisabled("Voce esta conectado como Convidado em outro servidor. Desconecte abaixo para hospedar.");
+        ImGui::TextDisabled("Você está conectado na sala de outro PC. Desconecte abaixo para abrir a sua.");
     }
 
     ImGui::EndChild();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
     ImGui::Spacing();
 
-    // === SEÇÃO B: ENTRAR DIRETO NO PC DO AMIGO (ZERO VPN!) ===
+    // === 2. ENTRAR NA SALA DE UM AMIGO ===
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
-    ImGui::Text("2. Entrar no Servidor de Outro PC (Direto Sem VPN)");
+    ImGui::Text("2. Entrar na sala de um amigo");
     if (fonts_.heading) ImGui::PopFont();
     ImGui::Spacing();
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));
-    ImGui::BeginChild("DirectGuestCard", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(14.0f)));
+    ImGui::BeginChild("DirectGuestCard", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar);
 
     if (dt.mode != DirectTunnelMode::Guest) {
-        ImGui::TextDisabled("Cole aqui o Convite Direto (SF2|...) recebido do seu amigo:");
-        ImGui::SetNextItemWidth(-s(240.0f));
-        ImGui::InputTextWithHint("##sf2_in", "SF2|2804:...|177.x.x.x|47590|...", directInviteInBuf_, sizeof(directInviteInBuf_));
+        ImGui::TextDisabled("Cole aqui o convite que seu amigo mandou:");
+        ImGui::SetNextItemWidth(-s(170.0f));
+        ImGui::InputTextWithHint("##sf2_in", "Convite (começa com SF3|)", directInviteInBuf_, sizeof(directInviteInBuf_));
         ImGui::SameLine();
-        ImGui::BeginDisabled(dtBusy || dt.running);
+        ImGui::BeginDisabled(dtBusy || dt.running || dtStopping);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
-        if (ImGui::Button(dtBusy ? "Conectando..." : "Conectar Direto (Sem VPN)", ImVec2(-1.0f, 0.0f))) {
+        if (ImGui::Button(dtBusy ? "Conectando…" : "Entrar", ImVec2(-1.0f, 0.0f))) {
             DirectInvite inv{};
-            if (DirectNat::decode_direct_invite(directInviteInBuf_, inv)) {
+            std::string decodeErr;
+            if (DirectNat::decode_direct_invite(directInviteInBuf_, inv, &decodeErr)) {
                 settings_.steamAccountOffset = inv.accountOffset;
                 activeProfile_.steamEmu.listenPortBase = inv.steamPort;
                 activeProfile_.steamEmu.allowExternalInternet = true;
@@ -189,40 +184,37 @@ void SplitForgeApp::draw_network_view() {
                     }
                     directNetBusy_.store(false);
                 });
-                show_toast("Conectando direto ao PC do Host (criptografado, sem VPN)...", false, 5000);
+                show_toast("Conectando ao PC do seu amigo…", false, 5000);
             } else {
-                show_toast("Codigo SF2 invalido. Peca ao Host para clicar em 'Copiar Convite Direto (SF2)'.", true, 5500);
+                show_toast(decodeErr.empty() ? "Esse convite não é válido. Peça ao seu amigo para clicar em \"Copiar convite\" de novo."
+                                             : decodeErr, true, 6500);
             }
         }
         ImGui::PopStyleColor();
         ImGui::EndDisabled();
     } else {
-        if (dt.connected) {
-            ImGui::TextColored(ImVec4(0.32f, 0.88f, 0.56f, 1.0f),
-                               "CONECTADO AO HOST • %s • Ping: %d ms • Slot Virtual 127.10.0.%u",
-                               dt.activeTransport.c_str(), dt.rttMs >= 0 ? dt.rttMs : 0,
-                               static_cast<unsigned>(dt.localSlot));
-            ImGui::TextDisabled("Volte na Biblioteca e clique em 'Jogar em Tela Dividida' — Steam LAN, Photon e LAN direta ja trafegam pelo tunel.");
-            ImGui::TextDisabled("Trafego criptografado: %llu UDP • %llu streams TCP • %llu KB",
-                                (unsigned long long)dt.udpRelayed,
-                                (unsigned long long)dt.tcpStreamsOpened,
-                                (unsigned long long)(dt.tcpBytesRelayed / 1024));
+        if (dt.hostLost) {
+            ImGui::TextColored(kAmber, "Reconectando ao Host…");
+            ImGui::TextDisabled("O PC do seu amigo parou de responder. O SplitForge tenta de novo sozinho.");
+        } else if (dt.connected) {
+            ImGui::TextColored(kGreen, "Conectado ao seu amigo  •  Ping: %d ms", dt.rttMs >= 0 ? dt.rttMs : 0);
+            ImGui::TextDisabled("Agora volte à Biblioteca e clique em \"Jogar em Tela Dividida\".");
         } else {
-            ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.0f),
-                               "Tentando conexao direta (IPv6 + IPv4)... Se demorar mais de 5s, envie o codigo SFP abaixo para o Host.");
+            ImGui::TextColored(kAmber, "Tentando conectar…");
+            ImGui::TextWrapped("Se demorar mais de 5 segundos, copie o código de resposta abaixo e mande para o seu amigo colar na tela dele.");
         }
         ImGui::Spacing();
         if (!dt.punchReturnCode.empty()) {
-            if (ImGui::Button("Copiar Codigo de Retorno (SFP - Hole Punch)", ImVec2(s(320.0f), s(36.0f)))) {
+            if (ImGui::Button("Copiar código de resposta", ImVec2(s(240.0f), s(36.0f)))) {
                 ImGui::SetClipboardText(dt.punchReturnCode.c_str());
-                show_toast("Codigo SFP copiado! Envie ao Host para perfurar o NAT simultaneamente.", false, 5500);
+                show_toast("Código de resposta copiado! Mande para o seu amigo.", false, 5500);
             }
             ImGui::SameLine(0.0f, s(10.0f));
         }
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
-        ImGui::BeginDisabled(directNetStopping_.load());
+        ImGui::BeginDisabled(dtStopping);
         const bool disconnectClicked =
-            ImGui::Button(directNetStopping_.load() ? "Desconectando..." : "Desconectar", ImVec2(s(140.0f), s(36.0f)));
+            ImGui::Button(dtStopping ? "Desconectando…" : "Desconectar", ImVec2(s(160.0f), s(36.0f)));
         ImGui::EndDisabled();
         if (disconnectClicked) {
             begin_async_net_stop();
@@ -232,135 +224,216 @@ void SplitForgeApp::draw_network_view() {
         ImGui::PopStyleColor();
     }
 
+    if (!dt.problemMessage.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+        ImGui::TextWrapped("%s", dt.problemMessage.c_str());
+        ImGui::PopStyleColor();
+    }
     {
         std::lock_guard<std::mutex> lk(asyncMu_);
         if (!directNetLastErr_.empty()) {
-            ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "Erro DirectNet: %s", directNetLastErr_.c_str());
+            // O núcleo pode devolver o erro em inglês/técnico: mostra uma frase simples em português
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+            ImGui::TextWrapped("Não foi possível conectar: %s", ui_logic::friendly_error_text(directNetLastErr_).c_str());
+            ImGui::PopStyleColor();
         }
     }
     ImGui::EndChild();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
-    // === SEÇÃO C: MODO OPCIONAL LEGADO DE VPN / LAN MANUAL ===
-    if (ImGui::TreeNode("Modo Alternativo: VPN Externa ou LAN Manual (Radmin / Tailscale / SF1)")) {
+    // === AVANÇADO (recolhido): opções técnicas, diagnóstico e o modo alternativo por VPN/LAN ===
+    if (ImGui::CollapsingHeader("Avançado")) {
         ImGui::Spacing();
-        if (ImGui::SmallButton("Atualizar Interfaces")) {
-            networkAdapters_ = LanNetwork::enumerate_ipv4_adapters();
-        }
+        ImGui::TextDisabled("Só mexa aqui se souber o que está fazendo ou se o suporte pedir.");
         ImGui::Spacing();
 
-        if (ImGui::BeginTable("AdaptersTbl", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Tipo", ImGuiTableColumnFlags_WidthFixed, s(120.0f));
-            ImGui::TableSetupColumn("Interface", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("IPv4", ImGuiTableColumnFlags_WidthFixed, s(155.0f));
-            ImGui::TableSetupColumn("Acoes", ImGuiTableColumnFlags_WidthFixed, s(265.0f));
-            ImGui::TableHeadersRow();
+        // Opções da sala (só podem mudar com a sala fechada)
+        if (fonts_.bold) ImGui::PushFont(fonts_.bold);
+        ImGui::Text("Opções da sala");
+        if (fonts_.bold) ImGui::PopFont();
+        ImGui::BeginDisabled(dt.running);
+        ImGui::SetNextItemWidth(s(120.0f));
+        ImGui::InputInt("Porta direta do jogo (0 = automática pela Steam/Photon; ex.: 2456 no Valheim)", &directGamePort_, 0, 0);
+        directGamePort_ = std::clamp(directGamePort_, 0, 65530);
+        ImGui::SetNextItemWidth(s(120.0f));
+        ImGui::InputInt("Número da conta Steam do amigo no convite (offset)", &inviteOffsetChoice_, 4, 4);
+        inviteOffsetChoice_ = std::clamp(inviteOffsetChoice_, 4, 200);
+        ImGui::EndDisabled();
 
-            for (size_t i = 0; i < networkAdapters_.size(); ++i) {
-                const auto& a = networkAdapters_[i];
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextColored(a.isVirtualLan ? ImVec4(0.32f, 0.88f, 0.56f, 1.0f) : ImVec4(0.76f, 0.80f, 0.86f, 1.0f),
-                                   "%s", a.kind.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%s", a.friendlyName.c_str());
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%s", a.ipv4.c_str());
-                ImGui::TableSetColumnIndex(3);
-                if (ImGui::SmallButton("Copiar IP")) {
-                    ImGui::SetClipboardText(a.ipv4.c_str());
-                    show_toast("IP copiado: " + a.ipv4, false, 4000);
+        // Diagnóstico da conexão atual
+        if (dt.running) {
+            ImGui::Spacing();
+            if (fonts_.bold) ImGui::PushFont(fonts_.bold);
+            ImGui::Text("Diagnóstico da conexão");
+            if (fonts_.bold) ImGui::PopFont();
+            if (dt.mode == DirectTunnelMode::Host) {
+                ImGui::TextDisabled("Túnel criptografado (AES-256 + HMAC) na porta UDP %u",
+                                    static_cast<unsigned>(dt.boundV6Port ? dt.boundV6Port : dt.boundV4Port));
+                ImGui::TextDisabled("Rede: %s", dt.natProbe.summary.c_str());
+                if (dt.natProbe.upnp.found) {
+                    ImGui::TextDisabled("Roteador UPnP: %s  •  Porta aberta no roteador: %s%s",
+                                        dt.natProbe.upnp.gatewayName.c_str(),
+                                        dt.natProbe.upnp.mapped ? "sim" : "não",
+                                        dt.natProbe.routerBehindCgnat ? " (IPv4 em CGNAT — usando IPv6 direto/hole punch)" : "");
                 }
-                ImGui::SameLine(0.0f, s(6.0f));
-                if (ImGui::SmallButton("Convite SF1")) {
-                    const std::string code = LanNetwork::encode_invite_code({a.ipv4, sharePort, inviteOffsetChoice_});
-                    ImGui::SetClipboardText(code.c_str());
-                    show_toast("Convite SF1 copiado (" + code + ")!", false, 6000);
+                if (!dt.peers.empty() &&
+                    ImGui::BeginTable("DirectPeersTbl", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("IP virtual", ImGuiTableColumnFlags_WidthFixed, s(120.0f));
+                    ImGui::TableSetupColumn("Endereço remoto", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableSetupColumn("Ping", ImGuiTableColumnFlags_WidthFixed, s(80.0f));
+                    ImGui::TableSetupColumn("Pacotes", ImGuiTableColumnFlags_WidthFixed, s(150.0f));
+                    ImGui::TableHeadersRow();
+                    for (const auto& p : dt.peers) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0); ImGui::TextColored(kGreen, "%s", p.virtualIp.c_str());
+                        ImGui::TableSetColumnIndex(1); ImGui::Text("%s", p.remoteEndpoint.c_str());
+                        ImGui::TableSetColumnIndex(2);
+                        if (p.rttMs >= 0) ImGui::Text("%d ms", p.rttMs); else ImGui::TextDisabled("…");
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::Text("%llu receb. / %llu env.", (unsigned long long)p.rxPackets, (unsigned long long)p.txPackets);
+                    }
+                    ImGui::EndTable();
                 }
-                ImGui::PopID();
+            } else {
+                ImGui::TextDisabled("Caminho: %s  •  Vaga virtual 127.10.0.%u",
+                                    dt.activeTransport.empty() ? "procurando…" : dt.activeTransport.c_str(),
+                                    static_cast<unsigned>(dt.localSlot));
+                ImGui::TextDisabled("Steam LAN, Photon e LAN direta passam pelo túnel criptografado.");
+                ImGui::TextDisabled("Tráfego: %llu pacotes UDP  •  %llu conexões TCP  •  %llu KB",
+                                    (unsigned long long)dt.udpRelayed,
+                                    (unsigned long long)dt.tcpStreamsOpened,
+                                    (unsigned long long)(dt.tcpBytesRelayed / 1024));
             }
-            ImGui::EndTable();
         }
 
         ImGui::Spacing();
-        ImGui::TextDisabled("Aplicar convite SF1 (VPN/LAN manual):");
-        ImGui::SetNextItemWidth(-s(290.0f));
-        ImGui::InputTextWithHint("##inv_in", "SF1|26.15.80.12|47584|4", inviteCodeBuf_, sizeof(inviteCodeBuf_));
-        ImGui::SameLine();
-        if (ImGui::Button("Aplicar SF1", ImVec2(s(145.0f), 0.0f))) {
-            InviteCode inv{};
-            if (LanNetwork::decode_invite_code(inviteCodeBuf_, inv)) {
-                if (std::find(settings_.remotePeerIps.begin(), settings_.remotePeerIps.end(), inv.hostIp) == settings_.remotePeerIps.end()) {
-                    settings_.remotePeerIps.push_back(inv.hostIp);
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        // Modo alternativo: VPN própria ou rede local (convite SF1)
+        if (ImGui::TreeNode("Usar VPN própria ou rede local (Radmin, Tailscale, convite SF1)")) {
+            ImGui::Spacing();
+            if (ImGui::SmallButton("Atualizar placas de rede")) {
+                networkAdapters_ = LanNetwork::enumerate_ipv4_adapters();
+            }
+            ImGui::Spacing();
+
+            if (ImGui::BeginTable("AdaptersTbl", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Tipo", ImGuiTableColumnFlags_WidthFixed, s(120.0f));
+                ImGui::TableSetupColumn("Placa de rede", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("IPv4", ImGuiTableColumnFlags_WidthFixed, s(155.0f));
+                ImGui::TableSetupColumn("Ações", ImGuiTableColumnFlags_WidthFixed, s(265.0f));
+                ImGui::TableHeadersRow();
+
+                for (size_t i = 0; i < networkAdapters_.size(); ++i) {
+                    const auto& a = networkAdapters_[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextColored(a.isVirtualLan ? kGreen : ImVec4(0.76f, 0.80f, 0.86f, 1.0f), "%s", a.kind.c_str());
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Text("%s", a.friendlyName.c_str());
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::Text("%s", a.ipv4.c_str());
+                    ImGui::TableSetColumnIndex(3);
+                    if (ImGui::SmallButton("Copiar IP")) {
+                        ImGui::SetClipboardText(a.ipv4.c_str());
+                        show_toast("IP copiado: " + a.ipv4, false, 4000);
+                    }
+                    ImGui::SameLine(0.0f, s(6.0f));
+                    if (ImGui::SmallButton("Copiar convite SF1")) {
+                        const std::string code = LanNetwork::encode_invite_code({a.ipv4, sharePort, inviteOffsetChoice_});
+                        ImGui::SetClipboardText(code.c_str());
+                        show_toast("Convite SF1 copiado (" + code + ")!", false, 6000);
+                    }
+                    ImGui::PopID();
                 }
-                settings_.steamAccountOffset = inv.accountOffset;
-                activeProfile_.steamEmu.listenPortBase = inv.port;
-                activeProfile_.steamEmu.allowExternalInternet = true;
-                playerCount_ = 1;
-                recompute_slot_rects();
+                ImGui::EndTable();
+            }
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("Usar um convite SF1 recebido (VPN ou rede local):");
+            ImGui::SetNextItemWidth(-s(290.0f));
+            ImGui::InputTextWithHint("##inv_in", "SF1|26.15.80.12|47584|4", inviteCodeBuf_, sizeof(inviteCodeBuf_));
+            ImGui::SameLine();
+            if (ImGui::Button("Usar convite SF1", ImVec2(s(145.0f), 0.0f))) {
+                InviteCode inv{};
+                if (LanNetwork::decode_invite_code(inviteCodeBuf_, inv)) {
+                    if (std::find(settings_.remotePeerIps.begin(), settings_.remotePeerIps.end(), inv.hostIp) == settings_.remotePeerIps.end()) {
+                        settings_.remotePeerIps.push_back(inv.hostIp);
+                    }
+                    settings_.steamAccountOffset = inv.accountOffset;
+                    activeProfile_.steamEmu.listenPortBase = inv.port;
+                    activeProfile_.steamEmu.allowExternalInternet = true;
+                    playerCount_ = 1;
+                    recompute_slot_rects();
+                    library_.save_settings(settingsPath_, settings_);
+                    begin_async_preflight();
+                    show_toast("Convite SF1 aplicado! Anfitrião: " + inv.hostIp, false, 5000);
+                } else {
+                    show_toast("Esse convite SF1 não é válido.", true, 5000);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Sou o anfitrião (+0)", ImVec2(-1.0f, 0.0f))) {
+                settings_.steamAccountOffset = 0;
                 library_.save_settings(settingsPath_, settings_);
                 begin_async_preflight();
-                show_toast("Convite SF1 aplicado! Host " + inv.hostIp, false, 5000);
-            } else {
-                show_toast("Codigo SF1 invalido.", true, 5000);
             }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Modo Host (+0)", ImVec2(-1.0f, 0.0f))) {
-            settings_.steamAccountOffset = 0;
-            library_.save_settings(settingsPath_, settings_);
-            begin_async_preflight();
-        }
 
-        bool dirty = false;
-        ImGui::Spacing();
-        ImGui::SetNextItemWidth(s(280.0f));
-        ImGui::InputTextWithHint("##peer_ip", "Adicionar IPv4 manual", newPeerIpBuf_, sizeof(newPeerIpBuf_));
-        ImGui::SameLine();
-        if (ImGui::Button("Adicionar IP", ImVec2(s(135.0f), 0.0f))) {
-            const std::string ip(newPeerIpBuf_);
-            if (LanNetwork::is_valid_ipv4(ip)) {
-                if (std::find(settings_.remotePeerIps.begin(), settings_.remotePeerIps.end(), ip) == settings_.remotePeerIps.end()) {
-                    settings_.remotePeerIps.push_back(ip);
-                    dirty = true;
+            bool dirty = false;
+            ImGui::Spacing();
+            ImGui::SetNextItemWidth(s(280.0f));
+            ImGui::InputTextWithHint("##peer_ip", "Adicionar IPv4 de outro PC", newPeerIpBuf_, sizeof(newPeerIpBuf_));
+            ImGui::SameLine();
+            if (ImGui::Button("Adicionar IP", ImVec2(s(135.0f), 0.0f))) {
+                const std::string ip(newPeerIpBuf_);
+                if (LanNetwork::is_valid_ipv4(ip)) {
+                    if (std::find(settings_.remotePeerIps.begin(), settings_.remotePeerIps.end(), ip) == settings_.remotePeerIps.end()) {
+                        settings_.remotePeerIps.push_back(ip);
+                        dirty = true;
+                    }
+                    newPeerIpBuf_[0] = '\0';
+                } else {
+                    show_toast("Esse IP não é válido (exemplo: 26.15.80.12).", true, 4000);
                 }
-                newPeerIpBuf_[0] = '\0';
             }
-        }
 
-        if (!settings_.remotePeerIps.empty()) {
-            for (size_t i = 0; i < settings_.remotePeerIps.size(); ++i) {
-                ImGui::PushID(900 + static_cast<int>(i));
-                ImGui::BulletText("%s", settings_.remotePeerIps[i].c_str());
-                ImGui::SameLine(s(220.0f));
-                if (ImGui::SmallButton("Remover")) {
-                    settings_.remotePeerIps.erase(settings_.remotePeerIps.begin() + static_cast<ptrdiff_t>(i));
-                    dirty = true;
+            if (!settings_.remotePeerIps.empty()) {
+                for (size_t i = 0; i < settings_.remotePeerIps.size(); ++i) {
+                    ImGui::PushID(900 + static_cast<int>(i));
+                    ImGui::BulletText("%s", settings_.remotePeerIps[i].c_str());
+                    ImGui::SameLine(s(220.0f));
+                    if (ImGui::SmallButton("Remover")) {
+                        settings_.remotePeerIps.erase(settings_.remotePeerIps.begin() + static_cast<ptrdiff_t>(i));
+                        dirty = true;
+                        ImGui::PopID();
+                        break;
+                    }
                     ImGui::PopID();
-                    break;
                 }
-                ImGui::PopID();
             }
-        }
 
-        if (ImGui::Checkbox("Broadcast automatico nas sub-redes LAN ativas", &settings_.autoBroadcastLocalSubnets)) {
-            dirty = true;
+            if (ImGui::Checkbox("Avisar automaticamente as redes locais ativas (broadcast)", &settings_.autoBroadcastLocalSubnets)) {
+                dirty = true;
+            }
+            ImGui::SetNextItemWidth(s(160.0f));
+            if (ImGui::InputInt("Conta Steam deste PC (0 = anfitrião, 4 = amigo 1, 8 = amigo 2)", &settings_.steamAccountOffset, 4, 4)) {
+                settings_.steamAccountOffset = std::clamp(settings_.steamAccountOffset, 0, 1000);
+                dirty = true;
+            }
+            if (dirty) {
+                library_.save_settings(settingsPath_, settings_);
+                begin_async_preflight();
+            }
+            ImGui::TreePop();
         }
-        ImGui::SetNextItemWidth(s(160.0f));
-        if (ImGui::InputInt("Offset de Conta Steam (0=Host, 4=Amigo 1, 8=Amigo 2)", &settings_.steamAccountOffset, 4, 4)) {
-            settings_.steamAccountOffset = std::clamp(settings_.steamAccountOffset, 0, 1000);
-            dirty = true;
-        }
-        if (dirty) {
-            library_.save_settings(settingsPath_, settings_);
-            begin_async_preflight();
-        }
-        ImGui::TreePop();
     }
 
     ImGui::EndChild();

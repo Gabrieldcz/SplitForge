@@ -178,7 +178,7 @@ bool SessionManager::start_session(const GameEntry& game,
         if (progressCb) progressCb(msg, frac);
     };
     if (running_) {
-        if (outErr) *outErr = "A split-screen session is already running.";
+        if (outErr) *outErr = "Ja existe uma sessao de tela dividida em andamento.";
         return false;
     }
     if (players.empty()) {
@@ -390,7 +390,8 @@ bool SessionManager::start_session(const GameEntry& game,
         if (!WorkspaceBuilder::build_instance_workspace(
                 game.installDir, game.executablePath, profile, settings.customInstanceRoot,
                 ps.slot.playerIndex, ps.workspace, &localErr)) {
-            ps.err = "Workspace build failed (" + ps.slot.nickname + "): " + localErr;
+            Logger::instance().error("Session", "Workspace build failed (" + ps.slot.nickname + "): " + localErr);
+            ps.err = "Nao foi possivel preparar a pasta de " + ps.slot.nickname + ". " + localErr;
             return;
         }
 
@@ -400,7 +401,8 @@ bool SessionManager::start_session(const GameEntry& game,
                 effectiveSettings, profile, ps.workspace, game.steamAppId,
                 ps.slot.playerIndex, ps.slot.nickname, ps.steamId);
             if (!ps.emuDeploy.ok) {
-                ps.err = "Steam LAN deploy failed (" + ps.slot.nickname + "): " + ps.emuDeploy.error;
+                Logger::instance().error("Session", "Steam LAN deploy failed (" + ps.slot.nickname + "): " + ps.emuDeploy.error);
+                ps.err = "Falha ao preparar o Steam LAN de " + ps.slot.nickname + " (detalhes no log): " + ps.emuDeploy.error;
                 return;
             }
         }
@@ -427,7 +429,8 @@ bool SessionManager::start_session(const GameEntry& game,
         tv.saveDir     = wide_to_utf8(ps.workspace.profileDir.wstring());
 
         if (!ConfigPatcher::apply_profile_patches(profile, scopeDirs, tv, journal_, &localErr)) {
-            ps.err = "Config patch failed (" + ps.slot.nickname + "): " + localErr;
+            Logger::instance().error("Session", "Config patch failed (" + ps.slot.nickname + "): " + localErr);
+            ps.err = "Falha ao ajustar as configuracoes do jogo para " + ps.slot.nickname + ": " + localErr;
             return;
         }
 
@@ -533,10 +536,11 @@ bool SessionManager::start_session(const GameEntry& game,
             &si, &pi);
 
         if (!launched) {
-            const std::string err = "CreateProcessW failed for P" + std::to_string(ps.slot.playerIndex + 1) +
-                                    ": " + format_win32_error(GetLastError());
-            Logger::instance().error("Session", err);
-            if (outErr) *outErr = err;
+            const DWORD cpErr = GetLastError();
+            Logger::instance().error("Session", "CreateProcessW failed for P" + std::to_string(ps.slot.playerIndex + 1) +
+                                                ": " + format_win32_error(cpErr));
+            if (outErr) *outErr = "Nao foi possivel abrir o jogo para " + ps.slot.nickname + " (" + format_win32_error(cpErr) +
+                                  "). Confira se o executavel existe e se o antivirus nao o bloqueou.";
             close_pending_threads();
             instances_.push_back(std::move(inst));
             stop_session_internal(0);

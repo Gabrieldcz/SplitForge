@@ -22,7 +22,7 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
 
     {
         std::lock_guard<std::mutex> lock(asyncMu_);
-        startupStageText_ = isRescan ? "Atualizando biblioteca e dispositivos..." : "Verificando backups e configuracoes...";
+        startupStageText_ = isRescan ? "Atualizando biblioteca e dispositivos…" : "Verificando backups e configurações…";
         startupProgress_  = 0.12f;
     }
 
@@ -50,7 +50,7 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
             payload.recoveredBackups = BackupJournal::recover_pending_journals(appDataDirCopy / L"backups");
         }
 
-        set_progress("Carregando perfis e biblioteca...", 0.30f);
+        set_progress("Carregando perfis e biblioteca…", 0.30f);
         GameLibrary libLocal;
         if (loadSettingsFromDisk) {
             libLocal.load_settings(settingsPathCopy, payload.settings);
@@ -65,7 +65,7 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
             appDataDirCopy / L"profiles",
         });
 
-        set_progress("Detectando controles, monitores e rede...", 0.55f);
+        set_progress("Detectando controles, monitores e rede…", 0.55f);
         payload.monitors        = WindowManager::enumerate_monitors();
         DeviceManager dmLocal;
         payload.audioDevices    = dmLocal.enumerate_audio_outputs();
@@ -75,7 +75,7 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
         // Procura o RetroBat nos discos aqui, fora da thread da UI (varre todas as unidades e pode demorar em HD/USB lento)
         payload.retrobatRoots   = RetroBatSync::find_connected_retrobat_roots();
 
-        set_progress(isRescan ? "Reescaneando biblioteca de jogos..." : "Carregando biblioteca de jogos...", 0.78f);
+        set_progress(isRescan ? "Atualizando a biblioteca de jogos…" : "Carregando a biblioteca de jogos…", 0.78f);
         payload.games = libLocal.scan_all_games(payload.settings, {}, isRescan);
         for (auto& g : payload.games) {
             if (const auto* matched = ProfileManager::match_profile(payload.profiles, g)) {
@@ -83,7 +83,7 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
             }
         }
 
-        set_progress("Carregando capas...", 0.92f);
+        set_progress("Carregando capas…", 0.92f);
         payload.steamCacheDirs = TextureManager::discover_steam_cache_dirs();
         int heroesFound = 0, logosFound = 0, iconsFound = 0;
         for (const auto& g : payload.games) {
@@ -106,10 +106,10 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
 
         Logger::instance().info(
             "App",
-            std::string(isRescan ? "Rescan" : "Startup") + " finished in " +
-                std::to_string(GetTickCount64() - tBootStart) + " ms (art: " +
-                std::to_string(heroesFound) + " heroes, " + std::to_string(logosFound) +
-                " logos, " + std::to_string(iconsFound) + " Steam icons).");
+            std::string(isRescan ? "Nova varredura" : "Inicialização") + " concluída em " +
+                std::to_string(GetTickCount64() - tBootStart) + " ms (capas: " +
+                std::to_string(heroesFound) + " banners, " + std::to_string(logosFound) +
+                " logos, " + std::to_string(iconsFound) + " ícones da Steam).");
 
         {
             std::lock_guard<std::mutex> lock(asyncMu_);
@@ -149,7 +149,7 @@ void SplitForgeApp::begin_async_art_fetch() {
         for (auto& job : jobs) {
             if (stopRequested_.load()) break;
             if (fetch_missing_steam_cdn_art(job.steamAppId, cacheRoot, job.currentArt, &stopRequested_)) {
-                Logger::instance().info("Art", "Cached official Steam artwork for external AppID " +
+                Logger::instance().info("Art", "Capa oficial da Steam baixada para o AppID externo " +
                                                    std::to_string(job.steamAppId) + ".");
                 updated[job.gameId] = job.currentArt;
             }
@@ -184,7 +184,7 @@ void SplitForgeApp::tick_background_session() {
         if (sessionWasRunning_) {
             sessionWasRunning_ = false;
             if (retrobatAutoExitAfterSession_) {
-                Logger::instance().info("RetroBat", "Session ended; returning cleanly to RetroBat.");
+                Logger::instance().info("RetroBat", "Sessão encerrada; voltando ao RetroBat.");
                 wantsExit_.store(true);
             }
         }
@@ -199,7 +199,7 @@ void SplitForgeApp::tick_background_session() {
         if (!sessionMgr_.is_running() && sessionWasRunning_) {
             sessionWasRunning_ = false;
             if (retrobatAutoExitAfterSession_) {
-                Logger::instance().info("RetroBat", "All instances closed; returning cleanly to RetroBat.");
+                Logger::instance().info("RetroBat", "Todas as cópias fecharam; voltando ao RetroBat.");
                 wantsExit_.store(true);
             }
         }
@@ -312,6 +312,11 @@ void SplitForgeApp::start_preflight_worker(PreflightRequest req) {
 void SplitForgeApp::begin_async_launch() {
     if (busyOverlayActive_.load() || sessionMgr_.is_running()) return;
     if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) return;
+    if (preflight_.hasBlockers()) {
+        // Também cobre o atalho do controle no modo RetroBat: com bloqueio no preflight não inicia
+        show_toast("Resolva os itens em vermelho antes de iniciar.", true, 5000);
+        return;
+    }
 
     if (sessionWorker_.joinable()) sessionWorker_.join();
 
@@ -330,7 +335,7 @@ void SplitForgeApp::begin_async_launch() {
     {
         std::lock_guard<std::mutex> lock(asyncMu_);
         busyTitle_         = "Iniciando " + game.name;
-        busyStepText_      = "Preparando instancias...";
+        busyStepText_      = "Preparando as cópias do jogo…";
         busyResultErr_.clear();
         busyProgress_      = 0.05f;
         busyTaskIsLaunch_  = true;
@@ -368,8 +373,8 @@ void SplitForgeApp::begin_async_stop() {
 
     {
         std::lock_guard<std::mutex> lock(asyncMu_);
-        busyTitle_         = "Encerrando sessao";
-        busyStepText_      = "Fechando instancias e restaurando backups...";
+        busyTitle_         = "Encerrando sessão";
+        busyStepText_      = "Fechando as cópias e restaurando backups…";
         busyResultErr_.clear();
         busyProgress_      = 0.45f;
         busyTaskIsLaunch_  = false;
@@ -382,7 +387,7 @@ void SplitForgeApp::begin_async_stop() {
         sessionMgr_.stop_session();
         {
             std::lock_guard<std::mutex> lock(asyncMu_);
-            busyStepText_      = "Backups restaurados com seguranca.";
+            busyStepText_      = "Backups restaurados com segurança.";
             busyProgress_      = 1.0f;
             busyTaskSucceeded_ = true;
         }
@@ -568,15 +573,18 @@ void SplitForgeApp::poll_async_tasks() {
 
         if (isLaunch) {
             if (ok) {
+                lastLaunchError_.clear();
                 sessionWasRunning_ = true;
                 sessionMgr_.attach_ui_thread_hooks(hostHwnd_, settings_);
-                show_toast("Sessao ativa — Ctrl+Home teclado/mouse | Ctrl+M 16:9 | Ctrl+R ajusta | Ctrl+Q encerra", false, 7500);
+                show_toast("Sessão ativa — Ctrl+Home teclado/mouse  •  Ctrl+M 16:9  •  Ctrl+R ajusta  •  Ctrl+Q encerra", false, 7500);
                 if (minimizeOnLaunch_ && hostHwnd_) {
                     textures_.evict_large_textures();
                     ShowWindow(hostHwnd_, SW_MINIMIZE);
                 }
             } else {
-                show_toast("Falha ao iniciar: " + err, true, 12000);
+                // A mensagem do núcleo pode ser longa: o texto inteiro fica no quadro abaixo do botão de jogar
+                lastLaunchError_ = ui_logic::friendly_error_text(err);
+                show_toast("Não foi possível iniciar. O motivo completo está abaixo do botão de jogar.", true, 8000);
             }
         } else {
             sessionWasRunning_ = false;
@@ -584,7 +592,7 @@ void SplitForgeApp::poll_async_tasks() {
                 wantsExit_.store(true);
             } else {
                 if (hostHwnd_ && IsIconic(hostHwnd_)) ShowWindow(hostHwnd_, SW_RESTORE);
-                show_toast("Sessao encerrada e backups restaurados.", false, 5000);
+                show_toast("Sessão encerrada e backups restaurados.", false, 5000);
             }
         }
     }

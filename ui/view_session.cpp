@@ -68,7 +68,7 @@ void SplitForgeApp::draw_player_panel(int index) {
         ImGui::SameLine(0.0f, s(4.0f));
         if (fonts_.small) ImGui::PushFont(fonts_.small);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled(xst.connected ? (xst.anyActiveNow ? "Ativo" : "OK") : "Offline");
+        ImGui::TextDisabled(xst.connected ? (xst.anyActiveNow ? "Ativo" : "OK") : "Desligado");
         if (fonts_.small) ImGui::PopFont();
     } else if (slot.xinputSlot == kInputSlotHidOnly) {
         const bool hasHid = !slot.hidDevicePath.empty();
@@ -97,7 +97,7 @@ void SplitForgeApp::draw_player_panel(int index) {
     ImGui::SameLine(panelW - detBtnW - s(16.0f));
     if (bindingPlayerIdx_ == index) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
-        if (ImGui::Button("Aperte botao...", ImVec2(detBtnW, s(30.0f)))) bindingPlayerIdx_ = -1;
+        if (ImGui::Button("Aperte um botão…", ImVec2(detBtnW, s(30.0f)))) bindingPlayerIdx_ = -1;
         ImGui::PopStyleColor();
     } else {
         if (ImGui::Button("Detectar", ImVec2(detBtnW, s(30.0f)))) {
@@ -121,7 +121,7 @@ void SplitForgeApp::draw_player_panel(int index) {
         padPreview = "Teclado e Mouse";
     } else if (slot.xinputSlot == kInputSlotHidOnly) {
         padPreview = slot.hidProductName.empty()
-                         ? "Controle HID/DInput (P5+)"
+                         ? "Controle extra HID/DirectInput"
                          : ("HID — " + slot.hidProductName);
     } else {
         padPreview = "Controle " + std::to_string(slot.xinputSlot + 1) +
@@ -151,8 +151,8 @@ void SplitForgeApp::draw_player_panel(int index) {
         }
         ImGui::TextDisabled("Para ligar ao aparelho exato, use \"Detectar\" e aperte um botão.");
         ImGui::Separator();
-        ImGui::TextDisabled("Controle Extra HID / DirectInput (5P..12P):");
-        if (ImGui::Selectable("HID/DirectInput Automatico (sem XInput)",
+        ImGui::TextDisabled("Controle extra HID / DirectInput (5º ao 12º jogador):");
+        if (ImGui::Selectable("HID/DirectInput automático (sem XInput)",
                               slot.xinputSlot == kInputSlotHidOnly && slot.hidDevicePath.empty())) {
             slot.xinputSlot = kInputSlotHidOnly;
             slot.hidDevicePath.clear();
@@ -186,7 +186,7 @@ void SplitForgeApp::draw_player_panel(int index) {
                 const bool full   = (!isCur && cntHere >= kMaxPlayersPerMonitor);
                 char mOpt[96]{};
                 std::snprintf(mOpt, sizeof(mOpt), "Monitor %zu (%d/%dP)%s",
-                              mi + 1, cntHere, kMaxPlayersPerMonitor, full ? " [Cheio]" : "");
+                              mi + 1, cntHere, kMaxPlayersPerMonitor, full ? " [cheio]" : "");
                 ImGui::BeginDisabled(full);
                 if (ImGui::Selectable(mOpt, isCur)) {
                     slot.monitorIndex = static_cast<int>(mi);
@@ -201,10 +201,10 @@ void SplitForgeApp::draw_player_panel(int index) {
     }
 
     ImGui::SameLine(0.0f, gapRow);
-    std::string curAudioName = "Audio: Padrao";
+    std::string curAudioName = "Áudio: padrão";
     for (const auto& ad : audioDevices_) {
         if (ad.endpointId == slot.audioDeviceId) {
-            curAudioName = ad.endpointId.empty() ? "Audio: Padrao" : ad.friendlyName;
+            curAudioName = ad.endpointId.empty() ? "Áudio: padrão" : ad.friendlyName;
             break;
         }
     }
@@ -225,7 +225,7 @@ void SplitForgeApp::draw_player_panel(int index) {
     if (layoutPreset_ == LayoutPreset::Custom) {
         ImGui::Spacing();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Posicao:");
+        ImGui::TextDisabled("Posição:");
         ImGui::SameLine(); ImGui::SetNextItemWidth(s(66.0f)); ImGui::InputInt("X##x", &slot.targetRect.x, 0, 0);
         ImGui::SameLine(); ImGui::SetNextItemWidth(s(66.0f)); ImGui::InputInt("Y##y", &slot.targetRect.y, 0, 0);
         ImGui::SameLine(); ImGui::SetNextItemWidth(s(72.0f)); ImGui::InputInt("L##w", &slot.targetRect.width, 0, 0);
@@ -239,7 +239,7 @@ void SplitForgeApp::draw_player_panel(int index) {
                   slot.monitorIndex + 1,
                   slot.targetRect.width, slot.targetRect.height,
                   compute_aspect_ratio_string(slot.targetRect.width, slot.targetRect.height).c_str(),
-                  settings_.steamAccountOffset > 0 ? "  •  Modo Convidado" : "");
+                  settings_.steamAccountOffset > 0 ? "  •  Modo convidado" : "");
     ImGui::TextDisabled("%s", foot);
     if (fonts_.small) ImGui::PopFont();
 
@@ -348,7 +348,7 @@ void SplitForgeApp::draw_preset_picker() {
     // 1. Presets de mistura rápida em 1 clique para vários monitores (visíveis sempre que há 2+ monitores conectados!)
     if (monCount >= 2) {
         if (fonts_.small) ImGui::PushFont(fonts_.small);
-        ImGui::TextDisabled("Distribuicao rapida entre monitores (ate 6P por monitor):");
+        ImGui::TextDisabled("Distribuição rápida entre monitores (até 6 jogadores por monitor):");
         if (fonts_.small) ImGui::PopFont();
 
         struct QuickMix { const char* label; std::vector<int> counts; };
@@ -380,11 +380,11 @@ void SplitForgeApp::draw_preset_picker() {
         }
 
         const float halfBtnW = (totalW - mixGap) * 0.5f;
-        if (ImGui::Button("Distribuir Igual nos Monitores", ImVec2(halfBtnW, s(27.0f)))) {
+        if (ImGui::Button("Distribuir igual nos monitores", ImVec2(halfBtnW, s(27.0f)))) {
             distribute_players_evenly();
         }
         ImGui::SameLine(0.0f, mixGap);
-        if (ImGui::Button("Todos no Monitor Principal", ImVec2(-1.0f, s(27.0f)))) {
+        if (ImGui::Button("Todos no monitor principal", ImVec2(-1.0f, s(27.0f)))) {
             if (playerCount_ > kMaxPlayersPerMonitor) playerCount_ = kMaxPlayersPerMonitor;
             for (int p = 0; p < playerCount_; ++p) playerSlots_[p].monitorIndex = primaryMonitorIdx_;
             if (layoutPreset_ == LayoutPreset::Custom) layoutPreset_ = LayoutPreset::TwoHorizontal;
@@ -411,7 +411,7 @@ void SplitForgeApp::draw_preset_picker() {
             resolve_effective_monitor_layout(perMonitorLayouts_[singleActiveMonIdx], countHere);
 
         if (fonts_.small) ImGui::PushFont(fonts_.small);
-        ImGui::TextDisabled("Layout no Monitor %d (%d jogador%s — ate 6 por monitor):",
+        ImGui::TextDisabled("Divisão do monitor %d (%d jogador%s — até 6 por monitor):",
                             singleActiveMonIdx + 1, countHere, countHere == 1 ? "" : "es");
         if (fonts_.small) ImGui::PopFont();
 
@@ -454,7 +454,7 @@ void SplitForgeApp::draw_preset_picker() {
                 sel ? IM_COL32(238, 145, 72, 255) : IM_COL32(138, 148, 165, 255),
                 sel ? IM_COL32(228, 123, 46, 70) : IM_COL32(65, 75, 92, 55));
 
-            const char* lbl = isCustomCard ? "Custom" : monitor_split_layout_short_name(cardLay, countHere);
+            const char* lbl = isCustomCard ? "Manual" : monitor_split_layout_short_name(cardLay, countHere);
             if (fonts_.small) ImGui::PushFont(fonts_.small);
             const ImVec2 ts = ImGui::CalcTextSize(lbl);
             dl->AddText(ImVec2(p0.x + (cardW - ts.x) * 0.5f, p1.y - s(21.0f)),
@@ -464,7 +464,7 @@ void SplitForgeApp::draw_preset_picker() {
     } else if (monCount >= 2) {
         // 2B. Seletor de layout independente por monitor quando os jogadores estão divididos em 2+ monitores!
         if (fonts_.small) ImGui::PushFont(fonts_.small);
-        ImGui::TextDisabled("Layout individual de cada monitor:");
+        ImGui::TextDisabled("Divisão de cada monitor:");
         if (fonts_.small) ImGui::PopFont();
 
         for (int m = 0; m < monCount; ++m) {
@@ -495,7 +495,7 @@ void SplitForgeApp::draw_preset_picker() {
         }
 
         bool isCustom = (layoutPreset_ == LayoutPreset::Custom);
-        if (ImGui::Checkbox("Modo Custom (posicoes manuais X/Y/L/A)", &isCustom)) {
+        if (ImGui::Checkbox("Posições manuais (X / Y / largura / altura)", &isCustom)) {
             layoutPreset_ = isCustom ? LayoutPreset::Custom : LayoutPreset::MultiMonitor;
             changed = true;
         }
@@ -535,7 +535,7 @@ void SplitForgeApp::draw_preset_picker() {
 
     if (monCount == 1) {
         if (fonts_.small) ImGui::PushFont(fonts_.small);
-        ImGui::TextDisabled("Multi-monitor pronto: conecte um 2o monitor e clique em Atualizar para modos 1+1, 1+2, 2+2, 3+3.");
+        ImGui::TextDisabled("Tem outro monitor? Conecte e clique em Atualizar para usar 1+1, 1+2, 2+2 ou 3+3.");
         if (fonts_.small) ImGui::PopFont();
     }
 
@@ -570,7 +570,7 @@ void SplitForgeApp::draw_preset_picker() {
     if (anyRiskyAspect) {
         if (fonts_.small) ImGui::PushFont(fonts_.small);
         ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.35f, 1.0f),
-                           "Dica: proporcao estreita — use Ctrl+M no jogo para 16:9.");
+                           "Dica: tela estreita — use Ctrl+M no jogo para alternar para 16:9.");
         if (fonts_.small) ImGui::PopFont();
     }
 }
@@ -585,12 +585,12 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(14.0f), s(10.0f)));
         ImGui::BeginChild("ActiveHotkeysBox", ImVec2(0.0f, s(74.0f)), true, ImGuiWindowFlags_NoScrollbar);
         if (fonts_.bold) ImGui::PushFont(fonts_.bold);
-        ImGui::TextColored(ImVec4(0.32f, 0.86f, 0.56f, 1.0f), "Sessao Ativa");
+        ImGui::TextColored(ImVec4(0.32f, 0.86f, 0.56f, 1.0f), "Sessão ativa");
         if (fonts_.bold) ImGui::PopFont();
         ImGui::SameLine(0.0f, s(12.0f));
         if (fonts_.small) ImGui::PushFont(fonts_.small);
         ImGui::TextColored(sessionMgr_.is_kbm_unlocked() ? ImVec4(0.96f, 0.65f, 0.28f, 1.0f) : ImVec4(0.68f, 0.74f, 0.82f, 1.0f),
-                           sessionMgr_.is_kbm_unlocked() ? "Teclado/Mouse LIBERADOS para digitar" : "Controles isolados");
+                           sessionMgr_.is_kbm_unlocked() ? "Teclado e mouse liberados para digitar" : "Cada jogador com o seu controle");
         ImGui::TextDisabled("Ctrl+Home Teclado   •   Ctrl+M 16:9   •   Ctrl+R Ajustar   •   Ctrl+T Barra   •   Ctrl+Q Encerrar");
         if (fonts_.small) ImGui::PopFont();
         ImGui::EndChild();
@@ -599,12 +599,12 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
 
         ImGui::Spacing();
         // Telemetria técnica de hook/Photon recolhida por padrão para a UI de jogo continuar limpa!
-        if (ImGui::CollapsingHeader("Detalhes tecnicos (Hooks & Photon)")) {
+        if (ImGui::CollapsingHeader("Detalhes técnicos (hooks e Photon)")) {
             const auto pStats = sessionMgr_.get_photon_stats();
             if (pStats.running) {
                 if (fonts_.small) ImGui::PushFont(fonts_.small);
                 ImGui::TextColored(ImVec4(0.40f, 0.86f, 0.96f, 1.0f),
-                                   "Photon Local (UDP %u/%u/%u): %u peer(s) • %u sala(s) • %llu auth • %llu eventos",
+                                   "Photon local (UDP %u/%u/%u): %u conexão(ões) • %u sala(s) • %llu autenticações • %llu eventos",
                                    pStats.namePort, pStats.masterPort, pStats.gamePort,
                                    pStats.connectedPeers, pStats.activeRooms,
                                    static_cast<unsigned long long>(pStats.authAccepted),
@@ -622,7 +622,7 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
                 ImGui::TableSetupColumn("HID");
                 ImGui::TableSetupColumn("Foco");
                 ImGui::TableSetupColumn("Mutex");
-                ImGui::TableSetupColumn("Reg");
+                ImGui::TableSetupColumn("Registro");
                 ImGui::TableSetupColumn("DXGI");
                 ImGui::TableSetupColumn("LAN");
                 ImGui::TableSetupColumn("Photon");
@@ -631,7 +631,7 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);  ImGui::Text("%s", t.nickname.c_str());
                     ImGui::TableSetColumnIndex(1);  ImGui::Text("%lu", static_cast<unsigned long>(t.pid));
-                    ImGui::TableSetColumnIndex(2);  ImGui::Text("%s", t.windowFound ? "OK" : "...");
+                    ImGui::TableSetColumnIndex(2);  ImGui::Text("%s", t.windowFound ? "OK" : "…");
                     ImGui::TableSetColumnIndex(3);  ImGui::Text("%ld", t.xinputCalls);
                     ImGui::TableSetColumnIndex(4);  ImGui::Text("%ld", t.rawInputDrops);
                     ImGui::TableSetColumnIndex(5);  ImGui::Text("%ld", t.wndProcBlocks);
@@ -675,24 +675,74 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
-    } else {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        for (const auto& item : preflight_.items) {
-            if (item.severity == CheckSeverity::Ok) continue;
-            const ImVec2 cp = ImGui::GetCursorScreenPos();
-            const ImU32 dotCol = (item.severity == CheckSeverity::Blocker)
-                                     ? IM_COL32(225, 80, 80, 255)
-                                     : IM_COL32(235, 175, 50, 255);
-            dl->AddCircleFilled(ImVec2(cp.x + s(5.0f), cp.y + s(9.0f)), s(4.5f), dotCol);
-            ImGui::Dummy(ImVec2(s(15.0f), s(18.0f)));
-            ImGui::SameLine(0.0f, s(5.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                                  item.severity == CheckSeverity::Blocker ? ImVec4(0.96f, 0.45f, 0.45f, 1.0f)
-                                                                          : ImVec4(0.96f, 0.79f, 0.36f, 1.0f));
-            ImGui::TextWrapped("%s — %s", item.title.c_str(), item.detail.c_str());
-            ImGui::PopStyleColor();
-        }
     }
+    // Com avisos ou bloqueios, a lista aparece em draw_launch_issues (logo abaixo do botão de jogar)
+}
+
+void SplitForgeApp::draw_launch_issues() {
+    if (sessionMgr_.is_running()) return;
+    const bool hasItems = std::any_of(preflight_.items.begin(), preflight_.items.end(),
+                                      [](const PreflightItem& i) { return i.severity != CheckSeverity::Ok; });
+    if (!hasItems && lastLaunchError_.empty()) return;
+
+    ImGui::SetCursorPosX(s(28.0f));
+    ImGui::BeginGroup();
+    const float w = ImGui::GetContentRegionAvail().x - s(28.0f);
+    ImGui::Dummy(ImVec2(w, s(10.0f)));
+
+    if (!lastLaunchError_.empty()) {
+        // Erro ao iniciar: texto inteiro com quebra de linha; acima de ~8 linhas vira área rolável
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.16f, 0.07f, 0.08f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, s(7.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(14.0f), s(10.0f)));
+        const float textH = ImGui::CalcTextSize(lastLaunchError_.c_str(), nullptr, false, w - s(40.0f)).y;
+        const float boxH  = std::min(textH, ImGui::GetTextLineHeightWithSpacing() * 8.0f) +
+                            ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() + s(24.0f);
+        ImGui::BeginChild("LaunchErrorBox", ImVec2(w, boxH), true);
+        ImGui::TextColored(ImVec4(0.96f, 0.45f, 0.45f, 1.0f), "Não foi possível iniciar");
+        ImGui::BeginChild("LaunchErrorText", ImVec2(0.0f, boxH - ImGui::GetFrameHeightWithSpacing() -
+                                                              ImGui::GetTextLineHeightWithSpacing() - s(22.0f)), false);
+        ImGui::TextWrapped("%s", lastLaunchError_.c_str());
+        ImGui::EndChild();
+        if (ImGui::SmallButton("Copiar mensagem")) ImGui::SetClipboardText(lastLaunchError_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Fechar")) lastLaunchError_.clear();
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+    }
+
+    if (hasItems) {
+        if (preflight_.hasBlockers()) {
+            if (fonts_.bold) ImGui::PushFont(fonts_.bold);
+            ImGui::TextColored(ImVec4(0.96f, 0.45f, 0.45f, 1.0f), "Antes de jogar, resolva os itens em vermelho:");
+            if (fonts_.bold) ImGui::PopFont();
+        }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+        // Bloqueios primeiro, depois avisos
+        for (int pass = 0; pass < 2; ++pass) {
+            const CheckSeverity want = pass == 0 ? CheckSeverity::Blocker : CheckSeverity::Warning;
+            for (const auto& item : preflight_.items) {
+                if (item.severity != want) continue;
+                const ImVec2 cp = ImGui::GetCursorScreenPos();
+                const ImU32 dotCol = (item.severity == CheckSeverity::Blocker)
+                                         ? IM_COL32(225, 80, 80, 255)
+                                         : IM_COL32(235, 175, 50, 255);
+                dl->AddCircleFilled(ImVec2(cp.x + s(5.0f), cp.y + s(9.0f)), s(4.5f), dotCol);
+                ImGui::Dummy(ImVec2(s(15.0f), s(18.0f)));
+                ImGui::SameLine(0.0f, s(5.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      item.severity == CheckSeverity::Blocker ? ImVec4(0.96f, 0.45f, 0.45f, 1.0f)
+                                                                              : ImVec4(0.96f, 0.79f, 0.36f, 1.0f));
+                ImGui::TextWrapped("%s — %s", item.title.c_str(), item.detail.c_str());
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndGroup();
 }
 
 void SplitForgeApp::draw_session_workspace() {
@@ -710,7 +760,7 @@ void SplitForgeApp::draw_session_workspace() {
     if (fonts_.heading) ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::BeginChild("PlayersColumn", ImVec2(leftW, 0.0f), false, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("PlayersColumn", ImVec2(leftW, 0.0f), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
     for (int i = 0; i < playerCount_; ++i) {
         draw_player_panel(i);
         if (i + 1 < playerCount_) ImGui::Spacing();
@@ -724,7 +774,7 @@ void SplitForgeApp::draw_session_workspace() {
     ImGui::SameLine(0.0f, gapW);
 
     // COLUNA DIREITA: layout de tela + só 3 opções essenciais
-    ImGui::BeginChild("RightColumn", ImVec2(rightW, 0.0f), false, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("RightColumn", ImVec2(rightW, 0.0f), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
 
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
     ImGui::Text("Tela");
@@ -749,7 +799,7 @@ void SplitForgeApp::draw_session_workspace() {
     ImGui::Checkbox("Minimizar SplitForge ao iniciar", &minimizeOnLaunch_);
 
     ImGui::Spacing();
-    if (ImGui::Button("Amigos Remotos (Outro PC / Estado)", ImVec2(-1.0f, s(36.0f)))) {
+    if (ImGui::Button("Jogar com amigos pela internet", ImVec2(-1.0f, s(36.0f)))) {
         navView_ = MainNavView::Network;
     }
 
