@@ -1,3 +1,8 @@
+// O fd_set padrão do MinGW só cabe 64 sockets; com peers TCP o servidor pode passar disso.
+#ifndef FD_SETSIZE
+#define FD_SETSIZE 512
+#endif
+
 #include "core/photon/photon_server.hpp"
 
 #include "core/diagnostics/logger.hpp"
@@ -145,6 +150,20 @@ enum class ServerRole : uint8_t {
     GameServer   = 2,
 };
 
+// true para loopback, redes privadas RFC 1918, CGNAT/Tailscale 100.64/10, link-local e as faixas de VPN de jogo
+// mais comuns (Radmin 26.x, Hamachi 25.x). Usado para recusar origens da internet pública.
+bool is_local_or_vpn_ipv4(const in_addr& a) {
+    const uint32_t ip = ntohl(a.s_addr);
+    const uint32_t b0 = (ip >> 24) & 0xFFu;
+    const uint32_t b1 = (ip >> 16) & 0xFFu;
+    if (b0 == 127u || b0 == 10u || b0 == 26u || b0 == 25u) return true;
+    if (b0 == 192u && b1 == 168u) return true;
+    if (b0 == 172u && b1 >= 16u && b1 <= 31u) return true;
+    if (b0 == 169u && b1 == 254u) return true;
+    if (b0 == 100u && b1 >= 64u && b1 <= 127u) return true;
+    return false;
+}
+
 uint16_t rd_be16(const uint8_t* p) {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
 }
@@ -257,6 +276,21 @@ struct PeerState {
     std::map<uint8_t, std::set<uint32_t>>  seenReliableSeq;  // descarta comandos confiáveis recebidos em duplicidade
     std::deque<PendingReliable>            resendQueue;
     std::map<uint64_t, FragmentAssembly>   fragments;        // chave = (channel<<32)|startSeq
+    uint64_t*                              fragBudget = nullptr;  // Contador global de bytes de remontagem do servidor
+
+    PeerState() = default;
+    PeerState(const PeerState&) = delete;
+    PeerState& operator=(const PeerState&) = delete;
+    // Devolve ao teto global a memória das remontagens que ficaram pela metade
+    ~PeerState() {
+        if (!fragBudget) return;
+        for (const auto& [k, fa] : fragments) release_fragment(fa);
+    }
+    void release_fragment(const FragmentAssembly& fa) {
+        if (!fragBudget) return;
+        const uint64_t n = fa.totalLength;
+        *fragBudget = (*fragBudget >= n) ? (*fragBudget - n) : 0;
+    }
 };
 
 struct TokenRecord {
@@ -368,6 +402,9 @@ struct PhotonLocalServer::Impl {
     std::vector<NetworkAdapterInfo> cachedAdapters;
     uint64_t                        lastAdapterRefresh = 0;
 
+    // Bytes reservados para remontagem de fragmentos (declarado ANTES das tabelas de peers: os destrutores dos peers o atualizam)
+    uint64_t fragmentBytesInUse = 0;
+
     // Tabelas de peers separadas por socket de servidor (a mesma porta de cliente pode diferir; chave por role+epKey)
     std::unordered_map<uint64_t, std::unique_ptr<PeerState>> namePeers;
     std::unordered_map<uint64_t, std::unique_ptr<PeerState>> masterPeers;
@@ -375,6 +412,11 @@ struct PhotonLocalServer::Impl {
 
     std::unordered_map<std::string, TokenRecord>                 tokens;
     std::unordered_map<std::string, std::unique_ptr<PhotonRoom>> rooms;
+
+    // Proteções contra abuso (peers sem limite, fragmentos e eco refletor)
+    uint64_t refusedDatagrams   = 0;
+    double   echoTokens         = 0.0;
+    uint64_t echoLastRefillMs   = 0;
 
     // Contadores de estatística (enviados ao pai de forma atômica/sob lock)
     uint64_t authAccepted  = 0;
@@ -386,6 +428,31 @@ struct PhotonLocalServer::Impl {
         if (role == ServerRole::NameServer) return namePeers;
         if (role == ServerRole::MasterServer) return masterPeers;
         return gamePeers;
+    }
+
+    // No modo Auto o servidor escuta em todas as interfaces, mas só atende loopback/LAN/VPN (nunca a internet pública)
+    bool source_allowed(const sockaddr_in& from) const {
+        if (cfg.bindScope != PhotonBindScope::Auto) return true;
+        return is_local_or_vpn_ipv4(from.sin_addr);
+    }
+
+    size_t peer_limit() const {
+        return cfg.maxPeersPerServer == 0 ? size_t(128) : size_t(cfg.maxPeersPerServer);
+    }
+
+    // Balde de fichas para o eco 0x7D de origens desconhecidas (impede usar o servidor como refletor)
+    bool take_echo_token() {
+        const uint64_t now = GetTickCount64();
+        const double rate  = static_cast<double>(std::max<uint32_t>(1, cfg.echoPerSecond));
+        if (echoLastRefillMs == 0) {
+            echoTokens = rate;
+        } else {
+            echoTokens = std::min(rate, echoTokens + rate * static_cast<double>(now - echoLastRefillMs) / 1000.0);
+        }
+        echoLastRefillMs = now;
+        if (echoTokens < 1.0) return false;
+        echoTokens -= 1.0;
+        return true;
     }
 
     // Escolhe o IP exato pelo qual o cliente que está conectando consegue nos alcançar:
@@ -1385,9 +1452,22 @@ struct PhotonLocalServer::Impl {
 
     void process_datagram(ServerRole role, SOCKET sock, const sockaddr_in& from, const uint8_t* buf, size_t len) {
         ++packetsIn;
+        if (!source_allowed(from)) {
+            ++refusedDatagrams;
+            return;
+        }
 
-        // Eco instantâneo (0ms) para as sondas UDP do RegionPinger do PhotonRealtime (16 bytes começando com 0x7D*4)
+        const uint64_t epKey = endpoint_key(from);
+        auto& peerMap = peers_for(role);
+
+        // Eco instantâneo (0ms) para as sondas UDP do RegionPinger do PhotonRealtime (16 bytes começando com 0x7D*4).
+        // Só ecoa sondas pequenas, e para origens desconhecidas só dentro do limite por segundo (sem virar refletor).
         if (len >= 8 && buf[0] == 0x7D && buf[1] == 0x7D && buf[2] == 0x7D && buf[3] == 0x7D) {
+            const bool known = peerMap.find(epKey) != peerMap.end();
+            if (len > 64 || (!known && !take_echo_token())) {
+                ++refusedDatagrams;
+                return;
+            }
             sendto(sock, reinterpret_cast<const char*>(buf), static_cast<int>(len), 0,
                    reinterpret_cast<const sockaddr*>(&from), sizeof(from));
             ++packetsOut;
@@ -1401,13 +1481,27 @@ struct PhotonLocalServer::Impl {
         const uint32_t clientTime  = rd_be32(buf + 4);
         const uint32_t hdrChall    = rd_be32(buf + 8);
 
-        const uint64_t epKey = endpoint_key(from);
-        auto& peerMap = peers_for(role);
         PeerState* peer = nullptr;
         if (auto it = peerMap.find(epKey); it != peerMap.end()) {
             peer = it->second.get();
         } else {
+            // Só cria estado para quem está realmente abrindo conexão (comando Connect no datagrama) e dentro do limite
+            bool hasConnect = false;
+            for (size_t p = 12, ci = 0; ci < cmdCount && p + 12 <= len; ++ci) {
+                const uint32_t cl = rd_be32(buf + p + 4);
+                if (cl < 12 || p + cl > len) break;
+                if (buf[p] == kCmdConnect) {
+                    hasConnect = true;
+                    break;
+                }
+                p += cl;
+            }
+            if (!hasConnect || peerMap.size() >= peer_limit()) {
+                ++refusedDatagrams;
+                return;
+            }
             auto np = std::make_unique<PeerState>();
+            np->fragBudget = &fragmentBytesInUse;
             np->role       = role;
             np->sock       = sock;
             np->remoteAddr = from;
@@ -1494,7 +1588,7 @@ struct PhotonLocalServer::Impl {
                 case kCmdSendFragment:
                 case kCmdSendFragmentUnsequenced: {
                     send_ack(*peer, chanId, relSeq, clientTime, isUnseqAck);
-                    if (cmdLen < 32) break;
+                    if (cmdLen < 32 || !peer->connected) break;  // Fragmento só de peer já conectado
                     const uint32_t startSeq  = rd_be32(cmdPtr + 12);
                     const uint32_t fragCount = rd_be32(cmdPtr + 16);
                     const uint32_t fragNum   = rd_be32(cmdPtr + 20);
@@ -1508,11 +1602,17 @@ struct PhotonLocalServer::Impl {
                         break;
                     }
                     const uint64_t fKey = (static_cast<uint64_t>(chanId) << 32) | startSeq;
-                    if (peer->fragments.find(fKey) == peer->fragments.end() && peer->fragments.size() >= 32) {
-                        break;
+                    if (peer->fragments.find(fKey) == peer->fragments.end()) {
+                        // Até 32 remontagens por peer E um teto global de memória para todos os peers juntos
+                        if (peer->fragments.size() >= 32 ||
+                            fragmentBytesInUse + totalLen > static_cast<uint64_t>(cfg.maxFragmentBytes)) {
+                            ++refusedDatagrams;
+                            break;
+                        }
                     }
                     auto& fa = peer->fragments[fKey];
                     if (fa.fragCount == 0) {
+                        fragmentBytesInUse += totalLen;
                         fa.totalLength = totalLen;
                         fa.fragCount   = fragCount;
                         fa.gotPart.assign(fragCount, false);
@@ -1529,6 +1629,7 @@ struct PhotonLocalServer::Impl {
                     }
                     if (fa.received >= fa.fragCount) {
                         std::vector<uint8_t> complete = std::move(fa.buffer);
+                        peer->release_fragment(fa);
                         peer->fragments.erase(fKey);
                         dispatch_photon_message(*peer, complete.data(), complete.size(), chanId, true);
                     }
@@ -1549,6 +1650,11 @@ struct PhotonLocalServer::Impl {
             int addrLen = sizeof(cliAddr);
             SOCKET c = accept(listenSock, reinterpret_cast<sockaddr*>(&cliAddr), &addrLen);
             if (c == INVALID_SOCKET) break;
+            if (!source_allowed(cliAddr) || peers_for(role).size() >= peer_limit()) {
+                ++refusedDatagrams;
+                closesocket(c);
+                continue;
+            }
 
             u_long nb = 1;
             ioctlsocket(c, FIONBIO, &nb);
@@ -1653,8 +1759,12 @@ struct PhotonLocalServer::Impl {
                 }
                 // Descarta montagens de fragmentos incompletas com mais de 15s (evita vazamento quando rajadas UDP se perdem)
                 for (auto fit = peer->fragments.begin(); fit != peer->fragments.end(); ) {
-                    if (now - fit->second.createdTick > 15000) fit = peer->fragments.erase(fit);
-                    else ++fit;
+                    if (now - fit->second.createdTick > 15000) {
+                        peer->release_fragment(fit->second);
+                        fit = peer->fragments.erase(fit);
+                    } else {
+                        ++fit;
+                    }
                 }
                 // Descarta peers UDP que estouraram o tempo (30s em silêncio)
                 if (now - peer->lastRecvTick > 30000) {
@@ -1706,7 +1816,7 @@ struct PhotonLocalServer::Impl {
 
 namespace {
 
-SOCKET bind_udp_socket(uint16_t port, std::string* outErr) {
+SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* outErr) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
         if (outErr) *outErr = "socket() failed for UDP port " + std::to_string(port);
@@ -1724,9 +1834,9 @@ SOCKET bind_udp_socket(uint16_t port, std::string* outErr) {
     ioctlsocket(s, FIONBIO, &nonBlock);
 
     sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port        = htons(port);
+    addr.sin_family = AF_INET;
+    inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr);
+    addr.sin_port   = htons(port);
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
         const int werr = WSAGetLastError();
         closesocket(s);
@@ -1738,7 +1848,7 @@ SOCKET bind_udp_socket(uint16_t port, std::string* outErr) {
     return s;
 }
 
-SOCKET bind_tcp_listen_socket(uint16_t port) {
+SOCKET bind_tcp_listen_socket(const std::string& bindIp, uint16_t port) {
     if (port == 0) return INVALID_SOCKET;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return INVALID_SOCKET;
@@ -1749,9 +1859,9 @@ SOCKET bind_tcp_listen_socket(uint16_t port) {
     ioctlsocket(s, FIONBIO, &nonBlock);
 
     sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port        = htons(port);
+    addr.sin_family = AF_INET;
+    inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr);
+    addr.sin_port   = htons(port);
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR || listen(s, SOMAXCONN) == SOCKET_ERROR) {
         closesocket(s);
         return INVALID_SOCKET;
@@ -1784,9 +1894,12 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
     }
     impl_->wsaStarted = true;
 
-    impl_->nameSock   = bind_udp_socket(cfg_.nameServerPort, outErr);
-    impl_->masterSock = (impl_->nameSock != INVALID_SOCKET) ? bind_udp_socket(cfg_.masterServerPort, outErr) : INVALID_SOCKET;
-    impl_->gameSock   = (impl_->masterSock != INVALID_SOCKET) ? bind_udp_socket(cfg_.gameServerPort, outErr) : INVALID_SOCKET;
+    // Loopback só quando pedido; Auto/AllInterfaces escutam em 0.0.0.0 (o Auto filtra as origens públicas)
+    const std::string bindIp = (cfg_.bindScope == PhotonBindScope::LoopbackOnly) ? "127.0.0.1" : "0.0.0.0";
+
+    impl_->nameSock   = bind_udp_socket(bindIp, cfg_.nameServerPort, outErr);
+    impl_->masterSock = (impl_->nameSock != INVALID_SOCKET) ? bind_udp_socket(bindIp, cfg_.masterServerPort, outErr) : INVALID_SOCKET;
+    impl_->gameSock   = (impl_->masterSock != INVALID_SOCKET) ? bind_udp_socket(bindIp, cfg_.gameServerPort, outErr) : INVALID_SOCKET;
 
     if (impl_->nameSock == INVALID_SOCKET || impl_->masterSock == INVALID_SOCKET || impl_->gameSock == INVALID_SOCKET) {
         if (impl_->nameSock != INVALID_SOCKET) closesocket(impl_->nameSock);
@@ -1801,16 +1914,16 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
     // Tenta fazer bind das UseAlternativeUdpPorts do Photon (27000/27001/27002) se estiverem ativadas e livres
     if (cfg_.bindAltUdpPorts && cfg_.nameServerPort == 5058) {
         std::string altErr;
-        impl_->altNameSock   = bind_udp_socket(27000, &altErr);
-        impl_->altMasterSock = bind_udp_socket(27001, &altErr);
-        impl_->altGameSock   = bind_udp_socket(27002, &altErr);
+        impl_->altNameSock   = bind_udp_socket(bindIp, 27000, &altErr);
+        impl_->altMasterSock = bind_udp_socket(bindIp, 27001, &altErr);
+        impl_->altGameSock   = bind_udp_socket(bindIp, 27002, &altErr);
     }
 
     // Tenta fazer bind das portas de transporte TCP do Photon (4533 Name / 4530 Master / 4531 Game)
     if (cfg_.enableTcp) {
-        impl_->tcpNameListen   = bind_tcp_listen_socket(cfg_.tcpNamePort);
-        impl_->tcpMasterListen = bind_tcp_listen_socket(cfg_.tcpMasterPort);
-        impl_->tcpGameListen   = bind_tcp_listen_socket(cfg_.tcpGamePort);
+        impl_->tcpNameListen   = bind_tcp_listen_socket(bindIp, cfg_.tcpNamePort);
+        impl_->tcpMasterListen = bind_tcp_listen_socket(bindIp, cfg_.tcpMasterPort);
+        impl_->tcpGameListen   = bind_tcp_listen_socket(bindIp, cfg_.tcpGamePort);
     }
 
     stopReq_.store(false);
@@ -1822,11 +1935,15 @@ bool PhotonLocalServer::start(const PhotonServerConfig& cfg, std::string* outErr
         stats_.namePort   = cfg_.nameServerPort;
         stats_.masterPort = cfg_.masterServerPort;
         stats_.gamePort   = cfg_.gameServerPort;
+        stats_.bindAddress = bindIp;
     }
 
     Logger::instance().info(
         "Photon",
-        "Embedded Photon Realtime/PUN2/Voice server started on UDP 0.0.0.0:" +
+        std::string("Embedded Photon Realtime/PUN2/Voice server started (") +
+            (cfg_.bindScope == PhotonBindScope::Auto ? "auto: LAN/VPN only" :
+             cfg_.bindScope == PhotonBindScope::LoopbackOnly ? "loopback only" : "all interfaces") +
+            ") on UDP " + bindIp + ":" +
             std::to_string(cfg_.nameServerPort) + "/" +
             std::to_string(cfg_.masterServerPort) + "/" +
             std::to_string(cfg_.gameServerPort) +
@@ -1996,6 +2113,8 @@ void PhotonLocalServer::server_loop() {
             stats_.eventsRelayed  = impl_->eventsRelayed;
             stats_.packetsIn      = impl_->packetsIn;
             stats_.packetsOut     = impl_->packetsOut;
+            stats_.fragmentBytesInUse = impl_->fragmentBytesInUse;
+            stats_.refusedDatagrams   = impl_->refusedDatagrams;
         }
     }
 }

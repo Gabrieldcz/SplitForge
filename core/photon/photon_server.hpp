@@ -11,6 +11,17 @@
 
 namespace sf::photon {
 
+// Onde o servidor escuta:
+//  - Auto: todas as interfaces (amigos via LAN/Radmin/Tailscale/ZeroTier continuam funcionando), mas só aceita
+//    origens locais/privadas/VPN (loopback, RFC 1918, 100.64/10, 25.x, 26.x, link-local); internet pública é descartada.
+//  - LoopbackOnly: só 127.0.0.1 (tela dividida no mesmo PC e amigos pelo DirectNet, que entrega em loopback).
+//  - AllInterfaces: todas as interfaces e qualquer origem (comportamento antigo; use só se precisar mesmo).
+enum class PhotonBindScope : uint8_t {
+    Auto          = 0,
+    LoopbackOnly  = 1,
+    AllInterfaces = 2,
+};
+
 struct PhotonServerConfig {
     uint16_t nameServerPort   = 5058;
     uint16_t masterServerPort = 5055;
@@ -21,6 +32,10 @@ struct PhotonServerConfig {
     uint16_t tcpMasterPort    = 4530;
     uint16_t tcpGamePort      = 4531;
     std::string advertisedRemoteIpOverride;  // IP de VPN/WAN explícito opcional; vazio = detecta automaticamente pela sub-rede de cada cliente
+    PhotonBindScope bindScope         = PhotonBindScope::Auto;
+    uint32_t    maxPeersPerServer     = 128;                 // Teto de peers (UDP+TCP) em cada um dos 3 servidores (Name/Master/Game)
+    uint32_t    maxFragmentBytes      = 32u * 1024u * 1024u; // Teto GLOBAL de memória para remontar fragmentos UDP
+    uint32_t    echoPerSecond         = 64;                  // Ecos 0x7D (RegionPinger) para origens desconhecidas, por segundo
 };
 
 struct PhotonServerStats {
@@ -34,6 +49,9 @@ struct PhotonServerStats {
     uint64_t eventsRelayed  = 0;
     uint64_t packetsIn      = 0;
     uint64_t packetsOut     = 0;
+    uint64_t fragmentBytesInUse = 0;  // Memória reservada agora para remontagem de fragmentos
+    uint64_t refusedDatagrams   = 0;  // Datagramas/conexões recusados (origem pública, limite de peers, sem Connect, eco limitado)
+    std::string bindAddress;          // "127.0.0.1" ou "0.0.0.0"
 };
 
 // Servidor UDP de LoadBalancing do Photon Realtime / PUN2 / Photon Voice embutido e autocontido.

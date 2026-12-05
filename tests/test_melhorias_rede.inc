@@ -344,5 +344,87 @@ void test_melhorias_rede(const fs::path& tempRoot) {
 
     host.stop();
 
+    // 19G. Photon: fragmento de peer não conectado não aloca, limite de peers, teto global e eco limitado
+    {
+        sf::photon::PhotonLocalServer srv;
+        sf::photon::PhotonServerConfig pc;
+        pc.nameServerPort    = 35258;
+        pc.masterServerPort  = 35255;
+        pc.gameServerPort    = 35256;
+        pc.bindAltUdpPorts   = false;
+        pc.enableTcp         = false;
+        pc.bindScope         = sf::photon::PhotonBindScope::LoopbackOnly;
+        pc.maxPeersPerServer = 4;
+        pc.echoPerSecond     = 5;
+        std::string perr;
+        const bool started = srv.start(pc, &perr);
+        SF_CHECK(started, "Servidor Photon de teste iniciado: " + perr);
+        if (started) {
+            SF_CHECK(srv.get_stats().bindAddress == "127.0.0.1", "Photon em LoopbackOnly escuta só em 127.0.0.1");
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port   = htons(pc.nameServerPort);
+            inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+            auto sendp = [&](SOCKET s, const std::vector<uint8_t>& d) {
+                sendto(s, reinterpret_cast<const char*>(d.data()), static_cast<int>(d.size()), 0,
+                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            };
+            auto new_udp = [] {
+                SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                DWORD to = 300;
+                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+                return s;
+            };
+
+            // Fragmento de 1 MB de quem nunca mandou Connect: nenhum PeerState, nenhum byte reservado
+            SOCKET stranger = new_udp();
+            sendp(stranger, photon_datagram(8, 0, photon_fragment_body(1024 * 1024, 2, 0, 32), 1));
+            Sleep(300);
+            const auto s1 = srv.get_stats();
+            SF_CHECK(s1.fragmentBytesInUse == 0 && s1.connectedPeers == 0,
+                     "Fragmento de peer não conectado não criou estado nem reservou memória");
+
+            // Seis clientes mandam Connect; só 4 viram peers (limite por servidor)
+            std::vector<SOCKET> clients;
+            for (int i = 0; i < 6; ++i) {
+                clients.push_back(new_udp());
+                sendp(clients.back(), photon_datagram(2, 0xFF, std::vector<uint8_t>(32, 0), 1));
+            }
+            const bool limited = wait_until([&] {
+                const auto s = srv.get_stats();
+                return s.connectedPeers == 4 && s.refusedDatagrams >= 3;
+            }, 2000);
+            SF_CHECK(limited, "Photon respeitou o limite de 4 peers (" +
+                                  std::to_string(srv.get_stats().connectedPeers) + " peers)");
+
+            // Peer conectado pode remontar; a memória entra e sai do teto global
+            sendp(clients[0], photon_datagram(8, 0, photon_fragment_body(1024 * 1024, 2, 0, 32), 2));
+            const bool charged = wait_until([&] { return srv.get_stats().fragmentBytesInUse == 1024 * 1024; }, 2000);
+            SF_CHECK(charged, "Fragmento de peer conectado reservou exatamente 1 MB no teto global");
+            sendp(clients[0], photon_datagram(4, 0xFF, {}, 3));  // Disconnect
+            const bool released = wait_until([&] { return srv.get_stats().fragmentBytesInUse == 0; }, 2000);
+            SF_CHECK(released, "Memória de remontagem devolvida quando o peer saiu");
+
+            // Eco 0x7D para origem desconhecida limitado por segundo (não vira refletor)
+            SOCKET pinger = new_udp();
+            uint8_t probe[16];
+            std::memset(probe, 0x7D, sizeof(probe));
+            for (int i = 0; i < 40; ++i) {
+                sendto(pinger, reinterpret_cast<const char*>(probe), 16, 0,
+                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            }
+            int echoes = 0;
+            char eb[64];
+            while (recvfrom(pinger, eb, sizeof(eb), 0, nullptr, nullptr) == 16) ++echoes;
+            SF_CHECK(echoes >= 1 && echoes <= 8, "Eco 0x7D limitado para origem desconhecida (" +
+                                                     std::to_string(echoes) + " de 40 respondidos)");
+
+            closesocket(pinger);
+            closesocket(stranger);
+            for (SOCKET c : clients) closesocket(c);
+            srv.stop();
+        }
+    }
+
     WSACleanup();
 }
