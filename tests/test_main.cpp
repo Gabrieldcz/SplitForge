@@ -3635,6 +3635,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 }  // namespace
 
 #include "test_melhorias_hook.inc"
+#include "test_melhorias_core.inc"
 int main() {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
@@ -3661,6 +3662,7 @@ int main() {
     test_six_player_and_multi_monitor_suite(tempRoot);
     test_cross_game_hardening_suite(tempRoot);
     test_stress_fuzz_and_edge_cases_suite(tempRoot);
+    test_melhorias_core(tempRoot);
 
     test_melhorias_hook(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);

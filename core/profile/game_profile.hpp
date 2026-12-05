@@ -87,6 +87,9 @@ struct ProfileWorkspace {
     std::vector<std::string> excludeNames;
     bool                     excludeOnlineFix = false;
     bool                     launchInPlace    = false;  // Roda a partir da pasta real de instalação (evita o SteamStub 3:0000065432 e ainda isola saves e hooks)
+    // Pastas com nome típico de save/config (Saves, Saved, Config, Profiles...) em qualquer nível viram diretórios reais
+    // com arquivos COPIADOS por jogador (nunca junção/hardlink para a instalação real). Desligue só se o jogo não precisar.
+    bool                     autoIsolateSaveDirs = true;
 };
 
 struct GameProfile {

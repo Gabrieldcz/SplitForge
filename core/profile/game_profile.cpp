@@ -60,6 +60,7 @@ nlohmann::json profile_to_json(const GameProfile& p) {
         {"exclude_names",     p.workspace.excludeNames},
         {"exclude_onlinefix", p.workspace.excludeOnlineFix},
         {"launch_in_place",   p.workspace.launchInPlace},
+        {"auto_isolate_save_dirs", p.workspace.autoIsolateSaveDirs},
     };
 
     j["steam_emu"] = {
@@ -165,6 +166,7 @@ GameProfile profile_from_json(const nlohmann::json& j) {
             p.workspace.excludeNames = w["exclude_names"].get<std::vector<std::string>>();
         p.workspace.excludeOnlineFix = w.value("exclude_onlinefix", false);
         p.workspace.launchInPlace    = w.value("launch_in_place", false);
+        p.workspace.autoIsolateSaveDirs = w.value("auto_isolate_save_dirs", true);
     }
 
     if (j.contains("steam_emu") && j["steam_emu"].is_object()) {
