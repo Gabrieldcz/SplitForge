@@ -22,7 +22,7 @@ bool SplitForgeApp::init(HWND hostHwnd,
     hostHwnd_     = hostHwnd;
     d3dDevice_    = d3dDevice;
     fonts_        = fonts;
-    uiScale_      = std::clamp(uiScale, 0.85f, 2.2f);
+    uiScale_      = ui_logic::clamp_ui_scale(uiScale);
     exeDir_       = get_exe_dir();
     appDataDir_   = Logger::default_app_data_root();
     settingsPath_ = appDataDir_ / L"settings.json";
@@ -65,6 +65,21 @@ bool SplitForgeApp::init(HWND hostHwnd,
 
     // Joga TODAS as varreduras pesadas de inicialização para fora da thread de UI para o Frame #1 renderizar na hora!
     begin_async_startup(false);
+    return true;
+}
+
+void SplitForgeApp::on_ui_scale_changed(const UiFonts& fonts, float uiScale) {
+    fonts_   = fonts;
+    uiScale_ = ui_logic::clamp_ui_scale(uiScale);
+    lastActivityTick_ = GetTickCount64();
+    Logger::instance().info("App", "Escala da interface agora em " +
+                                       std::to_string(static_cast<int>(std::round(uiScale_ * 100.0f))) + "%.");
+}
+
+bool SplitForgeApp::consume_ui_scale_change(int* outUiScalePercent) {
+    if (!uiScaleChangeRequested_) return false;
+    uiScaleChangeRequested_ = false;
+    if (outUiScalePercent) *outUiScalePercent = settings_.uiScalePercent;
     return true;
 }
 

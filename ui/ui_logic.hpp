@@ -13,6 +13,36 @@
 namespace sf::ui_logic {
 
 // ---------------------------------------------------------------------------------------------
+// Escala da interface
+// ---------------------------------------------------------------------------------------------
+
+// Limite único da escala da interface. Vale para as fontes, para o ScaleAllSizes do estilo (main.cpp)
+// e para o uiScale_ usado nas medidas do SplitForgeApp, para os três nunca ficarem diferentes.
+constexpr float kMinUiScale = 0.85f;
+constexpr float kMaxUiScale = 2.2f;
+
+inline float clamp_ui_scale(float scale) {
+    if (!(scale == scale)) return 1.0f;  // NaN
+    return std::clamp(scale, kMinUiScale, kMaxUiScale);
+}
+
+// Calcula a escala final a partir do DPI do monitor (1.0 = 96 DPI), da preferência salva
+// (0 = automático, ou 90..175 %) e da largura da área de trabalho do monitor.
+inline float compute_ui_scale(float dpiScale, int savedUiScalePct, int workAreaWidth) {
+    const float dpi = std::max(1.0f, (dpiScale == dpiScale) ? dpiScale : 1.0f);
+    float scale = dpi;
+    if (savedUiScalePct >= 90 && savedUiScalePct <= 175) {
+        scale = dpi * (static_cast<float>(savedUiScalePct) / 100.0f);
+    } else {
+        // Automático: telas 1440p/4K com o DPI do Windows em 100% continuam com texto grande e legível
+        if (workAreaWidth >= 3400)      scale = std::max(dpi, 1.45f);
+        else if (workAreaWidth >= 2300) scale = std::max(dpi, 1.24f);
+        else if (workAreaWidth >= 1850) scale = std::max(dpi, 1.08f);
+    }
+    return clamp_ui_scale(scale);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Seleção da biblioteca ao remover/ocultar um jogo
 // ---------------------------------------------------------------------------------------------
 

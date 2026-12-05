@@ -41,10 +41,11 @@ void SplitForgeApp::draw_settings_view() {
         if (settings_.uiScalePercent == kScaleVals[i]) { curScaleIdx = i; break; }
     }
     ImGui::SetNextItemWidth(s(380.0f));
-    if (ImGui::Combo("Tamanho da Interface (reabra o app para aplicar)", &curScaleIdx, kScaleLabels, 6)) {
+    if (ImGui::Combo("Tamanho da Interface", &curScaleIdx, kScaleLabels, 6)) {
         settings_.uiScalePercent = kScaleVals[curScaleIdx];
         dirty = true;
-        show_toast("Tamanho da interface salvo — reabra o SplitForge para aplicar.", false, 5500);
+        uiScaleChangeRequested_ = true;  // main.cpp reconstrói fontes e escala antes do próximo quadro
+        show_toast("Tamanho da interface aplicado.", false, 3500);
     }
 
     if (ImGui::Checkbox("Abrir todos os jogos simultaneamente (preparacao em paralelo)", &settings_.simultaneousLaunch)) {

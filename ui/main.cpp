@@ -4,6 +4,7 @@
 #include "core/window/window_manager.hpp"
 #include "shared/utf8_util.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/ui_logic.hpp"
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -32,6 +33,7 @@ UINT                    g_resizeHeight         = 0;
 bool                    g_swapChainOccluded    = false;
 bool                    g_closeRequested       = false;  // X da janela / Alt+F4: fecha em duas etapas (ver loop principal)
 bool                    g_imguiDx11Ready       = false;  // Backend DX11 do ImGui iniciado (desligado/religado na perda do device)
+UINT                    g_pendingDpi           = 0;      // DPI novo recebido em WM_DPICHANGED (aplicado no loop, fora do quadro)
 sf::SplitForgeApp*      g_app                  = nullptr;
 
 void create_render_target() {
@@ -156,6 +158,57 @@ void apply_launcher_theme() {
     c[ImGuiCol_TableRowBgAlt]        = ImVec4(0.082f, 0.094f, 0.114f, 0.55f);
 }
 
+// Monta o atlas de fontes e o estilo para a escala dada. Usada na abertura e quando o DPI ou a preferência de
+// tamanho mudam (o processo é Per-Monitor-V2: ao arrastar a janela para outro monitor, o DPI muda).
+// Deve ser chamada fora de NewFrame/Render; depois, o backend DX11 precisa recriar a textura das fontes.
+sf::UiFonts build_fonts_and_style(float uiScale) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+
+    sf::UiFonts fonts{};
+    ImFontConfig fontCfg{};
+    fontCfg.OversampleH = 2;
+    fontCfg.OversampleV = 1;  // Reduz pela metade a VRAM do atlas de fontes e o tempo de rasterização na inicialização em GPUs fracas, continuando bem nítido
+    fontCfg.PixelSnapH  = true;
+    static const ImWchar kPtBrGlyphRanges[] = {
+        0x0020, 0x00FF,  // Latim Básico + Suplemento Latin-1 (acentos do PT-BR: á à â ã é ê í ó ô õ ú ç ...)
+        0x2013, 0x2026,  // Travessão meia-risca/risca, aspas curvas, marcadores (•), reticências (…)
+        0,
+    };
+    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
+        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
+        fonts.small   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(15.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
+    }
+    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeuib.ttf") != INVALID_FILE_ATTRIBUTES) {
+        fonts.bold    = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
+        fonts.heading = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(21.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
+        fonts.title   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(30.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
+    }
+    if (io.Fonts->Fonts.empty()) {
+        // Sem Segoe UI (Windows muito enxuto): usa a fonte embutida do ImGui para nunca ficar sem atlas
+        ImFontConfig defCfg{};
+        defCfg.SizePixels = std::round(13.0f * uiScale);
+        fonts.regular = io.Fonts->AddFontDefault(&defCfg);
+    }
+
+    // Estilo sempre recalculado a partir do tema base, para a escala não acumular
+    apply_launcher_theme();
+    ImGui::GetStyle().ScaleAllSizes(uiScale);
+    return fonts;
+}
+
+// Largura da área de trabalho do monitor onde a janela está (para a escala automática)
+int monitor_work_width_for(HWND hwnd) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        return static_cast<int>(mi.rcWork.right - mi.rcWork.left);
+    }
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    return static_cast<int>(workArea.right - workArea.left);
+}
+
 LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (g_app) {
         switch (msg) {
@@ -203,6 +256,18 @@ LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SYSCOMMAND:
             if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
             break;
+        case WM_DPICHANGED: {
+            // Janela foi para um monitor com outro DPI: usa o tamanho/posição sugeridos pelo Windows e
+            // pede para o loop reconstruir fontes e escala (não dá para fazer isso no meio de um quadro).
+            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            if (suggested) {
+                SetWindowPos(hWnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left, suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            g_pendingDpi = HIWORD(wParam);
+            return 0;
+        }
         case WM_CLOSE:
             // Não destrói a janela na hora: o loop principal encerra as conexões de rede em segundo plano
             // mostrando "Fechando conexões..." e só depois destrói a janela.
@@ -369,39 +434,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr;
 
-    apply_launcher_theme();
-
-    const float dpiScale = std::max(1.0f, ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd));
-    float uiScale = dpiScale;
-    if (savedUiScalePct >= 90 && savedUiScalePct <= 175) {
-        uiScale = std::clamp(dpiScale * (static_cast<float>(savedUiScalePct) / 100.0f), 0.95f, 2.0f);
-    } else {
-        // Escala nativa inteligente para telas 1440p/4K com DPI do Windows em 100% continuarem grandes, nítidas e fáceis de ler
-        if (workW >= 3400)      uiScale = std::max(dpiScale, 1.45f);
-        else if (workW >= 2300) uiScale = std::max(dpiScale, 1.24f);
-        else if (workW >= 1850) uiScale = std::max(dpiScale, 1.08f);
-    }
-
-    sf::UiFonts fonts{};
-    ImFontConfig fontCfg{};
-    fontCfg.OversampleH = 2;
-    fontCfg.OversampleV = 1;  // Reduz pela metade a VRAM do atlas de fontes e o tempo de rasterização na inicialização em GPUs fracas, continuando bem nítido
-    fontCfg.PixelSnapH  = true;
-    static const ImWchar kPtBrGlyphRanges[] = {
-        0x0020, 0x00FF,  // Latim Básico + Suplemento Latin-1 (acentos do PT-BR)
-        0x2013, 0x2026,  // Travessão meia-risca/risca, marcadores, reticências
-        0,
-    };
-    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.small   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(15.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
-    }
-    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeuib.ttf") != INVALID_FILE_ATTRIBUTES) {
-        fonts.bold    = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.heading = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(21.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.title   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(30.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
-    }
-    ImGui::GetStyle().ScaleAllSizes(uiScale);
+    // Mesmo limite de escala para fontes, estilo e medidas do app (ui_logic::kMinUiScale..kMaxUiScale)
+    int   uiScalePct = savedUiScalePct;
+    float uiScale    = sf::ui_logic::compute_ui_scale(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd), uiScalePct,
+                                                      monitor_work_width_for(hwnd));
+    sf::UiFonts fonts = build_fonts_and_style(uiScale);
 
     ImGui_ImplWin32_Init(hwnd);
     g_imguiDx11Ready = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -475,6 +512,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         didMinimizeTrim     = false;
         g_swapChainOccluded = false;
+
+        // DPI do monitor mudou ou o usuário trocou o tamanho da interface: reconstrói fontes, estilo e escala
+        int newPct = uiScalePct;
+        const bool pctChanged = app.consume_ui_scale_change(&newPct);
+        if (g_pendingDpi != 0 || pctChanged) {
+            g_pendingDpi = 0;
+            uiScalePct   = newPct;
+            const float newScale = sf::ui_logic::compute_ui_scale(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd), uiScalePct,
+                                                                  monitor_work_width_for(hwnd));
+            if (std::fabs(newScale - uiScale) > 0.001f) {
+                uiScale = newScale;
+                fonts   = build_fonts_and_style(uiScale);
+                if (g_imguiDx11Ready) ImGui_ImplDX11_InvalidateDeviceObjects();  // Recria a textura do atlas no próximo NewFrame
+                app.on_ui_scale_changed(fonts, uiScale);
+            }
+        }
 
         if (g_resizeWidth != 0 && g_resizeHeight != 0) {
             cleanup_render_target();

@@ -37,5 +37,17 @@ void test_melhorias_ui(const fs::path& tempRoot) {
     SF_CHECK(!q.finish(), "Sem pendentes, a fila para");
     SF_CHECK(!q.running(), "Fila parada depois da última varredura");
     SF_CHECK(q.request(), "Depois de parar, novo pedido começa na hora");
+
+    // --- Escala da interface com limite ---
+    SF_CHECK(ul::compute_ui_scale(4.0f, 0, 1920) == ul::kMaxUiScale, "DPI 400% fica limitado ao máximo da interface");
+    SF_CHECK(ul::compute_ui_scale(2.0f, 150, 1920) == ul::kMaxUiScale, "DPI 200% x 150% fica limitado ao máximo");
+    SF_CHECK(ul::compute_ui_scale(1.0f, 90, 1366) >= ul::kMinUiScale, "Escala 90% nunca fica abaixo do mínimo");
+    SF_CHECK(ul::compute_ui_scale(1.0f, 0, 1366) == 1.0f, "1366px a 100% de DPI fica em 1.0");
+    SF_CHECK(ul::compute_ui_scale(1.0f, 0, 3840) == 1.45f, "4K a 100% de DPI usa a escala automática 1.45");
+    SF_CHECK(ul::compute_ui_scale(1.5f, 0, 2560) == 1.5f, "DPI maior que a escala automática prevalece");
+    SF_CHECK(ul::compute_ui_scale(1.25f, 125, 1920) > 1.56f && ul::compute_ui_scale(1.25f, 125, 1920) < 1.57f,
+             "Preferência 125% multiplica o DPI do monitor");
+    SF_CHECK(ul::clamp_ui_scale(0.1f) == ul::kMinUiScale && ul::clamp_ui_scale(9.0f) == ul::kMaxUiScale,
+             "clamp_ui_scale respeita os dois limites");
 }
 

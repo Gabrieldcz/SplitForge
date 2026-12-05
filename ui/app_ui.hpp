@@ -70,6 +70,10 @@ public:
     void on_device_reset(ID3D11Device* newDevice);
     void shutdown();
 
+    // Escala da interface: main.cpp reconstrói fontes/estilo (DPI novo ou preferência trocada) e avisa o app
+    void on_ui_scale_changed(const UiFonts& fonts, float uiScale);
+    bool consume_ui_scale_change(int* outUiScalePercent);
+
     void on_hotkey(int hotkeyId);
     void on_raw_input(LPARAM lParam);
     void on_user_activity();
@@ -153,6 +157,7 @@ private:
     ID3D11Device*  d3dDevice_ = nullptr;
     UiFonts        fonts_{};
     float          uiScale_   = 1.0f;
+    bool           uiScaleChangeRequested_ = false;  // Preferência de tamanho trocada nas Configurações
     TextureManager textures_;
     LoadedTexture  brandLogoTex_{};
 
