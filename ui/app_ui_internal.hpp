@@ -4,6 +4,7 @@
 // Não faz parte da interface pública do SplitForgeApp: só os .cpp da pasta ui/ incluem este header.
 
 #include "ui/app_ui.hpp"
+#include "ui/ui_logic.hpp"
 
 #include "core/diagnostics/logger.hpp"
 #include "core/patcher/backup_journal.hpp"

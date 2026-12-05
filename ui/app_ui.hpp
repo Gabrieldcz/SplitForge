@@ -104,6 +104,8 @@ private:
     LoadedTexture get_game_sidebar_icon(const GameEntry& game);
     void auto_pair_player_controllers();
     void select_game(int index);
+    // Tira o jogo da lista (ocultar ou remover) e ajusta a seleção para continuar no jogo certo
+    void remove_game_at(int index);
     int  max_allowed_players() const;
     int  count_players_on_monitor(int monIdx) const;
     void ensure_monitor_state_valid();

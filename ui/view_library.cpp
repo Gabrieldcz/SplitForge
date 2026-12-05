@@ -150,14 +150,7 @@ void SplitForgeApp::draw_sidebar() {
             settings_.hiddenGameIds.push_back(hidId);
         }
         library_.save_settings(settingsPath_, settings_);
-        games_.erase(games_.begin() + hideGameIdx);
-        if (games_.empty()) {
-            selectedGameIdx_ = -1;
-        } else if (selectedGameIdx_ >= static_cast<int>(games_.size())) {
-            select_game(static_cast<int>(games_.size()) - 1);
-        } else if (selectedGameIdx_ == hideGameIdx) {
-            select_game(selectedGameIdx_);
-        }
+        remove_game_at(hideGameIdx);
         show_toast("Ocultado: " + hidName + " (restaure em Configuracoes)", false, 5000);
     } else if (removeManualIdx >= 0 && removeManualIdx < static_cast<int>(games_.size())) {
         const std::string rmExeLow = to_lower_ascii(wide_to_utf8(games_[removeManualIdx].executablePath.wstring()));
@@ -169,14 +162,7 @@ void SplitForgeApp::draw_sidebar() {
                            }),
             settings_.manualExecutables.end());
         library_.save_settings(settingsPath_, settings_);
-        games_.erase(games_.begin() + removeManualIdx);
-        if (games_.empty()) {
-            selectedGameIdx_ = -1;
-        } else if (selectedGameIdx_ >= static_cast<int>(games_.size())) {
-            select_game(static_cast<int>(games_.size()) - 1);
-        } else if (selectedGameIdx_ == removeManualIdx) {
-            select_game(selectedGameIdx_);
-        }
+        remove_game_at(removeManualIdx);
         show_toast("Removido: " + rmName, false, 4500);
     }
 
@@ -214,6 +200,29 @@ void SplitForgeApp::draw_sidebar() {
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
+}
+
+void SplitForgeApp::remove_game_at(int index) {
+    if (index < 0 || index >= static_cast<int>(games_.size())) return;
+    const int prevSelected = selectedGameIdx_;
+    games_.erase(games_.begin() + index);
+
+    const int newSelected = ui_logic::selection_after_removal(prevSelected, index, static_cast<int>(games_.size()));
+    if (newSelected < 0) {
+        // Lista vazia (ou nada selecionado): descarta perfil e preflight do jogo anterior para o "Jogar" não usar dados velhos
+        selectedGameIdx_ = -1;
+        activeProfile_   = GameProfile{};
+        preflight_       = PreflightReport{};
+        ++preflightGen_;  // Ignora um preflight que ainda esteja rodando para o jogo removido
+        return;
+    }
+    if (ui_logic::selection_kept_same_game(prevSelected, index)) {
+        // Continua o mesmo jogo, só mudou de posição: perfil (inclusive edições não salvas) e preflight seguem válidos
+        selectedGameIdx_ = newSelected;
+    } else {
+        // O jogo selecionado foi o removido: carrega perfil e preflight do jogo que ficou no lugar
+        select_game(newSelected);
+    }
 }
 
 void SplitForgeApp::draw_hero_banner(const GameEntry& game) {
