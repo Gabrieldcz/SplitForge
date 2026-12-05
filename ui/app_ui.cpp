@@ -10,6 +10,7 @@ SplitForgeApp::~SplitForgeApp() {
     if (directNetThread_.joinable()) directNetThread_.join();
     directTunnel_.stop();
     if (startupThread_.joinable()) startupThread_.join();
+    if (preflightThread_.joinable()) preflightThread_.join();
     if (sessionWorker_.joinable()) sessionWorker_.join();
     if (retrobatWorker_.joinable()) retrobatWorker_.join();
 }
@@ -110,9 +111,12 @@ void SplitForgeApp::shutdown() {
     stopRequested_.store(true);
     if (retrobatWorker_.joinable()) retrobatWorker_.join();
     if (artFetchThread_.joinable()) artFetchThread_.join();
+    // Normalmente begin_close() já encerrou a rede em segundo plano e este join é imediato. Se o tempo
+    // estourou, main.cpp já escondeu a janela antes de chegar aqui, então a espera não parece travamento.
     if (directNetThread_.joinable()) directNetThread_.join();
     directTunnel_.stop();
     if (startupThread_.joinable()) startupThread_.join();
+    if (preflightThread_.joinable()) preflightThread_.join();
     if (sessionWorker_.joinable()) sessionWorker_.join();
     if (sessionMgr_.is_running()) {
         sessionMgr_.detach_ui_thread_hooks(hostHwnd_);
@@ -327,6 +331,36 @@ void SplitForgeApp::recompute_slot_rects() {
         playerSlots_[i].fullSlotRect = (i < rawRects.size()) ? rawRects[i] : fittedRects[i];
         playerSlots_[i].safeMenuRect = fit_rect_to_aspect(playerSlots_[i].fullSlotRect, AspectFitMode::Fit16x9);
         playerSlots_[i].targetRect   = fittedRects[i];
+    }
+}
+
+void SplitForgeApp::run_net_task(std::function<void()> task) {
+    netTasksPending_.fetch_add(1);
+    std::thread prev = std::move(directNetThread_);
+    directNetThread_ = std::thread([this, prev = std::move(prev), task = std::move(task)]() mutable {
+        // Espera a tarefa de rede anterior (ex.: um "iniciar" ainda em andamento) para nunca rodarem juntas
+        if (prev.joinable()) prev.join();
+        task();
+        netTasksPending_.fetch_sub(1);
+    });
+}
+
+void SplitForgeApp::begin_async_net_stop() {
+    if (directNetStopping_.exchange(true)) return;  // Já tem um encerramento na fila
+    run_net_task([this]() {
+        directTunnel_.stop();
+        directNetStopping_.store(false);
+    });
+}
+
+void SplitForgeApp::begin_close() {
+    if (closing_) return;
+    closing_ = true;
+    stopRequested_.store(true);
+    lastActivityTick_ = GetTickCount64();
+    if (directTunnel_.get_status().running || netTasksPending_.load() > 0) {
+        Logger::instance().info("App", "Fechando conexões de rede antes de sair...");
+        begin_async_net_stop();
     }
 }
 
@@ -566,6 +600,9 @@ void SplitForgeApp::render_frame() {
     if (busyOverlayActive_.load()) {
         draw_busy_modal_overlay();
     }
+    if (closing_ && !close_ready()) {
+        draw_closing_overlay();
+    }
 
     ImGui::End();
 }
@@ -626,6 +663,35 @@ void SplitForgeApp::draw_splash_loading_screen() {
     const ImVec2 stSz = ImGui::CalcTextSize(stage.c_str());
     dl->AddText(ImVec2(center.x - stSz.x * 0.5f, barP1.y + s(14.0f)), IM_COL32(150, 160, 176, 255), stage.c_str());
     if (fonts_.small) ImGui::PopFont();
+}
+
+void SplitForgeApp::draw_closing_overlay() {
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 p0 = vp->WorkPos;
+    const ImVec2 p1(p0.x + vp->WorkSize.x, p0.y + vp->WorkSize.y);
+    fg->AddRectFilled(p0, p1, IM_COL32(10, 12, 16, 205));
+
+    const float cardW = s(380.0f), cardH = s(96.0f);
+    const ImVec2 c0(p0.x + (vp->WorkSize.x - cardW) * 0.5f, p0.y + (vp->WorkSize.y - cardH) * 0.5f);
+    const ImVec2 c1(c0.x + cardW, c0.y + cardH);
+    fg->AddRectFilled(c0, c1, IM_COL32(24, 27, 34, 255), s(8.0f));
+    fg->AddRect(c0, c1, IM_COL32(52, 60, 74, 255), s(8.0f));
+
+    if (fonts_.heading) ImGui::PushFont(fonts_.heading);
+    const char* title = "Fechando conexoes...";
+    const ImVec2 tsz = ImGui::CalcTextSize(title);
+    fg->AddText(ImVec2(c0.x + (cardW - tsz.x) * 0.5f, c0.y + s(22.0f)), IM_COL32(238, 242, 248, 255), title);
+    if (fonts_.heading) ImGui::PopFont();
+
+    // Barra indeterminada simples
+    const ImVec2 b0(c0.x + s(28.0f), c1.y - s(26.0f));
+    const ImVec2 b1(c1.x - s(28.0f), b0.y + s(5.0f));
+    fg->AddRectFilled(b0, b1, IM_COL32(38, 44, 54, 255), 3.0f);
+    const float t = std::fmod(static_cast<float>(ImGui::GetTime()) * 0.8f, 1.0f);
+    const float segW = (b1.x - b0.x) * 0.3f;
+    const float x0 = b0.x + (b1.x - b0.x - segW) * t;
+    fg->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x0 + segW, b1.y), IM_COL32(228, 123, 46, 255), 3.0f);
 }
 
 void SplitForgeApp::draw_busy_modal_overlay() {

@@ -20,6 +20,7 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -84,6 +85,11 @@ public:
     bool is_low_power_mode() const { return settings_.lowPowerMode; }
     bool is_session_running() const { return sessionMgr_.is_running(); }
     bool wants_exit() const { return wantsExit_.load(); }
+
+    // Fechamento em duas etapas: begin_close() encerra as conexões de rede em segundo plano (a janela continua
+    // desenhando "Fechando conexões..."); quando close_ready() fica true (ou estoura o tempo), main chama shutdown().
+    void begin_close();
+    bool close_ready() const { return netTasksPending_.load() == 0; }
     void render_frame();
 
 private:
@@ -130,6 +136,7 @@ private:
     void draw_retrobat_quick_launch();
     void handle_retrobat_gamepad_nav();
     void draw_busy_modal_overlay();
+    void draw_closing_overlay();
     void draw_sidebar();
     void draw_game_detail_view();
     void draw_hero_banner(const GameEntry& game);
@@ -171,7 +178,13 @@ private:
     DeviceManager                                 deviceMgr_;
     SessionManager                                sessionMgr_;
     DirectTunnel                                  directTunnel_;
+    // Tarefas de rede (iniciar/encerrar túnel) rodam em directNetThread_, nunca na thread da UI.
+    // run_net_task encadeia: a thread nova espera a anterior terminar antes de rodar a sua tarefa.
+    void run_net_task(std::function<void()> task);
+    void begin_async_net_stop();
     std::thread                                   directNetThread_;
+    std::atomic<int>                              netTasksPending_{0};
+    std::atomic<bool>                             directNetStopping_{false};
     std::atomic<bool>                             directNetBusy_{false};
     std::string                                   directNetLastErr_;
     char                                          directInviteInBuf_[320]{};
@@ -215,6 +228,7 @@ private:
     ui_logic::ScanQueue scanQueue_;  // Só na thread da UI: enfileira novas varreduras pedidas durante outra
     std::atomic<bool>  stopRequested_{false};
     std::atomic<bool>  wantsExit_{false};
+    bool               closing_ = false;  // begin_close() já foi chamado
     std::thread        startupThread_;
     StartupPayload     pendingStartup_;
     std::thread        artFetchThread_;
@@ -224,11 +238,26 @@ private:
     std::string        startupStageText_ = "Inicializando SplitForge...";
     float              startupProgress_  = 0.08f;
 
-    // Preflight assíncrono
+    // Preflight assíncrono: uma thread por vez (preflightThread_), juntada no shutdown; o pedido mais recente
+    // feito enquanto ela roda fica em queuedPreflight_ e começa quando ela terminar.
+    struct PreflightRequest {
+        uint64_t              gen = 0;
+        GameEntry             game;
+        GameProfile           profile;
+        AppSettings           settings;
+        std::filesystem::path hookDll;
+        int                   playerCount = 0;
+    };
+    void start_preflight_worker(PreflightRequest req);
+
     std::atomic<uint64_t> preflightGen_{0};
     std::atomic<bool>     preflightReady_{false};
     uint64_t              preflightReadyGen_ = 0;
     PreflightReport       pendingPreflight_;
+    std::thread           preflightThread_;
+    bool                  preflightRunning_   = false;  // Só na thread da UI
+    bool                  hasQueuedPreflight_ = false;  // Só na thread da UI
+    PreflightRequest      queuedPreflight_;
 
     // Iniciar / Parar assíncrono
     std::atomic<bool>  busyOverlayActive_{false};

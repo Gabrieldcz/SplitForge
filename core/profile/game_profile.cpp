@@ -300,13 +300,31 @@ bool ProfileManager::load_profile_file(const fs::path& path, GameProfile& outPro
 bool ProfileManager::save_profile_file(const fs::path& path, const GameProfile& profile, std::string* outErr) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-        if (outErr) *outErr = "Unable to write profile file";
+    // Escrita atômica: grava num tmp único e troca com MoveFileExW, para um crash no meio nunca deixar o perfil truncado
+    const fs::path tmpPath = path.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                             std::to_wstring(GetCurrentThreadId());
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            if (outErr) *outErr = "Nao foi possivel gravar o arquivo de perfil.";
+            return false;
+        }
+        ofs << profile_to_json(profile).dump(2);
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmpPath, ec);
+            if (outErr) *outErr = "Falha ao gravar o arquivo de perfil (disco cheio?).";
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
+        fs::remove(tmpPath, ec);
+        if (outErr) *outErr = "Falha ao substituir o arquivo de perfil: " + format_win32_error(err);
         return false;
     }
-    ofs << profile_to_json(profile).dump(2);
-    return ofs.good();
+    return true;
 }
 
 std::vector<GameProfile> ProfileManager::load_all_profiles(const std::vector<fs::path>& dirs) {

@@ -55,15 +55,17 @@ void SplitForgeApp::draw_network_view() {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.224f, 0.725f, 0.365f, 1.0f));
         if (ImGui::Button(dtBusy ? "Iniciando Servidor Direto (STUN/UPnP)..." : "Hospedar Servidor Direto no Meu PC (Sem VPN)",
                           ImVec2(s(390.0f), s(40.0f)))) {
-            if (directNetThread_.joinable()) directNetThread_.join();
             directNetBusy_.store(true);
-            directNetLastErr_.clear();
+            {
+                std::lock_guard<std::mutex> lk(asyncMu_);
+                directNetLastErr_.clear();
+            }
             DirectTunnelConfig dcfg;
             dcfg.tunnelPort   = 47590;
             dcfg.steamPort    = sharePort;
             dcfg.gamePort     = static_cast<uint16_t>(directGamePort_);
             dcfg.inviteOffset = inviteOffsetChoice_;
-            directNetThread_ = std::thread([this, dcfg]() {
+            run_net_task([this, dcfg]() {
                 std::string err;
                 if (!directTunnel_.start_host(dcfg, &err)) {
                     std::lock_guard<std::mutex> lk(asyncMu_);
@@ -97,10 +99,11 @@ void SplitForgeApp::draw_network_view() {
         ImGui::PopStyleColor(2);
         ImGui::SameLine(0.0f, s(10.0f));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
-        if (ImGui::Button("Encerrar Servidor Direto", ImVec2(s(200.0f), s(38.0f)))) {
-            if (directNetThread_.joinable()) directNetThread_.join();
-            directTunnel_.stop();
+        ImGui::BeginDisabled(directNetStopping_.load());
+        if (ImGui::Button(directNetStopping_.load() ? "Encerrando..." : "Encerrar Servidor Direto", ImVec2(s(200.0f), s(38.0f)))) {
+            begin_async_net_stop();
         }
+        ImGui::EndDisabled();
         ImGui::PopStyleColor();
 
         ImGui::Spacing();
@@ -170,13 +173,15 @@ void SplitForgeApp::draw_network_view() {
                 library_.save_settings(settingsPath_, settings_);
                 begin_async_preflight();
 
-                if (directNetThread_.joinable()) directNetThread_.join();
                 directNetBusy_.store(true);
-                directNetLastErr_.clear();
+                {
+                    std::lock_guard<std::mutex> lk(asyncMu_);
+                    directNetLastErr_.clear();
+                }
                 DirectTunnelConfig gcfg;
                 gcfg.steamPort = inv.steamPort;
                 gcfg.gamePort  = inv.gamePort;
-                directNetThread_ = std::thread([this, inv, gcfg]() {
+                run_net_task([this, inv, gcfg]() {
                     std::string err;
                     if (!directTunnel_.start_guest(inv, gcfg, &err)) {
                         std::lock_guard<std::mutex> lk(asyncMu_);
@@ -215,9 +220,12 @@ void SplitForgeApp::draw_network_view() {
             ImGui::SameLine(0.0f, s(10.0f));
         }
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
-        if (ImGui::Button("Desconectar", ImVec2(s(140.0f), s(36.0f)))) {
-            if (directNetThread_.joinable()) directNetThread_.join();
-            directTunnel_.stop();
+        ImGui::BeginDisabled(directNetStopping_.load());
+        const bool disconnectClicked =
+            ImGui::Button(directNetStopping_.load() ? "Desconectando..." : "Desconectar", ImVec2(s(140.0f), s(36.0f)));
+        ImGui::EndDisabled();
+        if (disconnectClicked) {
+            begin_async_net_stop();
             settings_.steamAccountOffset = 0;
             library_.save_settings(settingsPath_, settings_);
         }

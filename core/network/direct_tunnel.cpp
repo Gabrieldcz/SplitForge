@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -265,6 +267,46 @@ SOCKET bind_loopback_tcp_listener(const std::string& bindIp, uint16_t port, uint
 
 uint64_t stream_key(uint8_t slot, uint32_t sid) {
     return (uint64_t(slot) << 32) | uint64_t(sid);
+}
+
+// Renovação do mapeamento UPnP em segundo plano. Fica num objeto compartilhado para que stop() possa
+// desistir de esperar (soltar a thread) sem deixar ponteiro pendurado.
+struct UpnpKeeper {
+    std::mutex              mu;
+    std::condition_variable cv;
+    bool                    stopReq = false;
+    bool                    done    = false;
+    UpnpGatewayInfo         info;
+    std::string             lanIp;
+    uint16_t                internalPort = 0;
+    uint16_t                externalPort = 0;
+};
+
+constexpr uint64_t kUpnpRenewEveryMs   = 30ull * 60ull * 1000ull;
+constexpr int      kUpnpLeaseSec       = 3600;
+constexpr int      kUpnpRequestBudget  = 1500;  // ms por requisição HTTP ao roteador
+constexpr int      kStopWaitUpnpMs     = 2000;  // stop() nunca espera mais que isso pela remoção do mapeamento
+
+void upnp_keeper_thread(std::shared_ptr<UpnpKeeper> k) {
+    WSADATA wsa{};
+    const bool wsaOk = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    {
+        std::unique_lock<std::mutex> lk(k->mu);
+        while (!k->stopReq) {
+            if (k->cv.wait_for(lk, std::chrono::milliseconds(kUpnpRenewEveryMs), [&] { return k->stopReq; })) break;
+            lk.unlock();
+            const bool ok = DirectNat::upnp_add_mapping(k->info, k->lanIp, k->internalPort, k->externalPort,
+                                                        kUpnpLeaseSec, kUpnpRequestBudget);
+            Logger::instance().info("DirectNet", ok ? "Mapeamento UPnP renovado (lease de 1 h)."
+                                                    : "Falha ao renovar o mapeamento UPnP (o roteador não respondeu).");
+            lk.lock();
+        }
+    }
+    DirectNat::upnp_delete_mapping(k->info, k->externalPort, kUpnpRequestBudget);
+    if (wsaOk) WSACleanup();
+    std::lock_guard<std::mutex> lk(k->mu);
+    k->done = true;
+    k->cv.notify_all();
 }
 
 }  // namespace
@@ -533,6 +575,9 @@ struct DirectTunnel::Impl {
     std::vector<TcpForwarder>                     tcpForwarders;
     std::map<uint64_t, TcpStream>                 tcpStreams;      // chave = (slot << 32) | sid
     uint32_t                                      nextStreamSeq = 1;
+
+    std::shared_ptr<UpnpKeeper> upnpKeeper;
+    std::thread                 upnpThread;
 
     mutable std::mutex statusMu;
     DirectTunnelStatus status;
@@ -1491,6 +1536,17 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     impl->status.natProbe    = probe;
     impl->status.inviteCode  = DirectNat::encode_direct_invite(inv);
 
+    // 5. Renova o mapeamento UPnP (lease de 1 h) a cada 30 min enquanto o Host estiver ativo
+    if (probe.upnp.mapped) {
+        auto k = std::make_shared<UpnpKeeper>();
+        k->info         = probe.upnp;
+        k->lanIp        = probe.localLanIpv4;
+        k->internalPort = probe.upnp.mappedPort;
+        k->externalPort = probe.upnp.mappedPort;
+        impl->upnpKeeper = k;
+        impl->upnpThread = std::thread(upnp_keeper_thread, k);
+    }
+
     impl_ = impl;
     ctrlRpcPort_.store(impl->ctrlPort);
     stopFlag_.store(false);
@@ -2154,8 +2210,20 @@ void DirectTunnel::stop() {
     if (worker_.joinable()) worker_.join();
     ctrlRpcPort_.store(0);
     if (impl_) {
-        if (impl_->mode == DirectTunnelMode::Host && impl_->status.natProbe.upnp.mapped) {
-            DirectNat::upnp_delete_mapping(impl_->status.natProbe.upnp, impl_->status.natProbe.upnp.mappedPort);
+        // A remoção do mapeamento UPnP roda na thread de renovação; espera no máximo kStopWaitUpnpMs e depois a solta
+        if (impl_->upnpKeeper) {
+            auto k = impl_->upnpKeeper;
+            bool done = false;
+            {
+                std::unique_lock<std::mutex> lk(k->mu);
+                k->stopReq = true;
+                k->cv.notify_all();
+                done = k->cv.wait_for(lk, std::chrono::milliseconds(kStopWaitUpnpMs), [&] { return k->done; });
+            }
+            if (impl_->upnpThread.joinable()) {
+                if (done) impl_->upnpThread.join();
+                else impl_->upnpThread.detach();
+            }
         }
         impl_->cleanup_sockets();
         delete impl_;

@@ -125,6 +125,7 @@ bool install_dxgi_hooks();
 bool install_lan_socket_hooks();
 bool install_identity_hooks();
 void on_module_loaded_dxgi(HMODULE mod);
+bool is_dxgi_exports_hooked();
 void notify_raw_input_device_change();  // Implementado em hooks_xinput.cpp (WM_INPUT_DEVICE_CHANGE -> nova época do cache)
 
 }  // namespace sf::hook

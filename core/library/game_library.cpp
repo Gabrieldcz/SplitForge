@@ -2,6 +2,7 @@
 
 #include "core/diagnostics/logger.hpp"
 #include "core/library/vdf_parser.hpp"
+#include "core/workspace/workspace_builder.hpp"
 #include "shared/utf8_util.hpp"
 
 #include <nlohmann/json.hpp>
@@ -9,8 +10,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cwctype>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -42,6 +45,273 @@ std::string slugify(std::string_view s) {
     }
     while (!out.empty() && out.back() == '_') out.pop_back();
     return out.empty() ? "game" : out;
+}
+
+// Hash FNV-1a de 64 bits do caminho normalizado (minúsculo): estável entre execuções e máquinas
+std::string stable_path_hash8(const fs::path& p) {
+    std::error_code ec;
+    fs::path norm = fs::weakly_canonical(p, ec);
+    if (ec) norm = p.lexically_normal();
+    const std::string key = to_lower_ascii(wide_to_utf8(norm.wstring()));
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : key) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    char buf[17]{};
+    std::snprintf(buf, sizeof(buf), "%08x", static_cast<unsigned>((h >> 32) ^ (h & 0xFFFFFFFFULL)));
+    return buf;
+}
+
+bool has_non_ascii(std::string_view s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return true;
+    }
+    return false;
+}
+
+// ID estável para jogos sem AppID: mantém o ID antigo ("<prefixo>_<slug>") quando o nome é ASCII (compatibilidade
+// com saves/ocultos existentes) e acrescenta o hash do caminho quando o slug perderia informação (nome não-ASCII/vazio)
+std::string make_stable_id(const std::string& prefix, const std::string& name, const fs::path& identityPath) {
+    const std::string slug = slugify(name);
+    const bool lossy = has_non_ascii(name) || slug == "game";
+    if (!lossy) return prefix + "_" + slug;
+    return prefix + "_" + slug + "_" + stable_path_hash8(identityPath);
+}
+
+// Grava texto de forma atômica (tmp único + MoveFileExW), para um crash nunca deixar o arquivo truncado
+bool write_text_atomic(const fs::path& path, const std::string& content) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    const fs::path tmp = path.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                         std::to_wstring(GetCurrentThreadId());
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs << content;
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Migração única dos IDs antigos. Até a v1 o ID era "<prefixo>_<slug>" e colisões ganhavam _2, _3... na ordem da
+// varredura; hoje nomes não-ASCII e colisões ganham o hash do caminho. Como a pasta da instância (saves do jogador),
+// a lista de ocultos e os perfis do usuário são guardados pelo ID, o ID antigo é recalculado e tudo é renomeado uma
+// única vez. O registro fica em <pasta do settings>\id_migration.json (ID antigo -> novo), para nunca repetir com uma
+// ordem de varredura diferente (que daria outro _2) e para tentar de novo só o que falhou.
+// ---------------------------------------------------------------------------------------------------------------
+struct IdMigrationRec {
+    std::string newId;
+    fs::path    installDir;
+    bool        done = false;
+};
+using IdMigrationMap = std::map<std::string, IdMigrationRec>;  // chave = ID antigo
+
+// Base do ID antigo (sem o _2): Steam = steam_<appid>; exe avulso = custom_<slug>; pasta = folder_<slug>
+std::string legacy_base_id(const GameEntry& g) {
+    if (g.id.rfind("steam_", 0) == 0 && g.steamAppId != 0) return "steam_" + std::to_string(g.steamAppId);
+    const char* prefix = g.id.rfind("custom_", 0) == 0 ? "custom_" : "folder_";
+    return prefix + slugify(g.name);
+}
+
+IdMigrationMap load_id_migration_map(const fs::path& p) {
+    IdMigrationMap out;
+    const std::string text = read_text_file(p);
+    if (text.empty()) return out;
+    try {
+        const auto j = nlohmann::json::parse(text);
+        if (!j.contains("entries") || !j["entries"].is_array()) return out;
+        for (const auto& e : j["entries"]) {
+            const std::string legacy = e.value("legacy_id", "");
+            IdMigrationRec rec;
+            rec.newId      = e.value("new_id", "");
+            rec.installDir = utf8_to_wide(e.value("install_dir", ""));
+            rec.done       = e.value("done", false);
+            if (!legacy.empty() && !rec.newId.empty()) out[legacy] = std::move(rec);
+        }
+    } catch (const std::exception& ex) {
+        Logger::instance().warn("Library", std::string("id_migration.json ilegivel, sera recriado: ") + ex.what());
+    }
+    return out;
+}
+
+bool save_id_migration_map(const fs::path& p, const IdMigrationMap& m) {
+    nlohmann::json j;
+    j["schema_version"] = 1;
+    j["entries"]        = nlohmann::json::array();
+    for (const auto& [legacy, rec] : m) {
+        j["entries"].push_back({{"legacy_id", legacy},
+                                {"new_id", rec.newId},
+                                {"install_dir", wide_to_utf8(rec.installDir.wstring())},
+                                {"done", rec.done}});
+    }
+    return write_text_atomic(p, j.dump(2));
+}
+
+// Renomeia <raiz>\<id antigo> para <raiz>\<id novo> em toda raiz de instâncias que pode ter sido usada.
+// Só no mesmo volume (MoveFileExW sem COPY_ALLOWED) e só se o novo ainda não existir. Devolve false se algo falhou.
+bool migrate_instance_dirs(const std::string& legacyId, const std::string& newId, const fs::path& installDir,
+                           const fs::path& customRoot) {
+    std::vector<fs::path> roots;
+    if (!customRoot.empty()) roots.push_back(customRoot);
+    if (!installDir.root_path().empty()) roots.push_back(installDir.root_path() / L"SplitForgeInstances");
+    roots.push_back(Logger::default_app_data_root() / L"instances");
+
+    const std::string oldName = WorkspaceBuilder::sanitize_instance_id(legacyId);
+    const std::string newName = WorkspaceBuilder::sanitize_instance_id(newId);
+    if (oldName == newName) return true;
+
+    bool ok = true;
+    std::set<std::wstring> seenRoots;
+    std::error_code ec;
+    for (const auto& root : roots) {
+        if (!seenRoots.insert(to_lower_wide(root.lexically_normal().wstring())).second) continue;
+        const fs::path oldDir = root / utf8_to_wide(oldName);
+        const fs::path newDir = root / utf8_to_wide(newName);
+        if (!fs::is_directory(oldDir, ec)) continue;
+        if (fs::exists(newDir, ec)) {
+            Logger::instance().warn("Library", "Migracao de ID: " + wide_to_utf8(oldDir.wstring()) + " e " +
+                                                   wide_to_utf8(newDir.wstring()) +
+                                                   " existem; nada foi movido (confira os saves manualmente).");
+            continue;
+        }
+        if (!MoveFileExW(oldDir.c_str(), newDir.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            const DWORD err = GetLastError();
+            Logger::instance().warn("Library", "Migracao de ID: nao foi possivel renomear " +
+                                                   wide_to_utf8(oldDir.wstring()) + " para " + newName +
+                                                   " (erro " + std::to_string(err) + "); a pasta ficou como estava.");
+            ok = false;
+            continue;
+        }
+        // Marcador para quem ainda tem o ID antigo em memória (perfil carregado antes da varredura) achar a pasta nova
+        write_text_atomic(root / utf8_to_wide(oldName + ".sf_migrado"), newName);
+        Logger::instance().info("Library", "Migracao de ID: " + wide_to_utf8(oldDir.wstring()) + " -> " + newName);
+    }
+    return ok;
+}
+
+// Perfis do usuário salvos com o ID antigo (<appdata>\profiles\<id>.json): grava com o ID novo e apaga o antigo
+bool migrate_profile_files(const fs::path& profilesDir, const std::string& legacyId, const std::string& newId) {
+    std::error_code ec;
+    if (!fs::is_directory(profilesDir, ec)) return true;
+    bool ok = true;
+    std::vector<fs::path> files;
+    for (const auto& e : fs::directory_iterator(profilesDir, fs::directory_options::skip_permission_denied, ec)) {
+        if (e.is_regular_file(ec) && to_lower_wide(e.path().extension().wstring()) == L".json") files.push_back(e.path());
+    }
+    for (const auto& src : files) {
+        nlohmann::json j;
+        try {
+            j = nlohmann::json::parse(read_text_file(src));
+        } catch (...) {
+            continue;
+        }
+        if (!j.is_object()) continue;
+        const std::string id = j.value("id", wide_to_utf8(src.stem().wstring()));
+        if (id != legacyId) continue;
+        const fs::path dst = profilesDir / utf8_to_wide(newId + ".json");
+        if (fs::exists(dst, ec)) {
+            Logger::instance().warn("Library", "Migracao de ID: perfil " + wide_to_utf8(dst.wstring()) +
+                                                   " ja existe; o perfil antigo foi mantido.");
+            continue;
+        }
+        j["id"] = newId;
+        if (!write_text_atomic(dst, j.dump(4))) {
+            Logger::instance().warn("Library", "Migracao de ID: falha ao gravar " + wide_to_utf8(dst.wstring()));
+            ok = false;
+            continue;
+        }
+        fs::remove(src, ec);
+        Logger::instance().info("Library", "Migracao de ID: perfil " + legacyId + " -> " + newId);
+    }
+    return ok;
+}
+
+// Troca, no settings.json, IDs antigos da lista de ocultos pelos novos (só mexe nessa chave)
+void migrate_hidden_ids_file(const fs::path& settingsPath, const IdMigrationMap& m,
+                             const std::set<std::string>& currentIds) {
+    const std::string text = read_text_file(settingsPath);
+    if (text.empty()) return;
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(text);
+    } catch (...) {
+        return;
+    }
+    if (!j.is_object() || !j.contains("hidden_game_ids") || !j["hidden_game_ids"].is_array()) return;
+    std::vector<std::string> ids;
+    for (const auto& s : j["hidden_game_ids"]) {
+        if (s.is_string()) ids.push_back(s.get<std::string>());
+    }
+    std::vector<std::string> out;
+    bool changed = false;
+    auto push_unique = [&](const std::string& s) {
+        if (std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+    };
+    for (const auto& s : ids) {
+        auto it = m.find(s);
+        if (it == m.end()) {
+            push_unique(s);
+            continue;
+        }
+        push_unique(it->second.newId);
+        if (currentIds.count(s)) push_unique(s);  // o texto antigo agora é o ID de outro jogo: não some da lista
+        changed = true;
+    }
+    if (!changed || out == ids) return;
+    j["hidden_game_ids"] = out;
+    if (!write_text_atomic(settingsPath, j.dump(4))) {
+        Logger::instance().warn("Library", "Migracao de ID: falha ao atualizar a lista de jogos ocultos.");
+    }
+}
+
+void run_legacy_id_migration(const fs::path& settingsPath, const AppSettings& settings,
+                             const IdMigrationMap& candidates, const std::set<std::string>& currentIds,
+                             IdMigrationMap& migrations) {
+    bool changed = false;
+    for (const auto& [legacy, rec] : candidates) {
+        if (migrations.count(legacy)) continue;  // já registrado: nunca recalcular com outra ordem de varredura
+        if (currentIds.count(legacy)) {
+            Logger::instance().warn("Library", "Migracao de ID: o ID antigo " + legacy +
+                                                   " agora pertence a outro jogo; nada foi migrado para " + rec.newId);
+            continue;
+        }
+        migrations[legacy] = rec;
+        changed = true;
+    }
+    const fs::path profilesDir = settingsPath.parent_path() / L"profiles";
+    for (auto& [legacy, rec] : migrations) {
+        if (rec.done) continue;
+        if (currentIds.count(legacy)) {
+            rec.done = true;
+            changed = true;
+            continue;
+        }
+        const bool dirsOk     = migrate_instance_dirs(legacy, rec.newId, rec.installDir, settings.customInstanceRoot);
+        const bool profilesOk = migrate_profile_files(profilesDir, legacy, rec.newId);
+        if (dirsOk && profilesOk) {
+            rec.done = true;
+            changed  = true;
+        }
+    }
+    bool hiddenHasLegacy = false;
+    for (const auto& s : settings.hiddenGameIds) {
+        if (migrations.count(s)) hiddenHasLegacy = true;
+    }
+    if (hiddenHasLegacy) migrate_hidden_ids_file(settingsPath, migrations, currentIds);
+    if (changed && !save_id_migration_map(settingsPath.parent_path() / L"id_migration.json", migrations)) {
+        Logger::instance().warn("Library", "Migracao de ID: falha ao gravar id_migration.json");
+    }
 }
 
 bool is_helper_exe_name(const std::string& lowerName) {
@@ -743,6 +1013,7 @@ fs::path GameLibrary::autodetect_coldclient_dir() {
 }
 
 bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSettings) {
+    settingsPath_ = settingsPath;
     outSettings = AppSettings{};
     std::error_code ec;
     if (!fs::exists(settingsPath, ec)) {
@@ -839,6 +1110,7 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
 }
 
 bool GameLibrary::save_settings(const fs::path& settingsPath, const AppSettings& settings) {
+    settingsPath_ = settingsPath;
     std::error_code ec;
     fs::create_directories(settingsPath.parent_path(), ec);
 
@@ -868,10 +1140,7 @@ bool GameLibrary::save_settings(const fs::path& settingsPath, const AppSettings&
     j["hidden_game_ids"]          = settings.hiddenGameIds;
     j["auto_scan_external_games"] = settings.autoScanExternalGames;
 
-    std::ofstream ofs(settingsPath, std::ios::binary | std::ios::trunc);
-    if (!ofs) return false;
-    ofs << j.dump(2);
-    return ofs.good();
+    return write_text_atomic(settingsPath, j.dump(2));
 }
 
 std::vector<fs::path> GameLibrary::parse_library_folders_vdf(const fs::path& vdfPath) {
@@ -1034,7 +1303,7 @@ GameEntry GameLibrary::build_entry_from_exe(const fs::path& exePath, GameSource 
     e.executablePath  = exePath;
     e.installDir      = exePath.parent_path();
     e.name            = wide_to_utf8(exePath.stem().wstring());
-    e.id              = "custom_" + slugify(e.name);
+    e.id              = make_stable_id("custom", e.name, exePath);
     e.source          = src;
     e.steamAppId      = 0;
     e.arch            = detect_pe_arch(exePath);
@@ -1055,9 +1324,26 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
     std::unordered_set<std::string> hiddenIds(settings.hiddenGameIds.begin(), settings.hiddenGameIds.end());
     std::error_code ec;
 
-    auto ensure_unique_id = [&](GameEntry& g) {
-        if (g.id.empty()) g.id = "folder_" + slugify(g.name);
+    // Migração única dos IDs antigos (ver run_legacy_id_migration): só quando o settings.json é conhecido
+    const bool migrateIds = !settingsPath_.empty();
+    IdMigrationMap idMigrations =
+        migrateIds ? load_id_migration_map(settingsPath_.parent_path() / L"id_migration.json") : IdMigrationMap{};
+    for (const auto& [legacy, rec] : idMigrations) {
+        if (hiddenIds.count(legacy)) hiddenIds.insert(rec.newId);
+    }
+    std::set<std::string> legacySeenIds;
+    IdMigrationMap legacyCandidates;
+
+    auto assign_unique_id = [&](GameEntry& g) {
         if (seenIds.insert(g.id).second) return;
+        // Colisão: primeiro tenta um sufixo estável derivado do caminho do exe (não depende da ordem da varredura)
+        {
+            std::string cand = g.id + "_" + stable_path_hash8(g.executablePath.empty() ? g.installDir : g.executablePath);
+            if (seenIds.insert(cand).second) {
+                g.id = std::move(cand);
+                return;
+            }
+        }
         std::string base = g.id;
         for (int n = 2; n < 1000; ++n) {
             std::string cand = base + "_" + std::to_string(n);
@@ -1067,9 +1353,28 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             }
         }
     };
+    auto ensure_unique_id = [&](GameEntry& g) {
+        if (g.id.empty()) g.id = make_stable_id("folder", g.name, g.installDir);
+        // ID que a versão antiga daria a este jogo: slug + _2/_3 na mesma ordem de varredura
+        std::string legacy = legacy_base_id(g);
+        if (!legacySeenIds.insert(legacy).second) {
+            for (int n = 2; n < 1000; ++n) {
+                std::string cand = legacy + "_" + std::to_string(n);
+                if (legacySeenIds.insert(cand).second) {
+                    legacy = std::move(cand);
+                    break;
+                }
+            }
+        }
+        assign_unique_id(g);
+        if (legacy != g.id) {
+            legacyCandidates.try_emplace(legacy, IdMigrationRec{g.id, g.installDir, false});
+            if (hiddenIds.count(legacy)) hiddenIds.insert(g.id);  // oculto pelo ID antigo continua oculto
+        }
+    };
 
     // Cache persistente da biblioteca (invalidado automaticamente por jogo pelo mtime do .acf / installDir)
-    constexpr int kLibraryCacheSchema = 6;
+    constexpr int kLibraryCacheSchema = 7;  // 7: IDs estáveis com hash para nomes não-ASCII
     struct CachedRec {
         int64_t   acfMtime = 0;
         int64_t   dirMtime = 0;
@@ -1165,7 +1470,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         g.name            = !displayNameOverride.empty()
                                 ? displayNameOverride
                                 : wide_to_utf8(subDir.filename().wstring());
-        g.id              = "folder_" + slugify(g.name);
+        g.id              = make_stable_id("folder", g.name, subDir);
         g.source          = GameSource::Folder;
         g.installDir      = subDir;
         g.executablePath  = exe;
@@ -1445,13 +1750,10 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                 {"has_steamstub_drm", rec.entry.hasSteamStubDrm},
             });
         }
-        const fs::path tmp = cachePath.wstring() + L".tmp";
-        {
-            std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-            if (ofs) ofs << cj.dump();
-        }
-        MoveFileExW(tmp.c_str(), cachePath.c_str(), MOVEFILE_REPLACE_EXISTING);
+        write_text_atomic(cachePath, cj.dump());
     }
+
+    if (migrateIds) run_legacy_id_migration(settingsPath_, settings, legacyCandidates, seenIds, idMigrations);
 
     std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
         return to_lower_ascii(a.name) < to_lower_ascii(b.name);

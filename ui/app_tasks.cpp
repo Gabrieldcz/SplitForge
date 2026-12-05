@@ -207,6 +207,7 @@ void SplitForgeApp::tick_background_session() {
 }
 
 bool SplitForgeApp::needs_active_rendering() const {
+    if (closing_) return true;  // Anima o "Fechando conexões..."
     if (windowMinimized_) return false;
     if (!startupComplete_.load() || startupInProgress_.load() || busyOverlayActive_.load()) return true;
     if (bindingPlayerIdx_ >= 0 || retrobatQuickMode_) return true;
@@ -230,28 +231,46 @@ LoadedTexture SplitForgeApp::get_game_sidebar_icon(const GameEntry& game) {
 
 void SplitForgeApp::begin_async_preflight() {
     if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) {
+        ++preflightGen_;  // Descarta resultado de um preflight ainda rodando para outro jogo
         preflight_ = PreflightReport{};
         return;
     }
 
-    const uint64_t gen   = ++preflightGen_;
-    const GameEntry game = games_[selectedGameIdx_];
-    const GameProfile prof = activeProfile_;
-    const AppSettings set  = settings_;
-    const fs::path dll     = hookDllPath_;
-    const int pCount       = playerCount_;
+    PreflightRequest req;
+    req.gen         = ++preflightGen_;
+    req.game        = games_[selectedGameIdx_];
+    req.profile     = activeProfile_;
+    req.settings    = settings_;
+    req.hookDll     = hookDllPath_;
+    req.playerCount = playerCount_;
 
-    std::thread([this, gen, game, prof, set, dll, pCount]() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        PreflightReport rep = PreflightChecker::run_checks(game, prof, set, dll, pCount);
-        if (preflightGen_.load() == gen) {
+    // Uma thread de preflight por vez (guardada como membro e juntada no shutdown). Se já há uma rodando,
+    // guarda só o pedido mais recente; ele começa assim que a atual terminar (ver poll_async_tasks).
+    if (preflightRunning_) {
+        queuedPreflight_    = std::move(req);
+        hasQueuedPreflight_ = true;
+        return;
+    }
+    start_preflight_worker(std::move(req));
+}
+
+void SplitForgeApp::start_preflight_worker(PreflightRequest req) {
+    if (preflightThread_.joinable()) preflightThread_.join();  // Já terminou; join imediato
+    preflightRunning_ = true;
+    preflightThread_  = std::thread([this, req = std::move(req)]() {
+        PreflightReport rep;
+        if (!stopRequested_.load()) {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            rep = PreflightChecker::run_checks(req.game, req.profile, req.settings, req.hookDll, req.playerCount);
+            CoUninitialize();
+        }
+        {
             std::lock_guard<std::mutex> lock(asyncMu_);
             pendingPreflight_  = std::move(rep);
-            preflightReadyGen_ = gen;
-            preflightReady_.store(true);
+            preflightReadyGen_ = req.gen;
         }
-        CoUninitialize();
-    }).detach();
+        preflightReady_.store(true);  // Sempre sinaliza o fim, para a UI juntar a thread e soltar a próxima da fila
+    });
 }
 
 void SplitForgeApp::begin_async_launch() {
@@ -476,11 +495,21 @@ void SplitForgeApp::poll_async_tasks() {
         }
     }
 
-    // 2. Aplica a checagem de preflight assíncrona concluída
+    // 2. Aplica a checagem de preflight assíncrona concluída (só se ainda for a do pedido mais recente)
     if (preflightReady_.exchange(false)) {
-        std::lock_guard<std::mutex> lock(asyncMu_);
-        if (preflightReadyGen_ == preflightGen_.load()) {
-            preflight_ = std::move(pendingPreflight_);
+        if (preflightThread_.joinable()) preflightThread_.join();
+        preflightRunning_ = false;
+        {
+            std::lock_guard<std::mutex> lock(asyncMu_);
+            if (preflightReadyGen_ == preflightGen_.load()) {
+                preflight_ = std::move(pendingPreflight_);
+            }
+        }
+        if (hasQueuedPreflight_ && !stopRequested_.load()) {
+            hasQueuedPreflight_ = false;
+            if (queuedPreflight_.gen == preflightGen_.load()) {
+                start_preflight_worker(std::move(queuedPreflight_));
+            }
         }
     }
 

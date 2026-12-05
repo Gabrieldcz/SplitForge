@@ -83,7 +83,11 @@ public:
                                       uint16_t externalUdpPort,
                                       UpnpGatewayInfo& outInfo,
                                       bool createMapping = true);
-    static bool upnp_delete_mapping(const UpnpGatewayInfo& info, uint16_t externalUdpPort);
+    // Cria/renova o mapeamento UDP num roteador já descoberto (sem refazer o SSDP). timeoutMs = orçamento total da requisição.
+    static bool upnp_add_mapping(const UpnpGatewayInfo& info, const std::string& localLanIpv4,
+                                 uint16_t internalUdpPort, uint16_t externalUdpPort,
+                                 int leaseSeconds = 3600, int timeoutMs = 1500);
+    static bool upnp_delete_mapping(const UpnpGatewayInfo& info, uint16_t externalUdpPort, int timeoutMs = 1500);
 
     // Sondagem completa nos sockets dual-stack já vinculados (ou em sockets temporários se INVALID_SOCKET)
     static NatProbeResult probe_network(SOCKET boundUdp6, uint16_t localV6Port,

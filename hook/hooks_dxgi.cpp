@@ -291,6 +291,10 @@ bool attach_dxgi_module(HMODULE mod, bool enableImmediately) {
 
 }  // namespace
 
+bool is_dxgi_exports_hooked() {
+    return g_dxgiExportsHooked.load(std::memory_order_acquire);
+}
+
 void on_module_loaded_dxgi(HMODULE mod) {
     if (has_flag(sf::HookFlag_DxgiNoFullscreen)) {
         attach_dxgi_module(mod, true);
@@ -301,7 +305,8 @@ bool install_dxgi_hooks() {
     if (HMODULE mod = GetModuleHandleW(L"dxgi.dll")) {
         return attach_dxgi_module(mod, false);
     }
-    // Se o dxgi.dll ainda não foi carregado, o observador de LoadLibraryExW em hooks_xinput.cpp chamará on_module_loaded_dxgi()
+    // Se o dxgi.dll ainda não foi carregado, o observador de LoadLibraryExW em hooks_xinput.cpp confere GetModuleHandleW(dxgi.dll)
+    // depois de CADA carregamento (inclusive quando ele chega como dependência do d3d11.dll) e chama on_module_loaded_dxgi()
     return true;
 }
 

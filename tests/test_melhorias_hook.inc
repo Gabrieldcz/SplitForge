@@ -167,6 +167,34 @@ void test_hid_config_seqlock() {
              "Live HID config read retries and returns the newer stable seq");
 }
 
+void test_winmm_joy_selection() {
+    struct FakeJoy {
+        bool     capsOk;
+        uint16_t vid, pid;
+        bool     connected;
+    };
+    const FakeJoy devs[] = {
+        {true,  0x045E, 0x028E, true},   // 0: Xbox 360 de outro jogador
+        {false, 0,      0,      false},  // 1: vazio
+        {true,  0x054C, 0x0CE6, false},  // 2: DualSense configurado mas desconectado
+        {true,  0x054C, 0x0CE6, true},   // 3: DualSense do jogador, conectado
+    };
+    auto probe = [&](UINT id, logic::JoyProbeResult& r) {
+        if (id >= 4) return;
+        r.capsOk    = devs[id].capsOk;
+        r.vid       = devs[id].vid;
+        r.pid       = devs[id].pid;
+        r.connected = devs[id].connected;
+    };
+    SF_CHECK(logic::select_winmm_joy_id(16, 0x054C, 0x0CE6, probe) == 3,
+             "WinMM joyID matched by VID/PID picks the CONNECTED DualSense (id 3), not the XInput slot number");
+    SF_CHECK(logic::select_winmm_joy_id(16, 0x045E, 0x028E, probe) == 0, "WinMM joyID matched for Xbox 360 VID/PID");
+    SF_CHECK(logic::select_winmm_joy_id(16, 0x1234, 0x5678, probe) == -1, "WinMM: no joystick with player's VID/PID -> unplugged");
+    SF_CHECK(logic::select_winmm_joy_id(16, 0, 0, probe) == -1, "WinMM: unknown VID (0) never matches");
+    SF_CHECK(logic::select_winmm_joy_id(3, 0x054C, 0x0CE6, probe) == 2,
+             "WinMM: only a disconnected match available -> falls back to first VID/PID match");
+}
+
 void test_saved_games_redirect() {
     SF_CHECK(logic::derive_saved_games_dir(L"C:\\WS\\P2\\_profile\\Documents", L"", L"", L"") ==
                  L"C:\\WS\\P2\\_profile\\Saved Games",
@@ -190,6 +218,19 @@ void test_saved_games_directory_creation(const fs::path& tempRoot) {
              "Per-player Saved Games folder created inside _profile");
 }
 
+void test_isolated_names() {
+    const DWORD pid = 4242;
+    SF_CHECK(logic::make_isolated_name(L"MyGameSingleInstanceMapping", 1, pid) == L"MyGameSingleInstanceMapping_SF_P2",
+             "Named file mapping isolated with the same _SF_P<n> suffix as mutexes");
+    SF_CHECK(logic::make_isolated_name(L"Local\\SplitForge_Cfg_1234", 1, pid).empty(),
+             "SplitForge's own IPC mapping (Local\\SplitForge_Cfg_<pid>) is never renamed");
+    SF_CHECK(logic::make_isolated_name(L"Global\\SteamOverlayMem", 0, pid).empty(), "Steam overlay mapping never renamed");
+    SF_CHECK(logic::make_isolated_name(L"EngineIPC_4242", 0, pid).empty(), "PID-scoped mapping never renamed");
+    SF_CHECK(logic::make_isolated_name(L"Foo_SF_P1", 0, pid).empty(), "Already-isolated name is idempotent");
+    SF_CHECK(logic::make_isolated_name(L"Local\\GameSingleton", 2, pid) == L"Local\\GameSingleton_SF_P3",
+             "Local\\ prefixed game mapping isolated per player");
+}
+
 }  // namespace sf_melhorias_hook_tests
 
 void test_melhorias_hook(const fs::path& tempRoot) {
@@ -198,6 +239,8 @@ void test_melhorias_hook(const fs::path& tempRoot) {
     test_raw_input_bounds();
     test_raw_handle_cache();
     test_hid_config_seqlock();
+    test_winmm_joy_selection();
     test_saved_games_redirect();
     test_saved_games_directory_creation(tempRoot);
+    test_isolated_names();
 }

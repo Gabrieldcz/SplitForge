@@ -172,6 +172,148 @@ void test_melhorias_core(const fs::path& tempRoot) {
     SF_CHECK(fs::exists(gameDir / L"Saves" / L"slot1.sav") && fs::exists(gameDir / L"Content" / L"Paks" / L"pak0.pak"),
              "MC: limpeza total preservou a instalacao real");
 
+    // Estimativa (mesmo volume, NTFS): só saves/configs são copiados
+    {
+        sf::WorkspacePlan plan;
+        std::string perr;
+        SF_CHECK(sf::WorkspaceBuilder::estimate_workspace(gameDir, exe, prof, instRoot / L"mc_fake_game" / L"Player1", plan, &perr) &&
+                     plan.linksSupported && plan.sameVolume && plan.bytesToCopy > 0 && plan.bytesToCopy < 4096,
+                 "MC: estimativa do workspace no mesmo volume NTFS copia so poucos bytes: " + perr);
+    }
+
+    // 16. Apagar hardlink somente-leitura não muda os atributos do arquivo original
+    {
+        const fs::path roOrig = base / L"ro_original.dat";
+        const fs::path roLink = base / L"ro_link_dir" / L"ro_link.dat";
+        mc_write(roOrig, "RO");
+        fs::create_directories(roLink.parent_path(), ec);
+        SetFileAttributesW(roOrig.c_str(), FILE_ATTRIBUTE_READONLY);
+        const bool linked = CreateHardLinkW(roLink.c_str(), roOrig.c_str(), nullptr) != FALSE;
+        SF_CHECK(linked && sf::WorkspaceBuilder::safe_remove_tree(roLink.parent_path()), "MC: hardlink somente-leitura removido");
+        const DWORD a = GetFileAttributesW(roOrig.c_str());
+        SF_CHECK(fs::exists(roOrig) && a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY),
+                 "MC: arquivo original continua existindo e somente-leitura");
+        SetFileAttributesW(roOrig.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+
+    // 14. IDs estáveis e higienização da raiz das instâncias
+    {
+        const fs::path jpDir1 = base / L"Lib1" / L"\u30B2\u30FC\u30E0";
+        const fs::path jpDir2 = base / L"Lib2" / L"\u30B2\u30FC\u30E0";
+        const fs::path jpExe1 = jpDir1 / L"\u30B2\u30FC\u30E0.exe";
+        const fs::path jpExe2 = jpDir2 / L"\u30B2\u30FC\u30E0.exe";
+        write_minimal_pe_exe(jpExe1, true);
+        write_minimal_pe_exe(jpExe2, true);
+        const auto e1a = sf::GameLibrary::build_entry_from_exe(jpExe1);
+        const auto e1b = sf::GameLibrary::build_entry_from_exe(jpExe1);
+        const auto e2  = sf::GameLibrary::build_entry_from_exe(jpExe2);
+        SF_CHECK(e1a.id == e1b.id && e1a.id != "custom_game" && e1a.id.rfind("custom_game_", 0) == 0,
+                 "MC: exe com nome nao-ASCII tem ID estavel com hash do caminho (" + e1a.id + ")");
+        SF_CHECK(e1a.id != e2.id, "MC: dois exes nao-ASCII iguais em pastas diferentes nao colidem");
+        write_minimal_pe_exe(base / L"Lib1" / L"Ascii Game" / L"AsciiGame.exe", true);
+        const auto ea = sf::GameLibrary::build_entry_from_exe(base / L"Lib1" / L"Ascii Game" / L"AsciiGame.exe");
+        SF_CHECK(ea.id == "custom_asciigame", "MC: ID de nome ASCII continua igual ao antigo (compatibilidade)");
+
+        const fs::path instBase = base / L"SafeRoot";
+        const fs::path r1 = sf::WorkspaceBuilder::resolve_instance_root(gameDir, instBase, "../../evil", 0);
+        const fs::path r2 = sf::WorkspaceBuilder::resolve_instance_root(gameDir, instBase, "C:\\Windows", 0);
+        const fs::path r3 = sf::WorkspaceBuilder::resolve_instance_root(gameDir, instBase, "..", 1);
+        auto inside = [&](const fs::path& p) {
+            const std::wstring pl = sf::to_lower_wide(fs::weakly_canonical(p).wstring());
+            const std::wstring bl = sf::to_lower_wide(fs::weakly_canonical(instBase).wstring()) + L"\\";
+            return pl.rfind(bl, 0) == 0 && p.parent_path().parent_path() == instBase;
+        };
+        SF_CHECK(inside(r1) && inside(r2) && inside(r3), "MC: id malicioso (.., :, barras) fica contido na raiz das instancias");
+        SF_CHECK(sf::WorkspaceBuilder::sanitize_instance_id("sons_of_the_forest") == "sons_of_the_forest" &&
+                     sf::WorkspaceBuilder::sanitize_instance_id("custom_game_2") == "custom_game_2" &&
+                     sf::WorkspaceBuilder::sanitize_instance_id("con") == "_con",
+                 "MC: IDs existentes nao mudam e nomes reservados sao protegidos");
+    }
+
+    // 14b. Migração única dos IDs antigos: pasta da instância, perfil do usuário e lista de ocultos seguem o ID novo
+    {
+        const fs::path mig      = base / L"IdMig";
+        const fs::path appData  = mig / L"appdata";
+        const fs::path instRoot = mig / L"Instancias";
+        const fs::path settingsPath = appData / L"settings.json";
+        // Nome não-ASCII (antes: custom_jogo_a_o_sfmig) e dois exes ASCII iguais (antes: custom_sfmigdup e _2)
+        const fs::path jpExe  = mig / L"Jogos" / L"Jogo Ação SfMig" / L"Jogo Ação SfMig.exe";
+        const fs::path dupA   = mig / L"Jogos" / L"A" / L"SfMigDup.exe";
+        const fs::path dupB   = mig / L"Jogos" / L"B" / L"SfMigDup.exe";
+        write_minimal_pe_exe(jpExe, true);
+        write_minimal_pe_exe(dupA, true);
+        write_minimal_pe_exe(dupB, true);
+        const std::string jpLegacy  = "custom_jogo_a_o_sfmig";
+        const std::string dupLegacy = "custom_sfmigdup_2";
+        mc_write(instRoot / sf::utf8_to_wide(jpLegacy) / L"Player1" / L"_profile" / L"save.dat", "JP");
+        mc_write(instRoot / sf::utf8_to_wide(dupLegacy) / L"Player1" / L"_profile" / L"save.dat", "B");
+        mc_write(instRoot / L"custom_sfmigdup" / L"Player1" / L"_profile" / L"save.dat", "A");
+        mc_write(appData / L"profiles" / sf::utf8_to_wide(dupLegacy + ".json"),
+                 "{\"id\":\"" + dupLegacy + "\",\"name\":\"SfMigDup\",\"executable_name\":\"SfMigDup.exe\"}");
+        mc_write(settingsPath, "{\"hidden_game_ids\":[\"" + dupLegacy + "\"]}");
+
+        sf::GameLibrary lib;
+        sf::AppSettings st;
+        lib.load_settings(settingsPath, st);
+        st.autoScanExternalGames = false;
+        st.customInstanceRoot    = instRoot;
+        st.manualExecutables     = {jpExe, dupA, dupB};
+        const auto games = lib.scan_all_games(st, mig / L"cache.json", true);
+
+        std::string jpNew, dupANew;
+        bool dupBVisible = false;
+        for (const auto& g : games) {
+            if (g.executablePath == jpExe) jpNew = g.id;
+            if (g.executablePath == dupA) dupANew = g.id;
+            if (g.executablePath == dupB) dupBVisible = true;
+        }
+        std::string dupNew;
+        try {
+            const auto j = nlohmann::json::parse(mc_read_all(appData / L"id_migration.json"));
+            for (const auto& e : j["entries"]) {
+                if (e.value("legacy_id", "") == dupLegacy && e.value("done", false)) dupNew = e.value("new_id", "");
+            }
+        } catch (...) {
+        }
+        SF_CHECK(!jpNew.empty() && jpNew != jpLegacy && dupANew == "custom_sfmigdup" && !dupNew.empty() &&
+                     dupNew != dupLegacy,
+                 "MC: migracao calcula o ID antigo (slug/_2) e registra antigo->novo (" + dupLegacy + " -> " + dupNew + ")");
+        SF_CHECK(mc_read_all(instRoot / sf::utf8_to_wide(jpNew) / L"Player1" / L"_profile" / L"save.dat") == "JP" &&
+                     !fs::exists(instRoot / sf::utf8_to_wide(jpLegacy)) &&
+                     mc_read_all(instRoot / sf::utf8_to_wide(dupNew) / L"Player1" / L"_profile" / L"save.dat") == "B" &&
+                     !fs::exists(instRoot / sf::utf8_to_wide(dupLegacy)) &&
+                     mc_read_all(instRoot / L"custom_sfmigdup" / L"Player1" / L"_profile" / L"save.dat") == "A",
+                 "MC: pastas de instancia com ID antigo foram renomeadas para o ID novo sem perder saves");
+        SF_CHECK(sf::WorkspaceBuilder::resolve_instance_root(jpExe.parent_path(), instRoot, dupLegacy, 0) ==
+                     instRoot / sf::utf8_to_wide(dupNew) / L"Player1",
+                 "MC: perfil ainda com o ID antigo em memoria e redirecionado para a pasta nova");
+        bool profileOk = false;
+        try {
+            const auto pj = nlohmann::json::parse(mc_read_all(appData / L"profiles" / sf::utf8_to_wide(dupNew + ".json")));
+            profileOk = pj.value("id", "") == dupNew && pj.value("name", "") == "SfMigDup";
+        } catch (...) {
+        }
+        SF_CHECK(profileOk && !fs::exists(appData / L"profiles" / sf::utf8_to_wide(dupLegacy + ".json")),
+                 "MC: perfil do usuario salvo pelo ID antigo passou para o ID novo");
+        sf::AppSettings st2;
+        sf::GameLibrary lib2;
+        lib2.load_settings(settingsPath, st2);
+        const bool hiddenMigrated =
+            std::find(st2.hiddenGameIds.begin(), st2.hiddenGameIds.end(), dupNew) != st2.hiddenGameIds.end() &&
+            std::find(st2.hiddenGameIds.begin(), st2.hiddenGameIds.end(), dupLegacy) == st2.hiddenGameIds.end();
+        SF_CHECK(!dupBVisible && hiddenMigrated, "MC: jogo oculto pelo ID antigo continua oculto e a lista usa o ID novo");
+
+        // Única: uma pasta com o ID antigo que reapareça depois não é movida de novo nem sobrescreve a migrada
+        mc_write(instRoot / sf::utf8_to_wide(dupLegacy) / L"Player1" / L"_profile" / L"save.dat", "C");
+        st2.autoScanExternalGames = false;
+        st2.customInstanceRoot    = instRoot;
+        st2.manualExecutables     = {jpExe, dupA, dupB};
+        (void)lib2.scan_all_games(st2, mig / L"cache.json", false);
+        SF_CHECK(mc_read_all(instRoot / sf::utf8_to_wide(dupLegacy) / L"Player1" / L"_profile" / L"save.dat") == "C" &&
+                     mc_read_all(instRoot / sf::utf8_to_wide(dupNew) / L"Player1" / L"_profile" / L"save.dat") == "B",
+                 "MC: migracao roda uma vez so (segunda varredura nao mexe em nada)");
+    }
+
     // 8. Journal restaura mesmo sem journal.json (e com journal.json corrompido)
     {
         const fs::path hostFile = base / L"host_cfg.txt";
@@ -233,6 +375,27 @@ void test_melhorias_core(const fs::path& tempRoot) {
         }
         SF_CHECK(okCount.load() == 8 && allKeys && !leftovers,
                  "MC: 8 patches paralelos no mesmo JSON sem perder chaves nem deixar .sf_tmp");
+    }
+
+    // 15. Perfil gravado de forma atômica com os campos novos
+    {
+        sf::GameProfile p;
+        p.id = "mc_roundtrip";
+        p.allowWithoutHook = true;
+        p.closeGraceMs = 4321;
+        p.workspace.autoIsolateSaveDirs = false;
+        const fs::path pp = base / L"profiles" / L"mc_roundtrip.json";
+        SF_CHECK(sf::ProfileManager::save_profile_file(pp, p), "MC: perfil salvo");
+        sf::GameProfile back;
+        SF_CHECK(sf::ProfileManager::load_profile_file(pp, back) && back.allowWithoutHook && back.closeGraceMs == 4321 &&
+                     !back.workspace.autoIsolateSaveDirs,
+                 "MC: allow_without_hook, close_grace_ms e auto_isolate_save_dirs sobrevivem ao salvar/carregar");
+        size_t files = 0;
+        for (const auto& e : fs::directory_iterator(pp.parent_path(), ec)) {
+            (void)e;
+            ++files;
+        }
+        SF_CHECK(files == 1, "MC: gravacao atomica nao deixa arquivo .tmp para tras");
     }
 
     // 4. Sem hook (jogo x86) com 2 jogadores: preflight bloqueia e a sessão é recusada com mensagem em português

@@ -89,15 +89,18 @@ CRITICAL_SECTION g_wpLock{};
 bool             g_wpLockInit     = false;
 HWND             g_subclassedHwnd = nullptr;
 WNDPROC          g_origWndProc    = nullptr;
+bool             g_origWndProcIsAnsi = false;  // true se o WndProc guardado veio do SetWindowLongPtrA (chamar com CallWindowProcA)
 
 bool is_minimized_live();
 bool is_topmost_requested();
 
 LRESULT CALLBACK SplitForge_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     WNDPROC nextProc = nullptr;
+    bool    nextIsAnsi = false;
     {
         EnterCriticalSection(&g_wpLock);
-        nextProc = g_origWndProc;
+        nextProc   = g_origWndProc;
+        nextIsAnsi = g_origWndProcIsAnsi;
         LeaveCriticalSection(&g_wpLock);
     }
 
@@ -146,8 +149,15 @@ LRESULT CALLBACK SplitForge_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
     }
 
-    const LRESULT res = nextProc ? CallWindowProcW(nextProc, hwnd, msg, wParam, lParam)
-                                 : DefWindowProcW(hwnd, msg, wParam, lParam);
+    // O WndProc guardado pode ter vindo do SetWindowLongPtrA: aí o CallWindowProcA faz a tradução ANSI correta das mensagens
+    LRESULT res = 0;
+    if (!nextProc) {
+        res = DefWindowProcW(hwnd, msg, wParam, lParam);
+    } else if (nextIsAnsi) {
+        res = CallWindowProcA(nextProc, hwnd, msg, wParam, lParam);
+    } else {
+        res = CallWindowProcW(nextProc, hwnd, msg, wParam, lParam);
+    }
 
     // Reaplica os limites da tela dividida DEPOIS do WndProc do jogo (sobrepõe travas de proporção/tamanho do GLFW/SDL/Unity sem problema!)
     if (is_active() && has_flag(sf::HookFlag_WindowClamp) && !is_minimized_live() &&
@@ -196,13 +206,20 @@ void install_wndproc_subclass(HWND hwnd) {
 
     // Restaura a janela com subclass antiga se estiver trocando para um HWND principal mais novo/maior (ex.: splash do Unity -> principal)
     if (g_subclassedHwnd && IsWindow(g_subclassedHwnd) && g_origWndProc) {
-        setWndLong(g_subclassedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
+        if (g_origWndProcIsAnsi) {
+            auto setWndLongA = g_origSetWindowLongPtrA ? g_origSetWindowLongPtrA : &SetWindowLongPtrA;
+            setWndLongA(g_subclassedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
+        } else {
+            setWndLong(g_subclassedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
+        }
     }
 
+    // O valor devolvido pelo SetWindowLongPtrW é sempre chamável via CallWindowProcW (o Windows devolve um thunk se a janela for ANSI)
     const LONG_PTR prev = setWndLong(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&SplitForge_WndProc));
     if (prev != 0 && prev != reinterpret_cast<LONG_PTR>(&SplitForge_WndProc)) {
-        g_subclassedHwnd = hwnd;
-        g_origWndProc    = reinterpret_cast<WNDPROC>(prev);
+        g_subclassedHwnd    = hwnd;
+        g_origWndProc       = reinterpret_cast<WNDPROC>(prev);
+        g_origWndProcIsAnsi = false;
         hook_log("Installed WndProc Fake Focus subclass on HWND=0x%p (origProc=0x%p).",
                  static_cast<void*>(hwnd), reinterpret_cast<void*>(g_origWndProc));
     }
@@ -372,7 +389,8 @@ LONG_PTR WINAPI Detour_SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLo
         EnterCriticalSection(&g_wpLock);
         if (hWnd && hWnd == g_subclassedHwnd) {
             const LONG_PTR oldProc = reinterpret_cast<LONG_PTR>(g_origWndProc);
-            g_origWndProc = reinterpret_cast<WNDPROC>(dwNewLong);
+            g_origWndProc       = reinterpret_cast<WNDPROC>(dwNewLong);
+            g_origWndProcIsAnsi = false;
             LeaveCriticalSection(&g_wpLock);
             return oldProc;
         }
@@ -387,7 +405,9 @@ LONG_PTR WINAPI Detour_SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLo
         EnterCriticalSection(&g_wpLock);
         if (hWnd && hWnd == g_subclassedHwnd) {
             const LONG_PTR oldProc = reinterpret_cast<LONG_PTR>(g_origWndProc);
-            g_origWndProc = reinterpret_cast<WNDPROC>(dwNewLong);
+            // WndProc ANSI vindo do SetWindowLongPtrA: precisa ser chamado com CallWindowProcA
+            g_origWndProc       = reinterpret_cast<WNDPROC>(dwNewLong);
+            g_origWndProcIsAnsi = true;
             LeaveCriticalSection(&g_wpLock);
             return oldProc;
         }

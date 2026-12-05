@@ -112,6 +112,11 @@ public:
     // Procura em locais comuns as DLLs do Goldberg/gbe_fork (só uma dica, somente leitura)
     static std::filesystem::path autodetect_goldberg_dir();
     static std::filesystem::path autodetect_coldclient_dir();
+
+private:
+    // Lembrado em load_settings/save_settings: a varredura usa a pasta do settings.json para a migração única dos
+    // IDs antigos (pastas de instância, jogos ocultos e perfis do usuário). Vazio = a varredura não migra nada.
+    std::filesystem::path settingsPath_;
 };
 
 }  // namespace sf

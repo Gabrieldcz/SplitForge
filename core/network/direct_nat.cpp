@@ -119,48 +119,88 @@ bool parse_stun_response(const uint8_t* buf, int len, const uint8_t txId[12],
     return false;
 }
 
+// Espera o socket ficar pronto (leitura ou escrita) até o prazo absoluto deadlineMs (GetTickCount64)
+bool wait_socket_until(SOCKET s, bool forWrite, uint64_t deadlineMs) {
+    const uint64_t now = GetTickCount64();
+    if (now >= deadlineMs) return false;
+    const uint64_t rem = deadlineMs - now;
+    fd_set set, exc;
+    FD_ZERO(&set);
+    FD_ZERO(&exc);
+    FD_SET(s, &set);
+    FD_SET(s, &exc);
+    timeval tv{};
+    tv.tv_sec  = static_cast<long>(rem / 1000);
+    tv.tv_usec = static_cast<long>((rem % 1000) * 1000);
+    const int r = forWrite ? select(0, nullptr, &set, &exc, &tv) : select(0, &set, nullptr, &exc, &tv);
+    return r > 0 && FD_ISSET(s, &set);
+}
+
+// HTTP/1.1 simples por TCP IPv4 com orçamento TOTAL de tempo (connect não bloqueante + envio + leitura).
+// Antes o connect era bloqueante e podia travar o stop() por ~20 s com o roteador fora do ar.
 bool http_exchange_v4(const std::string& host, uint16_t port, const std::string& rawRequest,
                       std::string& outResponse, int timeoutMs = 2000) {
     outResponse.clear();
+    const uint64_t deadline = GetTickCount64() + static_cast<uint64_t>(std::max(100, timeoutMs));
+
     addrinfo hints{};
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags    = AI_NUMERICHOST;  // O roteador UPnP sempre informa um IP; nada de DNS bloqueante aqui
     addrinfo* res = nullptr;
     const std::string portStr = std::to_string(port);
-    if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) return false;
+    if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
+        hints.ai_flags = 0;
+        if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) return false;
+    }
 
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) {
         freeaddrinfo(res);
         return false;
     }
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
 
-    DWORD to = static_cast<DWORD>(timeoutMs);
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-
-    const bool connOk = (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0);
+    const int rc = connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
     freeaddrinfo(res);
-    if (!connOk) {
-        closesocket(s);
-        return false;
+    if (rc != 0) {
+        if (WSAGetLastError() != WSAEWOULDBLOCK || !wait_socket_until(s, true, deadline)) {
+            closesocket(s);
+            return false;
+        }
+        int err = 0;
+        int errLen = sizeof(err);
+        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
+        if (err != 0) {
+            closesocket(s);
+            return false;
+        }
     }
 
     size_t sent = 0;
     while (sent < rawRequest.size()) {
         const int n = send(s, rawRequest.data() + sent, static_cast<int>(rawRequest.size() - sent), 0);
-        if (n <= 0) {
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+        } else if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK && wait_socket_until(s, true, deadline)) {
+            continue;
+        } else {
             closesocket(s);
             return false;
         }
-        sent += static_cast<size_t>(n);
     }
 
-    char buf[4096]{};
+    char buf[4096];
     while (outResponse.size() < 65536) {
         const int n = recv(s, buf, sizeof(buf), 0);
-        if (n <= 0) break;
-        outResponse.append(buf, static_cast<size_t>(n));
+        if (n > 0) {
+            outResponse.append(buf, static_cast<size_t>(n));
+        } else if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+            if (!wait_socket_until(s, false, deadline)) break;
+        } else {
+            break;  // Fechamento (fim da resposta) ou erro
+        }
     }
     closesocket(s);
     return !outResponse.empty();
@@ -201,7 +241,7 @@ bool parse_http_url(const std::string& url, std::string& outHost, uint16_t& outP
 }
 
 bool send_upnp_soap(const UpnpGatewayInfo& info, const std::string& action, const std::string& bodyInner,
-                    std::string& outResp) {
+                    std::string& outResp, int timeoutMs = 2000) {
     if (info.host.empty() || info.controlPath.empty() || info.serviceType.empty()) return false;
     const std::string soap =
         "<?xml version=\"1.0\"?>\r\n"
@@ -218,7 +258,7 @@ bool send_upnp_soap(const UpnpGatewayInfo& info, const std::string& action, cons
         "CONTENT-LENGTH: " + std::to_string(soap.size()) + "\r\n"
         "SOAPACTION: \"" + info.serviceType + "#" + action + "\"\r\n"
         "CONNECTION: close\r\n\r\n" + soap;
-    return http_exchange_v4(info.host, info.httpPort, req, outResp, 2000);
+    return http_exchange_v4(info.host, info.httpPort, req, outResp, timeoutMs);
 }
 
 std::vector<std::string> split_pipe(const std::string& s) {
@@ -519,35 +559,40 @@ bool DirectNat::upnp_discover_and_map(const std::string& localLanIpv4,
         outInfo.externalIp = extract_xml_tag(extResp, "NewExternalIPAddress", 0);
     }
 
-    // 2. Opcionalmente adiciona um mapeamento de porta UDP no roteador
-    if (createMapping && !localLanIpv4.empty() && internalUdpPort != 0 && externalUdpPort != 0) {
-        const std::string body =
-            "<NewRemoteHost></NewRemoteHost>"
-            "<NewExternalPort>" + std::to_string(externalUdpPort) + "</NewExternalPort>"
-            "<NewProtocol>UDP</NewProtocol>"
-            "<NewInternalPort>" + std::to_string(internalUdpPort) + "</NewInternalPort>"
-            "<NewInternalClient>" + localLanIpv4 + "</NewInternalClient>"
-            "<NewEnabled>1</NewEnabled>"
-            "<NewPortMappingDescription>SplitForge DirectNet</NewPortMappingDescription>"
-            "<NewLeaseDuration>3600</NewLeaseDuration>";
-        std::string mapResp;
-        if (send_upnp_soap(outInfo, "AddPortMapping", body, mapResp) &&
-            mapResp.find("200 OK") != std::string::npos) {
-            outInfo.mapped     = true;
-            outInfo.mappedPort = externalUdpPort;
-        }
+    // 2. Opcionalmente adiciona um mapeamento de porta UDP no roteador (lease de 1 h, renovado pelo DirectTunnel)
+    if (createMapping && upnp_add_mapping(outInfo, localLanIpv4, internalUdpPort, externalUdpPort, 3600, 2000)) {
+        outInfo.mapped     = true;
+        outInfo.mappedPort = externalUdpPort;
     }
     return outInfo.found;
 }
 
-bool DirectNat::upnp_delete_mapping(const UpnpGatewayInfo& info, uint16_t externalUdpPort) {
+bool DirectNat::upnp_add_mapping(const UpnpGatewayInfo& info, const std::string& localLanIpv4,
+                                 uint16_t internalUdpPort, uint16_t externalUdpPort,
+                                 int leaseSeconds, int timeoutMs) {
+    if (!info.found || localLanIpv4.empty() || internalUdpPort == 0 || externalUdpPort == 0) return false;
+    const std::string body =
+        "<NewRemoteHost></NewRemoteHost>"
+        "<NewExternalPort>" + std::to_string(externalUdpPort) + "</NewExternalPort>"
+        "<NewProtocol>UDP</NewProtocol>"
+        "<NewInternalPort>" + std::to_string(internalUdpPort) + "</NewInternalPort>"
+        "<NewInternalClient>" + localLanIpv4 + "</NewInternalClient>"
+        "<NewEnabled>1</NewEnabled>"
+        "<NewPortMappingDescription>SplitForge DirectNet</NewPortMappingDescription>"
+        "<NewLeaseDuration>" + std::to_string(std::max(0, leaseSeconds)) + "</NewLeaseDuration>";
+    std::string mapResp;
+    return send_upnp_soap(info, "AddPortMapping", body, mapResp, timeoutMs) &&
+           mapResp.find("200 OK") != std::string::npos;
+}
+
+bool DirectNat::upnp_delete_mapping(const UpnpGatewayInfo& info, uint16_t externalUdpPort, int timeoutMs) {
     if (!info.found || externalUdpPort == 0) return false;
     const std::string body =
         "<NewRemoteHost></NewRemoteHost>"
         "<NewExternalPort>" + std::to_string(externalUdpPort) + "</NewExternalPort>"
         "<NewProtocol>UDP</NewProtocol>";
     std::string resp;
-    return send_upnp_soap(info, "DeletePortMapping", body, resp) &&
+    return send_upnp_soap(info, "DeletePortMapping", body, resp, timeoutMs) &&
            resp.find("200 OK") != std::string::npos;
 }
 

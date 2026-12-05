@@ -192,15 +192,6 @@ bool attach_xinput_module(HMODULE mod, const wchar_t* tag, bool enableImmediatel
     return ok;
 }
 
-bool is_xinput_name(const wchar_t* name) {
-    if (!name) return false;
-    const std::wstring lower = sf::to_lower_wide(name);
-    return lower.find(L"xinput1_4") != std::wstring::npos ||
-           lower.find(L"xinput1_3") != std::wstring::npos ||
-           lower.find(L"xinput9_1_0") != std::wstring::npos ||
-           lower.find(L"xinputuap") != std::wstring::npos;
-}
-
 // ============================================================================
 // 2. BLOQUEIO DO WINRT Windows.Gaming.Input (combase!RoGetActivationFactory)
 //    Força o Unity 2022 New Input System / Unreal / UWP a usar XInput + RawInput HID isolados
@@ -781,12 +772,54 @@ JoyGetDevCapsWFn g_origJoyGetDevCapsW = nullptr;
 JoyGetDevCapsAFn g_origJoyGetDevCapsA = nullptr;
 std::atomic<bool> g_winmmHooked{false};
 
+// O joyID do winmm NÃO segue a numeração dos slots de XInput: o joyID físico do jogador é descoberto casando o
+// VID/PID do joyGetDevCaps (wMid/wPid) com allowedVid/allowedPid. Fica em cache e é refeito em hot-plug.
+std::atomic<int>       g_joyPhysicalId{-1};
+std::atomic<ULONGLONG> g_joyResolveMs{0};
+std::atomic<bool>      g_joyResolvedOnce{false};
+
+int resolve_player_joy_id(bool force) {
+    const ULONGLONG now = GetTickCount64();
+    if (!force && g_joyResolvedOnce.load(std::memory_order_acquire) &&
+        now - g_joyResolveMs.load(std::memory_order_relaxed) < 2000) {
+        return g_joyPhysicalId.load(std::memory_order_acquire);
+    }
+    const auto& cfg = state().cfg;
+    const auto hid = hid_config();
+    int id = -1;
+    if (!sf::is_gamepad_input_slot(cfg.assignedXInputSlot)) {
+        id = -1;  // Jogador só de teclado e mouse: nenhum joystick
+    } else if (hid->vid != 0 && g_origJoyGetNumDevs && g_origJoyGetDevCapsW) {
+        id = logic::select_winmm_joy_id(g_origJoyGetNumDevs(), hid->vid, hid->pid,
+                                        [](UINT joyId, logic::JoyProbeResult& r) {
+            JOYCAPSW caps{};
+            if (g_origJoyGetDevCapsW(joyId, &caps, sizeof(caps)) != JOYERR_NOERROR) return;
+            r.capsOk = true;
+            r.vid    = caps.wMid;
+            r.pid    = caps.wPid;
+            if (g_origJoyGetPosEx) {
+                JOYINFOEX ji{};
+                ji.dwSize  = sizeof(ji);
+                ji.dwFlags = JOY_RETURNALL;
+                r.connected = (g_origJoyGetPosEx(joyId, &ji) == JOYERR_NOERROR);
+            }
+        });
+    } else if (cfg.assignedXInputSlot >= 0 && cfg.assignedXInputSlot <= 3) {
+        // Sem VID/PID conhecido: melhor palpite antigo (joyID = slot XInput)
+        id = cfg.assignedXInputSlot;
+    }
+    g_joyPhysicalId.store(id, std::memory_order_release);
+    g_joyResolveMs.store(now, std::memory_order_relaxed);
+    g_joyResolvedOnce.store(true, std::memory_order_release);
+    return id;
+}
+
 UINT WINAPI Detour_joyGetNumDevs() {
     if (!g_origJoyGetNumDevs) return 0;
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return g_origJoyGetNumDevs();
     }
-    return (state().cfg.assignedXInputSlot >= 0) ? 1u : 0u;
+    return sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot) ? 1u : 0u;
 }
 
 MMRESULT WINAPI Detour_joyGetPos(UINT uJoyID, LPJOYINFO pji) {
@@ -794,12 +827,18 @@ MMRESULT WINAPI Detour_joyGetPos(UINT uJoyID, LPJOYINFO pji) {
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return g_origJoyGetPos(uJoyID, pji);
     }
-    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
-    if (mapped < 0) {
+    const int phys = (uJoyID == 0) ? resolve_player_joy_id(false) : -1;
+    if (phys < 0) {
         if (pji) std::memset(pji, 0, sizeof(JOYINFO));
         return JOYERR_UNPLUGGED;
     }
-    return g_origJoyGetPos(static_cast<UINT>(mapped), pji);
+    MMRESULT rc = g_origJoyGetPos(static_cast<UINT>(phys), pji);
+    if (rc == JOYERR_UNPLUGGED) {
+        // Controle trocou de joyID (hot-plug): refaz o casamento por VID/PID uma vez
+        const int again = resolve_player_joy_id(true);
+        if (again >= 0 && again != phys) rc = g_origJoyGetPos(static_cast<UINT>(again), pji);
+    }
+    return rc;
 }
 
 MMRESULT WINAPI Detour_joyGetPosEx(UINT uJoyID, LPJOYINFOEX pji) {
@@ -807,11 +846,16 @@ MMRESULT WINAPI Detour_joyGetPosEx(UINT uJoyID, LPJOYINFOEX pji) {
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return g_origJoyGetPosEx(uJoyID, pji);
     }
-    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
-    if (mapped < 0) {
+    const int phys = (uJoyID == 0) ? resolve_player_joy_id(false) : -1;
+    if (phys < 0) {
         return JOYERR_UNPLUGGED;
     }
-    return g_origJoyGetPosEx(static_cast<UINT>(mapped), pji);
+    MMRESULT rc = g_origJoyGetPosEx(static_cast<UINT>(phys), pji);
+    if (rc == JOYERR_UNPLUGGED) {
+        const int again = resolve_player_joy_id(true);
+        if (again >= 0 && again != phys) rc = g_origJoyGetPosEx(static_cast<UINT>(again), pji);
+    }
+    return rc;
 }
 
 MMRESULT WINAPI Detour_joyGetDevCapsW(UINT_PTR uJoyID, LPJOYCAPSW pjc, UINT cbjc) {
@@ -819,9 +863,9 @@ MMRESULT WINAPI Detour_joyGetDevCapsW(UINT_PTR uJoyID, LPJOYCAPSW pjc, UINT cbjc
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return g_origJoyGetDevCapsW(uJoyID, pjc, cbjc);
     }
-    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
-    if (mapped < 0) return JOYERR_PARMS;
-    return g_origJoyGetDevCapsW(static_cast<UINT_PTR>(mapped), pjc, cbjc);
+    const int phys = (uJoyID == 0) ? resolve_player_joy_id(false) : -1;
+    if (phys < 0) return JOYERR_PARMS;
+    return g_origJoyGetDevCapsW(static_cast<UINT_PTR>(phys), pjc, cbjc);
 }
 
 MMRESULT WINAPI Detour_joyGetDevCapsA(UINT_PTR uJoyID, LPJOYCAPSA pjc, UINT cbjc) {
@@ -829,9 +873,9 @@ MMRESULT WINAPI Detour_joyGetDevCapsA(UINT_PTR uJoyID, LPJOYCAPSA pjc, UINT cbjc
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return g_origJoyGetDevCapsA(uJoyID, pjc, cbjc);
     }
-    const int32_t mapped = sf::remap_xinput_user_index(static_cast<DWORD>(uJoyID), state().cfg.assignedXInputSlot);
-    if (mapped < 0) return JOYERR_PARMS;
-    return g_origJoyGetDevCapsA(static_cast<UINT_PTR>(mapped), pjc, cbjc);
+    const int phys = (uJoyID == 0) ? resolve_player_joy_id(false) : -1;
+    if (phys < 0) return JOYERR_PARMS;
+    return g_origJoyGetDevCapsA(static_cast<UINT_PTR>(phys), pjc, cbjc);
 }
 
 void attach_winmm_module(HMODULE mod, bool enableImmediately) {
@@ -864,22 +908,52 @@ using LoadLibraryExWFn = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 LoadLibraryExWFn g_origLoadLibraryExW = nullptr;
 TlsSlot          g_loadLibTls{};
 
+bool is_xinput_module_attached(HMODULE mod) {
+    if (!mod || !g_xiLockInit) return false;
+    EnterCriticalSection(&g_xiLock);
+    bool found = false;
+    for (size_t i = 0; i < kMaxXInputMods; ++i) {
+        if (g_xi[i].module == mod) {
+            found = true;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_xiLock);
+    return found;
+}
+
+// Depois de CADA carregamento com sucesso, confere por GetModuleHandleW os módulos de interesse que ainda não têm hook:
+// pega também as dependências carregadas pelo próprio loader (dxgi.dll puxado pelo d3d11.dll, xinput puxado por um
+// plugin, winmm puxado por uma engine), que nunca passam pelo nome pedido no LoadLibraryExW.
+// (Não usa LdrRegisterDllNotification: o callback roda com o Loader Lock preso e o MinHook congela threads.)
+void attach_pending_modules_after_load() {
+    if (has_flag(sf::HookFlag_XInputIsolation)) {
+        static const wchar_t* const kXiNames[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"};
+        for (const wchar_t* name : kXiNames) {
+            HMODULE m = GetModuleHandleW(name);
+            if (m && !is_xinput_module_attached(m)) attach_xinput_module(m, name, true);
+        }
+        if (!g_winmmHooked.load(std::memory_order_acquire)) {
+            if (HMODULE m = GetModuleHandleW(L"winmm.dll")) attach_winmm_module(m, true);
+        }
+    }
+    if (has_flag(sf::HookFlag_DirectInputFilter) && !g_di8Hooked.load(std::memory_order_acquire)) {
+        if (HMODULE m = GetModuleHandleW(L"dinput8.dll")) attach_dinput8_module(m, true);
+    }
+    if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_dxgi_exports_hooked()) {
+        if (HMODULE m = GetModuleHandleW(L"dxgi.dll")) on_module_loaded_dxgi(m);
+    }
+}
+
 HMODULE WINAPI Detour_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
     HMODULE mod = g_origLoadLibraryExW ? g_origLoadLibraryExW(lpLibFileName, hFile, dwFlags) : nullptr;
-    if (mod && is_active() && lpLibFileName &&
-        (dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) == 0) {
+    if (mod && is_active() &&
+        (dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) == 0) {
         TlsReentryGuard guard(g_loadLibTls);
         if (guard.entered) {
-            const std::wstring lower = sf::to_lower_wide(lpLibFileName);
-            if (has_flag(sf::HookFlag_XInputIsolation) && is_xinput_name(lpLibFileName)) {
-                attach_xinput_module(mod, lpLibFileName, true);
-            } else if (has_flag(sf::HookFlag_DirectInputFilter) && lower.find(L"dinput8") != std::wstring::npos) {
-                attach_dinput8_module(mod, true);
-            } else if (has_flag(sf::HookFlag_XInputIsolation) && lower.find(L"winmm") != std::wstring::npos) {
-                attach_winmm_module(mod, true);
-            } else if (has_flag(sf::HookFlag_DxgiNoFullscreen) && lower.find(L"dxgi") != std::wstring::npos) {
-                on_module_loaded_dxgi(mod);
-            }
+            const DWORD savedErr = GetLastError();
+            attach_pending_modules_after_load();
+            SetLastError(savedErr);
         }
     }
     return mod;
@@ -890,6 +964,7 @@ HMODULE WINAPI Detour_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD 
 void notify_raw_input_device_change() {
     // Nova época: todas as classificações em cache ficam inválidas (handle reaproveitado / controle trocado)
     g_rawDeviceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    g_joyResolvedOnce.store(false, std::memory_order_release);
 }
 
 bool install_xinput_and_input_hooks() {

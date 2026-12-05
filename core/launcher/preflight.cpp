@@ -1,6 +1,7 @@
 #include "core/launcher/preflight.hpp"
 
 #include "core/steam_emu/steam_emu_manager.hpp"
+#include "core/workspace/workspace_builder.hpp"
 #include "shared/utf8_util.hpp"
 
 #include <netfw.h>
@@ -8,6 +9,7 @@
 #include <tlhelp32.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 
@@ -202,6 +204,47 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         rep.items.push_back({CheckSeverity::Blocker, "Hook DLL", "Missing splitforge_hook64.dll next to SplitForge.exe."});
     } else {
         rep.items.push_back({CheckSeverity::Ok, "Hook DLL", "splitforge_hook64.dll ready."});
+    }
+
+    // 2b. Pasta de instâncias: sistema de arquivos (junção/hardlink só em NTFS/ReFS) e espaço livre para as cópias
+    const bool usesWorkspace = !(profile.workspace.launchInPlace && !profile.steamEmu.enabled);
+    if (!usesWorkspace) {
+        if (playerCount > 1) {
+            rep.items.push_back({CheckSeverity::Warning, "Modo in-place: saves na pasta do jogo",
+                "Executando direto da pasta real do jogo: saves em AppData/Documents ficam isolados pelo hook, mas arquivos "
+                "que o jogo grava DENTRO da propria pasta de instalacao sao compartilhados entre os jogadores."});
+        }
+    } else if (!game.installDir.empty() && !game.executablePath.empty() && fs::is_directory(game.installDir, ec)) {
+        const fs::path p1Root = WorkspaceBuilder::resolve_instance_root(game.installDir, settings.customInstanceRoot,
+                                                                        profile.id.empty() ? game.id : profile.id, 0);
+        WorkspacePlan plan;
+        std::string planErr;
+        if (WorkspaceBuilder::estimate_workspace(game.installDir, game.executablePath, profile, p1Root, plan, &planErr)) {
+            const uint64_t players  = static_cast<uint64_t>(std::max(1, playerCount));
+            const uint64_t needed   = plan.bytesToCopy * players;
+            const uint64_t margin   = 512ULL * 1024ULL * 1024ULL;
+            const auto mb = [](uint64_t b) { return std::to_string((b + 1048575ULL) / 1048576ULL) + " MB"; };
+            if (!plan.linksSupported) {
+                rep.items.push_back({CheckSeverity::Blocker, "Pasta de instancias sem suporte a juncao",
+                    "A pasta de instancias esta num disco " + wide_to_utf8(plan.fileSystemName) +
+                        ", que nao aceita juncoes nem hardlinks: o jogo inteiro teria de ser copiado para cada jogador. "
+                        "Escolha uma pasta de instancias num disco NTFS (de preferencia o mesmo disco do jogo)."});
+            } else if (plan.freeBytes > 0 && needed + margin > plan.freeBytes) {
+                rep.items.push_back({CheckSeverity::Blocker, "Espaco em disco insuficiente",
+                    "Seriam copiados " + mb(needed) + " (" + std::to_string(players) + " jogadores) e o disco da pasta de "
+                        "instancias tem " + mb(plan.freeBytes) + " livres. Libere espaco ou use o mesmo disco do jogo."});
+            } else if (!plan.sameVolume) {
+                rep.items.push_back({CheckSeverity::Warning, "Pasta de instancias em outro disco",
+                    "Sem hardlinks entre discos: cerca de " + mb(plan.bytesToCopy) + " serao copiados por jogador. "
+                        "Use uma pasta de instancias no mesmo disco do jogo para montar quase sem copiar nada."});
+            } else {
+                rep.items.push_back({CheckSeverity::Ok, "Pasta de instancias",
+                    wide_to_utf8(plan.fileSystemName) + ", mesmo disco do jogo (" + mb(plan.bytesToCopy) +
+                        " de saves/configs copiados por jogador)."});
+            }
+        } else {
+            rep.items.push_back({CheckSeverity::Warning, "Pasta de instancias", "Nao foi possivel verificar o disco: " + planErr});
+        }
     }
 
     // 3. Verifica se a Steam está aberta (só quando o perfil exige a Steam fechada)

@@ -1,4 +1,5 @@
 #include "hook/hook_state.hpp"
+#include "hook/hook_logic.hpp"
 
 #include "shared/utf8_util.hpp"
 
@@ -13,149 +14,12 @@ namespace sf::hook {
 
 namespace {
 
-bool starts_with_ci(std::wstring_view str, std::wstring_view prefix) {
-    if (str.size() < prefix.size()) return false;
-    return _wcsnicmp(str.data(), prefix.data(), prefix.size()) == 0;
-}
-
-bool should_skip_sync_name(std::wstring_view rawName) {
-    if (rawName.empty()) return true;
-
-    // Remove o prefixo Local\ ou Global\ ao conferir a lista de permissões de SO/driver
-    std::wstring_view body = rawName;
-    if (starts_with_ci(body, L"local\\")) {
-        body.remove_prefix(6);
-    } else if (starts_with_ci(body, L"global\\")) {
-        body.remove_prefix(7);
-    }
-    if (body.empty()) return true;
-
-    // Proteção de idempotência: já isolado pelo SplitForge
-    if (body.find(L"_SF_P") != std::wstring_view::npos ||
-        body.find(L"_sf_p") != std::wstring_view::npos) {
-        return true;
-    }
-
-    // Lista de permissões estrita de nomes de SO, CRT, driver de GPU, áudio, DirectX, COM e IPC do SplitForge/Steam
-    static constexpr std::wstring_view kSkipPrefixes[] = {
-        L"splitforge_",
-        L"sm0:",
-        L"ctf.",
-        L"msctf.",
-        L"cicero",
-        L"dbwin",
-        L"svcctrl",
-        L"dxenable",
-        L"dxcore",
-        L"directsound",
-        L"directdraw",
-        L"direct3d",
-        L"ddraw",
-        L"dsound",
-        L"dxgi",
-        L"d3d",
-        L"dcomp",
-        L"dwm",
-        L"nv_",
-        L"nvidia",
-        L"nvapi",
-        L"nvogl",
-        L"amd_",
-        L"ati_",
-        L"radeon",
-        L"intel",
-        L"igfx",
-        L"vulkan",
-        L"khronos",
-        L"opengl",
-        L"audio",
-        L"wasapi",
-        L"mmcss",
-        L"audioses",
-        L"fmod",
-        L"wwise",
-        L"xaudio",
-        L"openal",
-        L"wave",
-        L"midimapper",
-        L"wininet",
-        L"raspbfile",
-        L"winhttp",
-        L"winsock",
-        L"mswsock",
-        L"afd",
-        L"tcpip",
-        L"netman",
-        L"nla",
-        L"crypt",
-        L"bcrypt",
-        L"ncrypt",
-        L"cng",
-        L"schannel",
-        L"lsass",
-        L"rpc",
-        L"ole",
-        L"complus",
-        L"scm",
-        L"wmi",
-        L"etw",
-        L"perf",
-        L"gdi",
-        L"user32",
-        L"imm",
-        L"shell",
-        L"explorer",
-        L"zones",
-        L"shim",
-        L"apphelp",
-        L"wer",
-        L"crashpad",
-        L"breakpad",
-        L"sentry",
-        L"unitycrashhandler",
-        L"eos",
-        L"epic",
-        L"easyanticheat",
-        L"battleye",
-        L"clr_",
-        L"cor_",
-        L"mscoree",
-        L"steam",
-        L"valve",
-        L"goldberg",
-        L"gbe_",
-        L"session\\",
-        L"basenamedobjects\\",
-        L"__",
-    };
-
-    for (const auto& pfx : kSkipPrefixes) {
-        if (starts_with_ci(body, pfx)) {
-            return true;
-        }
-    }
-
-    // Objetos de sincronização já com escopo de PID (ex.: CrashHandler_<PID>, EngineIPC_<PID>) nunca colidem entre instâncias
-    const std::wstring pidSuffix = L"_" + std::to_wstring(GetCurrentProcessId());
-    if (body.size() > pidSuffix.size() &&
-        body.compare(body.size() - pidSuffix.size(), pidSuffix.size(), pidSuffix) == 0) {
-        return true;
-    }
-
-    return false;
-}
-
 std::wstring build_isolated_sync_name(LPCWSTR lpName) {
     if (!lpName || lpName[0] == L'\0') return {};
     // CRÍTICO: NUNCA renomear objetos de sincronização internos de kernel do SO Windows / GPU / áudio / drivers COM!
     if (is_caller_os_or_driver_module()) return {};
-    const std::wstring_view view(lpName);
-    if (should_skip_sync_name(view)) return {};
-
-    std::wstring out(view);
-    out += L"_SF_P";
-    out += std::to_wstring(state().cfg.playerIndex + 1);
-    return out;
+    // Lista de permissões (SO, drivers, IPC do SplitForge "Local\SplitForge_*", Steam...) em hook_logic.hpp
+    return logic::make_isolated_name(std::wstring_view(lpName), state().cfg.playerIndex, GetCurrentProcessId());
 }
 
 using CreateMutexExWFn     = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
@@ -167,6 +31,10 @@ using OpenEventWFn         = HANDLE(WINAPI*)(DWORD, BOOL, LPCWSTR);
 using CreateSemaphoreExWFn = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, LONG, LONG, LPCWSTR, DWORD, DWORD);
 using CreateSemaphoreWFn   = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, LONG, LONG, LPCWSTR);
 using OpenSemaphoreWFn     = HANDLE(WINAPI*)(DWORD, BOOL, LPCWSTR);
+using CreateFileMappingWFn = HANDLE(WINAPI*)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCWSTR);
+using CreateFileMappingAFn = HANDLE(WINAPI*)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+using OpenFileMappingWFn   = HANDLE(WINAPI*)(DWORD, BOOL, LPCWSTR);
+using OpenFileMappingAFn   = HANDLE(WINAPI*)(DWORD, BOOL, LPCSTR);
 
 CreateMutexExWFn     g_origCreateMutexExW     = nullptr;
 CreateMutexWFn       g_origCreateMutexW       = nullptr;
@@ -177,6 +45,10 @@ OpenEventWFn         g_origOpenEventW         = nullptr;
 CreateSemaphoreExWFn g_origCreateSemaphoreExW = nullptr;
 CreateSemaphoreWFn   g_origCreateSemaphoreW   = nullptr;
 OpenSemaphoreWFn     g_origOpenSemaphoreW     = nullptr;
+CreateFileMappingWFn g_origCreateFileMappingW = nullptr;
+CreateFileMappingAFn g_origCreateFileMappingA = nullptr;
+OpenFileMappingWFn   g_origOpenFileMappingW   = nullptr;
+OpenFileMappingAFn   g_origOpenFileMappingA   = nullptr;
 
 std::atomic<int> g_mutexLogCount{0};
 TlsSlot          g_syncTls{};
@@ -311,6 +183,69 @@ HANDLE WINAPI Detour_OpenSemaphoreW(DWORD dwAccess, BOOL bInherit, LPCWSTR lpNam
     return g_origOpenSemaphoreW(dwAccess, bInherit, lpName);
 }
 
+// --- File mapping nomeado (instância única por memória compartilhada, ex.: "MeuJogo_SingleInstance") ---
+// Usa o mesmo sufixo _SF_P<n> dos mutexes. A memória de IPC do próprio SplitForge (Local\SplitForge_Cfg_<pid>) fica de
+// fora pela lista de permissões ("splitforge_") e pelo sufixo de PID, e a DLL já a abriu antes de instalar os hooks.
+
+HANDLE WINAPI Detour_CreateFileMappingW(HANDLE hFile, LPSECURITY_ATTRIBUTES lpSec, DWORD flProtect,
+                                        DWORD dwMaxHigh, DWORD dwMaxLow, LPCWSTR lpName) {
+    if (!g_origCreateFileMappingW) return nullptr;
+    SyncHookGuard guard;
+    if (guard.entered && is_active() && has_flag(sf::HookFlag_MutexIsolate) && lpName && lpName[0] != L'\0') {
+        const std::wstring iso = build_isolated_sync_name(lpName);
+        if (!iso.empty()) {
+            note_isolation("CreateFileMappingW", lpName, iso);
+            return g_origCreateFileMappingW(hFile, lpSec, flProtect, dwMaxHigh, dwMaxLow, iso.c_str());
+        }
+    }
+    return g_origCreateFileMappingW(hFile, lpSec, flProtect, dwMaxHigh, dwMaxLow, lpName);
+}
+
+HANDLE WINAPI Detour_OpenFileMappingW(DWORD dwAccess, BOOL bInherit, LPCWSTR lpName) {
+    if (!g_origOpenFileMappingW) return nullptr;
+    SyncHookGuard guard;
+    if (guard.entered && is_active() && has_flag(sf::HookFlag_MutexIsolate) && lpName && lpName[0] != L'\0') {
+        const std::wstring iso = build_isolated_sync_name(lpName);
+        if (!iso.empty()) {
+            note_isolation("OpenFileMappingW", lpName, iso);
+            return g_origOpenFileMappingW(dwAccess, bInherit, iso.c_str());
+        }
+    }
+    return g_origOpenFileMappingW(dwAccess, bInherit, lpName);
+}
+
+// As variantes *A convertem o nome pela página de código ANSI (CP_ACP) e, se isolado, chamam direto a *W original
+HANDLE WINAPI Detour_CreateFileMappingA(HANDLE hFile, LPSECURITY_ATTRIBUTES lpSec, DWORD flProtect,
+                                        DWORD dwMaxHigh, DWORD dwMaxLow, LPCSTR lpName) {
+    if (!g_origCreateFileMappingA) return nullptr;
+    SyncHookGuard guard;
+    if (guard.entered && g_origCreateFileMappingW && is_active() && has_flag(sf::HookFlag_MutexIsolate) &&
+        lpName && lpName[0] != '\0') {
+        const std::wstring wName = logic::acp_to_wide(lpName);
+        const std::wstring iso   = wName.empty() ? std::wstring{} : build_isolated_sync_name(wName.c_str());
+        if (!iso.empty()) {
+            note_isolation("CreateFileMappingA", wName.c_str(), iso);
+            return g_origCreateFileMappingW(hFile, lpSec, flProtect, dwMaxHigh, dwMaxLow, iso.c_str());
+        }
+    }
+    return g_origCreateFileMappingA(hFile, lpSec, flProtect, dwMaxHigh, dwMaxLow, lpName);
+}
+
+HANDLE WINAPI Detour_OpenFileMappingA(DWORD dwAccess, BOOL bInherit, LPCSTR lpName) {
+    if (!g_origOpenFileMappingA) return nullptr;
+    SyncHookGuard guard;
+    if (guard.entered && g_origOpenFileMappingW && is_active() && has_flag(sf::HookFlag_MutexIsolate) &&
+        lpName && lpName[0] != '\0') {
+        const std::wstring wName = logic::acp_to_wide(lpName);
+        const std::wstring iso   = wName.empty() ? std::wstring{} : build_isolated_sync_name(wName.c_str());
+        if (!iso.empty()) {
+            note_isolation("OpenFileMappingA", wName.c_str(), iso);
+            return g_origOpenFileMappingW(dwAccess, bInherit, iso.c_str());
+        }
+    }
+    return g_origOpenFileMappingA(dwAccess, bInherit, lpName);
+}
+
 }  // namespace
 
 bool install_mutex_isolation_hooks() {
@@ -347,10 +282,16 @@ bool install_mutex_isolation_hooks() {
     try_hook("CreateSemaphoreExW", reinterpret_cast<void*>(&Detour_CreateSemaphoreExW), reinterpret_cast<void**>(&g_origCreateSemaphoreExW));
     try_hook("CreateSemaphoreW",   reinterpret_cast<void*>(&Detour_CreateSemaphoreW),   reinterpret_cast<void**>(&g_origCreateSemaphoreW));
     try_hook("OpenSemaphoreW",     reinterpret_cast<void*>(&Detour_OpenSemaphoreW),     reinterpret_cast<void**>(&g_origOpenSemaphoreW));
+    try_hook("CreateFileMappingW", reinterpret_cast<void*>(&Detour_CreateFileMappingW), reinterpret_cast<void**>(&g_origCreateFileMappingW));
+    try_hook("OpenFileMappingW",   reinterpret_cast<void*>(&Detour_OpenFileMappingW),   reinterpret_cast<void**>(&g_origOpenFileMappingW));
+    // As variantes A podem existir só no kernel32 (ou ser encaminhadas para a W do kernelbase: aí o resolve devolve o
+    // mesmo endereço da W já interceptada e o MH_CreateHook falha com MH_ERROR_ALREADY_CREATED, sem problema)
+    try_hook("CreateFileMappingA", reinterpret_cast<void*>(&Detour_CreateFileMappingA), reinterpret_cast<void**>(&g_origCreateFileMappingA));
+    try_hook("OpenFileMappingA",   reinterpret_cast<void*>(&Detour_OpenFileMappingA),   reinterpret_cast<void**>(&g_origOpenFileMappingA));
 
     if (hookedCount > 0) {
         record_active_hook_flag(sf::HookFlag_MutexIsolate);
-        hook_log("Installed single-instance Mutex/Event/Semaphore isolation hooks (%d APIs, suffix=_SF_P%d).",
+        hook_log("Installed single-instance Mutex/Event/Semaphore/FileMapping isolation hooks (%d APIs, suffix=_SF_P%d).",
                  hookedCount, state().cfg.playerIndex + 1);
         return true;
     }

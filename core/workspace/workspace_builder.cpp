@@ -654,7 +654,22 @@ fs::path WorkspaceBuilder::resolve_instance_root(const fs::path& gameInstallDir,
     }
     // O ID vira UM componente seguro: ".." ou ":" nunca escapam da raiz (que pode ser apagada na limpeza!)
     const std::string safeId = sanitize_instance_id(profileId);
-    return base / utf8_to_wide(safeId) / utf8_to_wide("Player" + std::to_string(playerIndex + 1));
+    fs::path idDir = base / utf8_to_wide(safeId);
+    // Migração de ID: um perfil carregado com o ID antigo (antes da varredura renomear a pasta) segue o marcador
+    // "<id antigo>.sf_migrado" até a pasta nova, em vez de criar uma instância vazia
+    std::error_code ec;
+    if (!fs::exists(idDir, ec)) {
+        std::ifstream ifs(base / utf8_to_wide(safeId + ".sf_migrado"), std::ios::binary);
+        std::string target;
+        if (ifs && std::getline(ifs, target)) {
+            while (!target.empty() && (target.back() == '\r' || target.back() == ' ')) target.pop_back();
+            if (!target.empty()) {
+                const fs::path alt = base / utf8_to_wide(sanitize_instance_id(target));
+                if (fs::is_directory(alt, ec)) idDir = alt;
+            }
+        }
+    }
+    return idDir / utf8_to_wide("Player" + std::to_string(playerIndex + 1));
 }
 
 bool WorkspaceBuilder::create_directory_junction(const fs::path& linkPath,

@@ -148,6 +148,33 @@ LONG seqlock_read(const volatile LONG* seq, int maxAttempts, Copy&& copy) {
 }
 
 // ============================================================================
+// WinMM: casar o joyID físico pelo VID/PID do jogador (a numeração do winmm NÃO é a do slot XInput)
+// ============================================================================
+struct JoyProbeResult {
+    bool     capsOk    = false;
+    uint16_t vid       = 0;  // JOYCAPS::wMid
+    uint16_t pid       = 0;  // JOYCAPS::wPid
+    bool     connected = false;
+};
+
+// probe(UINT id, JoyProbeResult&) consulta joyGetDevCaps/joyGetPosEx. Retorna o primeiro joyID conectado com o
+// VID/PID do jogador; se nenhum estiver conectado, o primeiro com VID/PID igual; senão -1.
+template <typename Probe>
+int select_winmm_joy_id(UINT numDevs, uint16_t vid, uint16_t pid, Probe&& probe) {
+    if (vid == 0) return -1;
+    if (numDevs > 16) numDevs = 16;
+    int firstMatch = -1;
+    for (UINT id = 0; id < numDevs; ++id) {
+        JoyProbeResult r{};
+        probe(id, r);
+        if (!r.capsOk || r.vid != vid || r.pid != pid) continue;
+        if (r.connected) return static_cast<int>(id);
+        if (firstMatch < 0) firstMatch = static_cast<int>(id);
+    }
+    return firstMatch;
+}
+
+// ============================================================================
 // Saved Games: pasta "Saved Games" dentro do _profile do jogador
 // ============================================================================
 inline bool ends_with_ci(std::wstring_view s, std::wstring_view suffix) {
@@ -183,6 +210,173 @@ inline std::wstring derive_saved_games_dir(std::wstring_view documents, std::wst
         }
     }
     return {};
+}
+
+// ============================================================================
+// Nomes isolados por jogador (mutex/evento/semáforo/file mapping)
+// ============================================================================
+inline bool starts_with_ci(std::wstring_view str, std::wstring_view prefix) {
+    if (str.size() < prefix.size()) return false;
+    return _wcsnicmp(str.data(), prefix.data(), prefix.size()) == 0;
+}
+
+// true = NÃO isolar este nome (SO, driver, IPC do SplitForge/Steam, já isolado ou já com escopo de PID)
+inline bool should_skip_isolated_name(std::wstring_view rawName, DWORD pid) {
+    if (rawName.empty()) return true;
+
+    // Remove o prefixo Local\ ou Global\ ao conferir a lista de permissões de SO/driver
+    std::wstring_view body = rawName;
+    if (starts_with_ci(body, L"local\\")) {
+        body.remove_prefix(6);
+    } else if (starts_with_ci(body, L"global\\")) {
+        body.remove_prefix(7);
+    }
+    if (body.empty()) return true;
+
+    // Proteção de idempotência: já isolado pelo SplitForge
+    if (body.find(L"_SF_P") != std::wstring_view::npos ||
+        body.find(L"_sf_p") != std::wstring_view::npos) {
+        return true;
+    }
+
+    // Lista de permissões estrita de nomes de SO, CRT, driver de GPU, áudio, DirectX, COM e IPC do SplitForge/Steam
+    static constexpr std::wstring_view kSkipPrefixes[] = {
+        L"splitforge_",
+        L"sm0:",
+        L"ctf.",
+        L"msctf.",
+        L"cicero",
+        L"dbwin",
+        L"svcctrl",
+        L"dxenable",
+        L"dxcore",
+        L"directsound",
+        L"directdraw",
+        L"direct3d",
+        L"ddraw",
+        L"dsound",
+        L"dxgi",
+        L"d3d",
+        L"dcomp",
+        L"dwm",
+        L"nv_",
+        L"nvidia",
+        L"nvapi",
+        L"nvogl",
+        L"amd_",
+        L"ati_",
+        L"radeon",
+        L"intel",
+        L"igfx",
+        L"vulkan",
+        L"khronos",
+        L"opengl",
+        L"audio",
+        L"wasapi",
+        L"mmcss",
+        L"audioses",
+        L"fmod",
+        L"wwise",
+        L"xaudio",
+        L"openal",
+        L"wave",
+        L"midimapper",
+        L"wininet",
+        L"raspbfile",
+        L"winhttp",
+        L"winsock",
+        L"mswsock",
+        L"afd",
+        L"tcpip",
+        L"netman",
+        L"nla",
+        L"crypt",
+        L"bcrypt",
+        L"ncrypt",
+        L"cng",
+        L"schannel",
+        L"lsass",
+        L"rpc",
+        L"ole",
+        L"complus",
+        L"scm",
+        L"wmi",
+        L"etw",
+        L"perf",
+        L"gdi",
+        L"user32",
+        L"imm",
+        L"shell",
+        L"explorer",
+        L"zones",
+        L"shim",
+        L"apphelp",
+        L"wer",
+        L"crashpad",
+        L"breakpad",
+        L"sentry",
+        L"unitycrashhandler",
+        L"eos",
+        L"epic",
+        L"easyanticheat",
+        L"battleye",
+        L"clr_",
+        L"cor_",
+        L"mscoree",
+        L"steam",
+        L"valve",
+        L"goldberg",
+        L"gbe_",
+        L"session\\",
+        L"basenamedobjects\\",
+        L"__",
+    };
+
+    for (const auto& pfx : kSkipPrefixes) {
+        if (starts_with_ci(body, pfx)) {
+            return true;
+        }
+    }
+
+    // Objetos já com escopo de PID (ex.: CrashHandler_<PID>, EngineIPC_<PID>) nunca colidem entre instâncias
+    const std::wstring pidSuffix = L"_" + std::to_wstring(pid);
+    if (body.size() > pidSuffix.size() &&
+        body.compare(body.size() - pidSuffix.size(), pidSuffix.size(), pidSuffix) == 0) {
+        return true;
+    }
+
+    return false;
+}
+
+// Nome isolado "<nome>_SF_P<n>" (n começa em 1), ou vazio se o nome não deve ser isolado
+inline std::wstring make_isolated_name(std::wstring_view rawName, int playerIndex, DWORD pid) {
+    if (should_skip_isolated_name(rawName, pid)) return {};
+    std::wstring out(rawName);
+    out += L"_SF_P";
+    out += std::to_wstring(playerIndex + 1);
+    return out;
+}
+
+// ============================================================================
+// Conversão de strings ANSI (CP_ACP) <-> UTF-16 para as APIs *A (o Windows usa a página de código ANSI, não UTF-8)
+// ============================================================================
+inline std::wstring acp_to_wide(const char* s) {
+    if (!s || s[0] == '\0') return {};
+    const int needed = MultiByteToWideChar(CP_ACP, 0, s, -1, nullptr, 0);
+    if (needed <= 1) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, s, -1, out.data(), needed);
+    out.resize(static_cast<size_t>(needed - 1));
+    return out;
+}
+
+inline std::string wide_to_acp(std::wstring_view w) {
+    if (w.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_ACP, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_ACP, 0, w.data(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
+    return out;
 }
 
 }  // namespace sf::hook::logic
