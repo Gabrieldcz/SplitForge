@@ -403,6 +403,11 @@ void build_mirror_ctx(const fs::path& gameInstallDir, const fs::path& gameExePat
     if (profile.steamEmu.enabled && profile.steamEmu.mode != "replace_api") {
         ctx.excludeNames.insert("steamclient64.dll");
         ctx.excludeNames.insert("steamclient.dll");
+    }
+    if (profile.steamEmu.enabled) {
+        // Nos dois modos o SplitForge grava o próprio steam_appid.txt e a pasta steam_settings em cada cópia.
+        // Se viessem do jogo como hardlink/junção, essa gravação alteraria a instalação real (e todos os
+        // jogadores gravariam no mesmo arquivo).
         ctx.excludeNames.insert("steam_appid.txt");
         ctx.excludeNames.insert("steam_settings");
     }

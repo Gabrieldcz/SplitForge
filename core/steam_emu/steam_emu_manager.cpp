@@ -16,13 +16,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Grava num arquivo temporário e troca no lugar: se o destino for um hardlink para a instalação real
+// do jogo, só a entrada da cópia é substituída e o arquivo original fica intacto.
 bool write_text(const fs::path& p, const std::string& content) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    if (!ofs) return false;
-    ofs << content;
-    return ofs.good();
+    fs::path tmp = p;
+    tmp += L".sf_tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs << content;
+        if (!ofs.good()) return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 void write_steam_settings_bundle(const fs::path& settingsDir,
@@ -32,6 +43,12 @@ void write_steam_settings_bundle(const fs::path& settingsDir,
                                  const std::string& playerName,
                                  uint64_t steamId) {
     std::error_code ec;
+    // Cópias montadas por versões antigas podem ter steam_settings como junção para a pasta real do jogo:
+    // RemoveDirectoryW numa junção apaga só o link, nunca o conteúdo do destino.
+    const DWORD attrs = GetFileAttributesW(settingsDir.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        RemoveDirectoryW(settingsDir.c_str());
+    }
     fs::create_directories(settingsDir, ec);
     fs::create_directories(emuSaveDir, ec);
 
