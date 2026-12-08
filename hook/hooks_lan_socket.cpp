@@ -391,7 +391,10 @@ int WSAAPI Detour_bind(SOCKET s, const sockaddr* name, int namelen) {
             // (perderia o IPv6 do socket DualMode). Nunca reescreve sockets do SO/driver, do emulador Steam ou do Photon.
             if (hasV4 && has_flag(sf::HookFlag_VirtualLoopbackIp) && !isOsCaller && !isSteamEmu) {
                 const uint32_t vip = state().cfg.virtualLoopbackIpNet;
-                const bool isAnyOrLoop1 = (ep.ipNet == 0 || ep.ipNet == 0x0100007Fu);
+                // 0.0.0.0:0 é o bind implícito de clientes (UdpClient() do .NET/Unity, ConnectEx): preso ao loopback,
+                // esse socket não alcançaria mais a internet (Photon Cloud, Epic, HTTP). Só servidores (porta fixa)
+                // vão para o IP dedicado; 127.0.0.1 continua loopback de qualquer jeito.
+                const bool isAnyOrLoop1 = (ep.ipNet == 0 && portHost != 0) || ep.ipNet == 0x0100007Fu;
                 if (vip != 0 && vip != 0x0100007Fu && isAnyOrLoop1 && !is_shared_steam_or_photon_port(portHost)) {
                     sockaddr_storage rewritten{};
                     int rewrittenLen = 0;
