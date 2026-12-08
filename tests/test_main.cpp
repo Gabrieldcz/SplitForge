@@ -265,7 +265,8 @@ void test_backup_journal_and_guardrails(const fs::path& tempRoot) {
         ofs << "ORIGINAL_DATA_123";
     }
 
-    sf::BackupJournal journal(journalDir);
+    auto journalPtr = std::make_unique<sf::BackupJournal>(journalDir);
+    sf::BackupJournal& journal = *journalPtr;
     journal.init_session("unit_test");
     std::string err;
     SF_CHECK(journal.record_file(hostCfg, &err), "Record host file backup");
@@ -284,7 +285,9 @@ void test_backup_journal_and_guardrails(const fs::path& tempRoot) {
     sf::TemplateVars tv;
     SF_CHECK(sf::ConfigPatcher::patch_hkcu_registry(scratchKey, {regOp}, tv, journal, &err), "Patch safe scratch HKCU key");
 
-    // Simula a recuperação a partir do journal em disco (como depois de um crash)
+    // Simula a recuperação a partir do journal em disco (como depois de um crash: o processo que
+    // segurava a sessão morreu, então o active.lock foi liberado)
+    journalPtr.reset();
     const int recovered = sf::BackupJournal::recover_pending_journals(journalDir);
     SF_CHECK(recovered == 1, "Recovered 1 pending journal from disk");
 

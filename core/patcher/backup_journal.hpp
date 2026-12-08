@@ -25,6 +25,9 @@ struct RegBackupEntry {
 class BackupJournal {
 public:
     explicit BackupJournal(const std::filesystem::path& journalRootDir = {});
+    ~BackupJournal();
+    BackupJournal(const BackupJournal&)            = delete;
+    BackupJournal& operator=(const BackupJournal&) = delete;
 
     void init_session(const std::string& sessionId);
 
@@ -47,9 +50,22 @@ private:
     bool persist_locked(std::string* outErr);
     static bool restore_from_file(const std::filesystem::path& journalFile, std::string* outErr);
     // Restaura a partir de entradas já carregadas (do journal.json ou da memória da sessão atual)
+    // Itens que falharam voltam em failedFiles/failedRegs para o journal guardar só o que ainda falta.
     static bool restore_entries(const std::vector<FileBackupEntry>& files,
                                 const std::vector<RegBackupEntry>& regs,
-                                std::string* outErr);
+                                std::string* outErr,
+                                std::vector<FileBackupEntry>* failedFiles = nullptr,
+                                std::vector<RegBackupEntry>*  failedRegs  = nullptr);
+    static bool write_journal_file(const std::filesystem::path& sessionDir,
+                                   const std::filesystem::path& journalFile,
+                                   const std::vector<FileBackupEntry>& files,
+                                   const std::vector<RegBackupEntry>& regs,
+                                   std::string* outErr);
+    // Arquivo active.lock aberto sem compartilhamento enquanto a sessão está viva: a recuperação de
+    // journals pendentes (no início do app ou pelo botão) pula o journal da sessão em andamento.
+    void acquire_lock_locked();
+    void release_lock_locked();
+    static bool is_journal_in_use(const std::filesystem::path& sessionDir);
     static bool parse_journal_file(const std::filesystem::path& journalFile,
                                    std::vector<FileBackupEntry>& outFiles,
                                    std::vector<RegBackupEntry>& outRegs,
@@ -62,6 +78,7 @@ private:
     std::vector<FileBackupEntry> fileEntries_;
     std::vector<RegBackupEntry>  regEntries_;
     int                          nextCopyIdx_ = 0;
+    void*                        lockHandle_  = nullptr;
 };
 
 }  // namespace sf

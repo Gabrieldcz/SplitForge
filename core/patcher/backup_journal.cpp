@@ -49,6 +49,37 @@ std::vector<uint8_t> hex_decode(const std::string& s) {
 BackupJournal::BackupJournal(const fs::path& journalRootDir)
     : rootDir_(journalRootDir.empty() ? (Logger::default_app_data_root() / L"backups") : journalRootDir) {}
 
+BackupJournal::~BackupJournal() {
+    std::lock_guard<std::mutex> lock(mu_);
+    release_lock_locked();
+}
+
+void BackupJournal::acquire_lock_locked() {
+    release_lock_locked();
+    const fs::path lockPath = sessionDir_ / L"active.lock";
+    HANDLE h = CreateFileW(lockPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    lockHandle_ = (h == INVALID_HANDLE_VALUE) ? nullptr : h;
+}
+
+void BackupJournal::release_lock_locked() {
+    if (lockHandle_) {
+        CloseHandle(static_cast<HANDLE>(lockHandle_));
+        lockHandle_ = nullptr;
+    }
+}
+
+bool BackupJournal::is_journal_in_use(const fs::path& sessionDir) {
+    const fs::path lockPath = sessionDir / L"active.lock";
+    HANDLE h = CreateFileW(lockPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);  // Sobra de um crash antigo (ninguém segura): o journal está livre
+        return false;
+    }
+    return GetLastError() == ERROR_SHARING_VIOLATION;
+}
+
 bool BackupJournal::is_safe_hkcu_subkey(const std::string& subkey) {
     std::string k = to_lower_ascii(subkey);
     for (char& c : k) {
@@ -82,6 +113,7 @@ void BackupJournal::init_session_locked(const std::string& sessionId) {
     journalFile_ = sessionDir_ / L"journal.json";
     std::error_code ec;
     fs::create_directories(sessionDir_, ec);
+    acquire_lock_locked();
 }
 
 void BackupJournal::init_session(const std::string& sessionId) {
@@ -159,6 +191,14 @@ bool BackupJournal::record_hkcu_value(const std::string& subkey, const std::stri
 }
 
 bool BackupJournal::persist_locked(std::string* outErr) {
+    return write_journal_file(sessionDir_, journalFile_, fileEntries_, regEntries_, outErr);
+}
+
+bool BackupJournal::write_journal_file(const fs::path& sessionDir_,
+                                       const fs::path& journalFile_,
+                                       const std::vector<FileBackupEntry>& fileEntries_,
+                                       const std::vector<RegBackupEntry>& regEntries_,
+                                       std::string* outErr) {
     std::error_code ec;
     fs::create_directories(sessionDir_, ec);
 
@@ -250,8 +290,12 @@ bool BackupJournal::parse_journal_file(const fs::path& journalFile,
 
 bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
                                     const std::vector<RegBackupEntry>& regs,
-                                    std::string* outErr) {
+                                    std::string* outErr,
+                                    std::vector<FileBackupEntry>* failedFiles,
+                                    std::vector<RegBackupEntry>*  failedRegs) {
     bool allOk = true;
+    std::vector<FileBackupEntry> fFail;
+    std::vector<RegBackupEntry>  rFail;
     std::error_code ec;
 
     for (auto it = files.rbegin(); it != files.rend(); ++it) {
@@ -264,6 +308,7 @@ bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
                 // Sem a cópia de backup não há como restaurar: mantém o journal para investigação
                 Logger::instance().error("Backup", "Backup copy missing for " + wide_to_utf8(orig.wstring()));
                 allOk = false;
+                fFail.insert(fFail.begin(), *it);
                 continue;
             }
             fs::create_directories(orig.parent_path(), ec);
@@ -271,6 +316,7 @@ bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
             if (ec) {
                 Logger::instance().error("Backup", "Failed restoring file " + wide_to_utf8(orig.wstring()) + ": " + ec.message());
                 allOk = false;
+                fFail.insert(fFail.begin(), *it);
             }
         } else {
             fs::remove(orig, ec);
@@ -293,9 +339,11 @@ bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
                 if (rc != ERROR_SUCCESS) {
                     Logger::instance().error("Backup", "Failed restoring HKCU\\" + it->subkey + "\\" + it->valueName);
                     allOk = false;
+                    rFail.insert(rFail.begin(), *it);
                 }
             } else {
                 allOk = false;
+                rFail.insert(rFail.begin(), *it);
             }
         } else {
             if (RegOpenKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
@@ -308,6 +356,8 @@ bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
     if (!allOk && outErr) {
         *outErr = "Um ou mais itens de backup nao puderam ser restaurados; o journal foi mantido em disco.";
     }
+    if (failedFiles) *failedFiles = std::move(fFail);
+    if (failedRegs) *failedRegs = std::move(rFail);
     return allOk;
 }
 
@@ -319,9 +369,15 @@ bool BackupJournal::restore_from_file(const fs::path& journalFile, std::string* 
     if (!parse_journal_file(journalFile, files, regs, outErr)) {
         return false;  // Corrompido: NUNCA apaga os .bak sem conseguir restaurar
     }
-    const bool ok = restore_entries(files, regs, outErr);
+    std::vector<FileBackupEntry> failedFiles;
+    std::vector<RegBackupEntry>  failedRegs;
+    const bool ok = restore_entries(files, regs, outErr, &failedFiles, &failedRegs);
     if (ok) {
         fs::remove_all(journalFile.parent_path(), ec);
+    } else {
+        // Guarda só o que ainda falta: sem isso, os itens já restaurados seriam reaplicados em toda
+        // abertura do app (apagando arquivos que o jogo recriou depois e voltando .bak antigos por cima).
+        write_journal_file(journalFile.parent_path(), journalFile, failedFiles, failedRegs, nullptr);
     }
     return ok;
 }
@@ -353,6 +409,7 @@ bool BackupJournal::restore_all(std::string* outErr) {
             }
         }
         if (!hasBak) {
+            release_lock_locked();
             fs::remove_all(sessionDir_, ec);
         } else if (outErr) {
             *outErr = "Ha copias de backup sem registro em " + wide_to_utf8(sessionDir_.wstring()) + "; elas foram mantidas.";
@@ -361,12 +418,19 @@ bool BackupJournal::restore_all(std::string* outErr) {
         return !hasBak;
     }
 
-    const bool ok = restore_entries(files, regs, outErr);
+    std::vector<FileBackupEntry> failedFiles;
+    std::vector<RegBackupEntry>  failedRegs;
+    const bool ok = restore_entries(files, regs, outErr, &failedFiles, &failedRegs);
     if (ok) {
+        release_lock_locked();
         fs::remove_all(sessionDir_, ec);
         fileEntries_.clear();
         regEntries_.clear();
         journalFile_.clear();
+    } else {
+        fileEntries_ = std::move(failedFiles);
+        regEntries_  = std::move(failedRegs);
+        persist_locked(nullptr);
     }
     return ok;
 }
@@ -381,6 +445,7 @@ int BackupJournal::recover_pending_journals(const fs::path& journalRootDir) {
         if (!entry.is_directory(ec)) continue;
         const fs::path jf = entry.path() / L"journal.json";
         if (!fs::exists(jf, ec)) continue;
+        if (is_journal_in_use(entry.path())) continue;  // Sessão em andamento (neste ou em outro SplitForge)
 
         Logger::instance().warn("Backup", "Found pending crash-recovery journal: " + wide_to_utf8(jf.wstring()));
         std::string err;

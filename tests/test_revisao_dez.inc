@@ -44,10 +44,85 @@ void test_photon_valores_sem_bytes() {
              "Photon ainda lê operação normal");
 }
 
+void test_replace_api_nao_toca_instalacao(const fs::path& tempRoot) {
+    // Jogo já preparado com Goldberg: steam_appid.txt e steam_settings\ dentro da instalação.
+    const fs::path game = tempRoot / L"RevDezGoldberg";
+    fs::create_directories(game / L"steam_settings");
+    const fs::path exe = game / L"Jogo.exe";
+    { std::ofstream(exe) << "EXE"; }
+    { std::ofstream(game / L"steam_api64.dll") << "API"; }
+    { std::ofstream(game / L"steam_appid.txt") << "480"; }
+    { std::ofstream(game / L"steam_settings" / L"configs.user.ini") << "ORIGINAL"; }
+
+    sf::GameProfile prof;
+    prof.id                        = "rev_dez_goldberg";
+    prof.steamEmu.enabled          = true;
+    prof.steamEmu.mode             = "replace_api";
+    prof.steamEmu.steamApiRelPath  = "steam_api64.dll";
+    sf::InstanceWorkspace ws;
+    std::string err;
+    SF_CHECK(sf::WorkspaceBuilder::build_instance_workspace(game, exe, prof, tempRoot / L"RevDezInst", 0, ws, &err),
+             "replace_api: monta a cópia do jogo");
+    SF_CHECK(!fs::exists(ws.gameLinkDir / L"steam_appid.txt") && !fs::exists(ws.gameLinkDir / L"steam_settings"),
+             "replace_api: steam_appid.txt e steam_settings do jogo não entram na cópia (seriam gravados por cima)");
+    std::ifstream in(game / L"steam_settings" / L"configs.user.ini");
+    std::string txt;
+    std::getline(in, txt);
+    SF_CHECK(txt == "ORIGINAL", "replace_api: steam_settings da instalação real continua intacto");
+}
+
+std::string ler_tudo(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+void test_journal_parcial_e_sessao_ativa(const fs::path& tempRoot) {
+    const fs::path root = tempRoot / L"RevDezJournal";
+    const fs::path a = root / L"jogo" / L"a.ini";
+    const fs::path b = root / L"jogo" / L"b.ini";
+    fs::create_directories(a.parent_path());
+    { std::ofstream(a) << "A-original"; }
+    { std::ofstream(b) << "B-original"; }
+
+    fs::path sessionDir;
+    {
+        sf::BackupJournal j(root / L"backups");
+        j.init_session("revdez");
+        SF_CHECK(j.record_file(a) && j.record_file(b), "journal: backup de dois arquivos");
+        { std::ofstream(a) << "A-tela-dividida"; }
+        { std::ofstream(b) << "B-tela-dividida"; }
+        sessionDir = root / L"backups" / L"journal_revdez";
+
+        // Com a sessão viva, a recuperação de pendentes não mexe neste journal
+        SF_CHECK(sf::BackupJournal::recover_pending_journals(root / L"backups") == 0 &&
+                     ler_tudo(a) == "A-tela-dividida",
+                 "journal: recuperação de pendentes pula a sessão em andamento");
+
+        // Some o .bak de b (antivírus, limpeza...): restauração parcial
+        std::error_code ec;
+        fs::remove(sessionDir / L"file_1.bak", ec);
+        std::string err;
+        SF_CHECK(!j.restore_all(&err), "journal: restauração parcial é reportada");
+        SF_CHECK(ler_tudo(a) == "A-original", "journal: o que dava para restaurar foi restaurado");
+    }
+
+    // Depois o usuário joga fora do SplitForge e o jogo grava a.ini de novo
+    { std::ofstream(a) << "A-config-nova-do-usuario"; }
+    sf::BackupJournal::recover_pending_journals(root / L"backups");
+    SF_CHECK(ler_tudo(a) == "A-config-nova-do-usuario",
+             "journal: item já restaurado não é reaplicado na próxima abertura");
+    const std::string jj = ler_tudo(sessionDir / L"journal.json");
+    SF_CHECK(jj.find("b.ini") != std::string::npos && jj.find("a.ini") == std::string::npos,
+             "journal: fica só o item que ainda falta");
+}
+
 }  // namespace revisao_dez_detail
 
 void test_revisao_dez(const fs::path& tempRoot) {
-    (void)tempRoot;
     std::cout << "\n-- Teste: revisão de dezembro --\n";
     revisao_dez_detail::test_photon_valores_sem_bytes();
+    revisao_dez_detail::test_replace_api_nao_toca_instalacao(tempRoot);
+    revisao_dez_detail::test_journal_parcial_e_sessao_ativa(tempRoot);
 }
