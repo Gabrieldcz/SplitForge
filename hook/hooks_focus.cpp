@@ -27,6 +27,8 @@ using MoveWindowFn               = BOOL(WINAPI*)(HWND, int, int, int, int, BOOL)
 using ShowWindowFn               = BOOL(WINAPI*)(HWND, int);
 using SetWindowLongPtrWFn        = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
 using SetWindowLongPtrAFn        = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
+using GetWindowLongPtrWFn        = LONG_PTR(WINAPI*)(HWND, int);
+using GetWindowLongPtrAFn        = LONG_PTR(WINAPI*)(HWND, int);
 using ChangeDisplaySettingsWFn   = LONG(WINAPI*)(DEVMODEW*, DWORD);
 using ChangeDisplaySettingsExWFn = LONG(WINAPI*)(LPCWSTR, DEVMODEW*, HWND, DWORD, LPVOID);
 using ChangeDisplaySettingsAFn   = LONG(WINAPI*)(DEVMODEA*, DWORD);
@@ -57,6 +59,8 @@ MoveWindowFn               g_origMoveWindow               = nullptr;
 ShowWindowFn               g_origShowWindow               = nullptr;
 SetWindowLongPtrWFn        g_origSetWindowLongPtrW        = nullptr;
 SetWindowLongPtrAFn        g_origSetWindowLongPtrA        = nullptr;
+GetWindowLongPtrWFn        g_origGetWindowLongPtrW        = nullptr;
+GetWindowLongPtrAFn        g_origGetWindowLongPtrA        = nullptr;
 ChangeDisplaySettingsWFn   g_origChangeDisplaySettingsW   = nullptr;
 ChangeDisplaySettingsExWFn g_origChangeDisplaySettingsExW = nullptr;
 ChangeDisplaySettingsAFn   g_origChangeDisplaySettingsA   = nullptr;
@@ -418,15 +422,52 @@ LONG_PTR WINAPI Detour_SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLo
         EnterCriticalSection(&g_wpLock);
         if (hWnd && hWnd == g_subclassedHwnd) {
             const LONG_PTR oldProc = reinterpret_cast<LONG_PTR>(g_origWndProc);
-            // WndProc ANSI vindo do SetWindowLongPtrA: precisa ser chamado com CallWindowProcA
-            g_origWndProc       = reinterpret_cast<WNDPROC>(dwNewLong);
-            g_origWndProcIsAnsi = true;
+            // A janela é Unicode desde o subclass, então o SplitForge_WndProc recebe mensagens UTF-16. Chamar a
+            // WndProc ANSI crua com CallWindowProcA não converte nada (WM_SETTEXT/WM_CHAR chegavam errados).
+            // Instala a ANSI de verdade por um instante e reinstala o subclass pelo SetWindowLongPtrW: o
+            // Windows devolve um thunk que faz a conversão Unicode -> ANSI ao ser chamado com CallWindowProcW.
+            auto setA = g_origSetWindowLongPtrA ? g_origSetWindowLongPtrA : &SetWindowLongPtrA;
+            auto setW = g_origSetWindowLongPtrW ? g_origSetWindowLongPtrW : &SetWindowLongPtrW;
+            setA(hWnd, GWLP_WNDPROC, dwNewLong);
+            const LONG_PTR thunk = setW(hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&SplitForge_WndProc));
+            g_origWndProc       = reinterpret_cast<WNDPROC>(thunk ? thunk : dwNewLong);
+            g_origWndProcIsAnsi = (thunk == 0);
             LeaveCriticalSection(&g_wpLock);
             return oldProc;
         }
         LeaveCriticalSection(&g_wpLock);
     }
     return g_origSetWindowLongPtrA ? g_origSetWindowLongPtrA(hWnd, nIndex, dwNewLong) : 0;
+}
+
+// Depois do subclass, quem lê a WndProc tem que ver a do jogo (a mesma que o SetWindowLongPtr devolve).
+// Se visse o SplitForge_WndProc, um overlay/SDL que faz old = Get...; Set...(MyProc) e chama
+// CallWindowProc(old) dentro do MyProc entraria em recursão infinita (SplitForge -> MyProc -> SplitForge...).
+LONG_PTR read_subclassed_wndproc(HWND hWnd, int nIndex, bool& handled) {
+    handled = false;
+    if (!is_active() || !g_wpLockInit || nIndex != GWLP_WNDPROC || !hWnd) return 0;
+    EnterCriticalSection(&g_wpLock);
+    LONG_PTR v = 0;
+    if (hWnd == g_subclassedHwnd && g_origWndProc) {
+        v       = reinterpret_cast<LONG_PTR>(g_origWndProc);
+        handled = true;
+    }
+    LeaveCriticalSection(&g_wpLock);
+    return v;
+}
+
+LONG_PTR WINAPI Detour_GetWindowLongPtrW(HWND hWnd, int nIndex) {
+    bool handled = false;
+    const LONG_PTR v = read_subclassed_wndproc(hWnd, nIndex, handled);
+    if (handled) return v;
+    return g_origGetWindowLongPtrW ? g_origGetWindowLongPtrW(hWnd, nIndex) : 0;
+}
+
+LONG_PTR WINAPI Detour_GetWindowLongPtrA(HWND hWnd, int nIndex) {
+    bool handled = false;
+    const LONG_PTR v = read_subclassed_wndproc(hWnd, nIndex, handled);
+    if (handled) return v;
+    return g_origGetWindowLongPtrA ? g_origGetWindowLongPtrA(hWnd, nIndex) : 0;
 }
 
 bool is_minimized_live() {
@@ -796,6 +837,8 @@ bool install_focus_and_window_hooks() {
         hook_api("ShowWindow",       reinterpret_cast<void*>(&Detour_ShowWindow),       reinterpret_cast<void**>(&g_origShowWindow));
         hook_api("SetWindowLongPtrW",reinterpret_cast<void*>(&Detour_SetWindowLongPtrW),reinterpret_cast<void**>(&g_origSetWindowLongPtrW));
         hook_api("SetWindowLongPtrA",reinterpret_cast<void*>(&Detour_SetWindowLongPtrA),reinterpret_cast<void**>(&g_origSetWindowLongPtrA));
+        hook_api("GetWindowLongPtrW",reinterpret_cast<void*>(&Detour_GetWindowLongPtrW),reinterpret_cast<void**>(&g_origGetWindowLongPtrW));
+        hook_api("GetWindowLongPtrA",reinterpret_cast<void*>(&Detour_GetWindowLongPtrA),reinterpret_cast<void**>(&g_origGetWindowLongPtrA));
     }
 
     if (has_flag(sf::HookFlag_CursorClipClamp)) {
