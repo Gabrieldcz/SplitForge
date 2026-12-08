@@ -177,6 +177,8 @@ public:
 private:
     struct Impl;
     Impl*               impl_        = nullptr;
+    // Protege impl_ entre stop() (que o apaga) e as consultas de outras threads (status, portas).
+    mutable std::mutex  implMu_;
     std::atomic<bool>   running_{false};
     std::atomic<bool>   stopFlag_{false};
     std::atomic<uint16_t> ctrlRpcPort_{0};

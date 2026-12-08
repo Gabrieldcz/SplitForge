@@ -1940,6 +1940,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
 }
 
 bool DirectTunnel::add_guest_punch_return(const PunchReturnCode& pr) {
+    std::lock_guard<std::mutex> life(implMu_);
     if (!running_.load() || !impl_) return false;
     std::vector<EndpointAddr> eps;
     EndpointAddr ep{};
@@ -1956,6 +1957,7 @@ bool DirectTunnel::add_guest_punch_return(const PunchReturnCode& pr) {
 }
 
 void DirectTunnel::add_dynamic_game_port(uint16_t port) {
+    std::lock_guard<std::mutex> life(implMu_);
     if (!running_.load() || !impl_ || port == 0) return;
     std::lock_guard<std::mutex> lk(impl_->cmdMu);
     impl_->dynamicPorts.insert(port);
@@ -1984,6 +1986,7 @@ void DirectTunnel::stop() {
             }
         }
         impl_->cleanup_sockets();
+        std::lock_guard<std::mutex> life(implMu_);
         delete impl_;
         impl_ = nullptr;
     }
@@ -1991,6 +1994,7 @@ void DirectTunnel::stop() {
 }
 
 DirectTunnelStatus DirectTunnel::get_status() const {
+    std::lock_guard<std::mutex> life(implMu_);
     if (!running_.load() || !impl_) return DirectTunnelStatus{};
     std::lock_guard<std::mutex> lk(impl_->statusMu);
     return impl_->status;
@@ -1998,6 +2002,7 @@ DirectTunnelStatus DirectTunnel::get_status() const {
 
 std::vector<std::string> DirectTunnel::active_virtual_peer_ips() const {
     std::vector<std::string> ips;
+    std::lock_guard<std::mutex> life(implMu_);
     if (!running_.load() || !impl_) return ips;
     std::lock_guard<std::mutex> lk(impl_->statusMu);
     if (impl_->status.mode == DirectTunnelMode::Guest) {
