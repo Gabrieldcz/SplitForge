@@ -29,6 +29,8 @@ namespace {
 
 // Tipos de comando ENet do Photon conferidos (do NCommand do Photon3Unity3D.dll)
 constexpr uint8_t kCmdAck                      = 1;
+// Teto do cache de eventos de uma sala (cada jogador novo recebe tudo de novo ao entrar)
+constexpr size_t  kMaxCachedEventsPerRoom      = 10000;
 constexpr uint8_t kCmdConnect                  = 2;
 constexpr uint8_t kCmdVerifyConnect            = 3;
 constexpr uint8_t kCmdDisconnect               = 4;
@@ -1057,6 +1059,11 @@ struct PhotonLocalServer::Impl {
                 const int32_t joinMode = req.params.count(kParamJoinMode) ? req.params.at(kParamJoinMode).as_int(0) : 0;
                 const bool allowCreate = (req.opCode == kOpCreateGame) || (joinMode == 1) || (joinMode == 2);
                 const std::string rKey = bucket + "|" + roomName;
+                // Entrar em outra sala sem sair da anterior deixava um ator fantasma lá (sala nunca expirava,
+                // MasterClient preso nele, eventos ainda indo para este cliente).
+                if (!peer.roomKey.empty() && peer.roomKey != rKey) {
+                    remove_peer_from_room(peer);
+                }
 
                 auto rit = rooms.find(rKey);
                 if (rit == rooms.end() || !rit->second) {
@@ -1203,7 +1210,7 @@ struct PhotonLocalServer::Impl {
                 const PhotonValue dataVal = req.params.count(kParamData) ? req.params.at(kParamData) : PhotonValue::make_null();
 
                 // Trata o EventCaching (AddToRoomCache=4, AddToRoomCacheGlobal=5, RemoveFromRoomCache=6, RemoveForActorsLeft=7)
-                if (cacheOp == 4 || cacheOp == 5) {
+                if ((cacheOp == 4 || cacheOp == 5) && room.eventCache.size() < kMaxCachedEventsPerRoom) {
                     room.eventCache.push_back(CachedEvent{
                         (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal});
                 } else if (cacheOp == 6) {
