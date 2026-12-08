@@ -118,6 +118,49 @@ void test_journal_parcial_e_sessao_ativa(const fs::path& tempRoot) {
              "journal: fica só o item que ainda falta");
 }
 
+void test_patcher_nao_apaga_nem_escapa(const fs::path& tempRoot) {
+    const fs::path root = tempRoot / L"RevDezPatcher";
+    fs::create_directories(root / L"player" / L"AppData");
+    sf::TemplateVars tv;
+
+    // Config cuja raiz é uma lista: antes virava {"a":...} e o conteúdo sumia
+    const fs::path lista = root / L"lista.json";
+    { std::ofstream(lista) << R"([{"nome":"slot1"},{"nome":"slot2"}])"; }
+    sf::PatchOperation op;
+    op.path  = "a.b";
+    op.value = 1;
+    std::string err;
+    SF_CHECK(!sf::ConfigPatcher::patch_json_file(lista, {op}, tv, &err) &&
+                 ler_tudo(lista).find("slot2") != std::string::npos,
+             "patch JSON recusa raiz em lista e não apaga o conteúdo");
+
+    // Nó intermediário que é lista não vira objeto vazio
+    const fs::path inter = root / L"inter.json";
+    { std::ofstream(inter) << R"({"a":[1,2,3],"x":0})"; }
+    sf::PatchOperation op2;
+    op2.path  = "x";
+    op2.value = 5;
+    SF_CHECK(sf::ConfigPatcher::patch_json_file(inter, {op, op2}, tv, &err), "patch JSON com nó intermediário em lista");
+    const auto j = nlohmann::json::parse(ler_tudo(inter));
+    SF_CHECK(j["a"].is_array() && j["a"].size() == 3 && j["x"] == 5,
+             "patch JSON mantém a lista intacta e aplica o resto");
+
+    // Perfil com "..\..\" no alvo não sai da pasta do jogador
+    const fs::path fora = root / L"fora.json";
+    sf::GameProfile prof;
+    sf::ConfigPatchRule rule;
+    rule.type   = "json";
+    rule.scope  = "redirect_app_data";
+    rule.target = "..\\..\\fora.json";
+    rule.operations = {op2};
+    prof.configPatches = {rule};
+    sf::PatchScopeDirs dirs;
+    dirs.redirectAppData = root / L"player" / L"AppData";
+    sf::BackupJournal journal(root / L"backups");
+    SF_CHECK(!sf::ConfigPatcher::apply_profile_patches(prof, dirs, tv, journal, &err) && !fs::exists(fora),
+             "perfil com ..\\.. no alvo é recusado e não grava fora da pasta do jogador");
+}
+
 }  // namespace revisao_dez_detail
 
 void test_revisao_dez(const fs::path& tempRoot) {
@@ -125,4 +168,5 @@ void test_revisao_dez(const fs::path& tempRoot) {
     revisao_dez_detail::test_photon_valores_sem_bytes();
     revisao_dez_detail::test_replace_api_nao_toca_instalacao(tempRoot);
     revisao_dez_detail::test_journal_parcial_e_sessao_ativa(tempRoot);
+    revisao_dez_detail::test_patcher_nao_apaga_nem_escapa(tempRoot);
 }

@@ -40,7 +40,10 @@ nlohmann::json* navigate_or_create_path(nlohmann::json& root, const std::string&
     if (parts.empty()) return nullptr;
     nlohmann::json* cur = &root;
     for (size_t i = 0; i < parts.size(); ++i) {
-        if (!cur->is_object()) *cur = nlohmann::json::object();
+        // Só cria o que falta: um nó intermediário que já é lista/texto/número é dado do jogo e não pode
+        // ser trocado por um objeto vazio (isso apagava tudo que estava dentro dele).
+        if (cur->is_null()) *cur = nlohmann::json::object();
+        if (!cur->is_object()) return nullptr;
         cur = &((*cur)[parts[i]]);
     }
     return cur;
@@ -117,6 +120,14 @@ bool crosses_reparse_point(const fs::path& base, const fs::path& target) {
     return false;
 }
 
+// Verdadeiro se 'target' sai de 'base' (caminho absoluto, ".." ou outro disco) depois de normalizado
+bool escapes_base(const fs::path& base, const fs::path& target) {
+    const fs::path rel = target.lexically_normal().lexically_relative(base.lexically_normal());
+    if (rel.empty()) return true;
+    const auto first = *rel.begin();
+    return first == L".." || rel.is_absolute();
+}
+
 // Lê o arquivo de texto corretamente esteja ele em UTF-8 puro, UTF-8 com BOM (Unity/C#) ou UTF-16 LE com BOM (INI da Unreal)
 bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le) {
     outUtf8.clear();
@@ -166,7 +177,12 @@ bool ConfigPatcher::patch_json_file(const fs::path& filePath,
         if (!trim_ws(text).empty()) {
             try {
                 root = nlohmann::json::parse(text);
-                if (!root.is_object()) root = nlohmann::json::object();
+                if (!root.is_object()) {
+                    // Raiz em lista/valor: regravar como objeto apagaria o conteúdo original do jogo
+                    if (outErr) *outErr = "O arquivo " + wide_to_utf8(filePath.wstring()) +
+                                          " nao comeca com um objeto JSON; o patch foi recusado para nao apagar o conteudo dele.";
+                    return false;
+                }
             } catch (const std::exception& e) {
                 if (outErr) *outErr = std::string("Invalid JSON in ") + wide_to_utf8(filePath.wstring()) + ": " + e.what();
                 return false;
@@ -433,6 +449,10 @@ void ConfigPatcher::seed_isolated_files(const GameProfile& profile, const PatchS
 
         const fs::path src = hostBase / utf8_to_wide(rule.relativePath);
         const fs::path dst = targetBase / utf8_to_wide(rule.relativePath);
+        if (escapes_base(hostBase, src) || escapes_base(targetBase, dst)) {
+            Logger::instance().warn("Patcher", "seed_files recusado (caminho fora da pasta do jogador): " + rule.relativePath);
+            continue;
+        }
         if (fs::exists(src, ec) && !fs::exists(dst, ec)) {
             fs::create_directories(dst.parent_path(), ec);
             fs::copy_file(src, dst, fs::copy_options::none, ec);
@@ -466,6 +486,12 @@ bool ConfigPatcher::apply_profile_patches(const GameProfile& profile,
             const fs::path base = resolve_scope_dir(rule.scope, dirs);
             if (base.empty()) continue;
             targetPath = base / utf8_to_wide(rule.target);
+            if (escapes_base(base, targetPath)) {
+                // Um alvo com ..\.. ou caminho absoluto num perfil sairia da pasta do jogador e gravaria sem backup
+                if (outErr) *outErr = "O arquivo \"" + rule.target + "\" do perfil aponta para fora da pasta permitida; "
+                                      "o patch foi recusado.";
+                return false;
+            }
             if (rule.scope == "instance_file") {
                 if (dirs.instanceIsRealInstall) {
                     // Modo in-place: o alvo é um arquivo da instalação REAL. Faz backup no journal (restaurado no fim da sessão)
