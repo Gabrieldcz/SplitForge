@@ -1932,7 +1932,23 @@ PhotonServerStats PhotonLocalServer::get_stats() const {
     return stats_;
 }
 
+// Uma exceção (ex.: std::bad_alloc) numa thread sem catch chama std::terminate e fecha o SplitForge
+// inteiro; aqui ela vira um erro no log e o servidor volta a atender.
 void PhotonLocalServer::server_loop() {
+    while (!stopReq_.load(std::memory_order_relaxed)) {
+        try {
+            server_loop_body();
+            return;
+        } catch (const std::exception& e) {
+            Logger::instance().error("Photon", std::string("Erro inesperado na thread do servidor: ") + e.what());
+        } catch (...) {
+            Logger::instance().error("Photon", "Erro inesperado na thread do servidor");
+        }
+        Sleep(50);
+    }
+}
+
+void PhotonLocalServer::server_loop_body() {
     std::vector<uint8_t> rxBuf(65536);
     uint64_t lastMaint = GetTickCount64();
 

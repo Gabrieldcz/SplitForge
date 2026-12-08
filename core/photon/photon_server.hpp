@@ -78,6 +78,7 @@ private:
     struct Impl;
 
     void server_loop();
+    void server_loop_body();
 
     std::atomic<bool>  running_{false};
     std::atomic<bool>  stopReq_{false};

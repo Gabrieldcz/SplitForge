@@ -94,13 +94,24 @@ namespace {
 
 constexpr int kMaxRecursionDepth = 32;
 constexpr uint32_t kMaxCollectionCount = 65536;
+// Teto de valores por mensagem: vários tipos (Null, BooleanTrue, ByteZero...) não gastam nenhum byte do
+// pacote, então só o tamanho do pacote não limita quanta memória um datagrama pequeno pode pedir.
+constexpr uint32_t kMaxValuesPerMessage = 16384;
 
 struct ByteReader {
     const uint8_t* ptr = nullptr;
     size_t         len = 0;
     size_t         pos = 0;
 
+    uint32_t valuesLeft = kMaxValuesPerMessage;
+
     size_t remaining() const { return (pos <= len) ? (len - pos) : 0; }
+    // Reserva espaço para 'n' valores antes de alocar a coleção; falha se a mensagem passar do teto.
+    bool take_values(size_t n) {
+        if (n > valuesLeft) return false;
+        valuesLeft -= static_cast<uint32_t>(n);
+        return true;
+    }
 
     bool read_u8(uint8_t& out) {
         if (remaining() < 1) return false;
@@ -345,7 +356,8 @@ void write_string_body(ByteWriter& w, const std::string& s) {
 
 bool read_hashtable_body(ByteReader& r, std::vector<std::pair<PhotonValue, PhotonValue>>& out, int depth) {
     uint32_t cnt = 0;
-    if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount || static_cast<size_t>(cnt) * 2u > r.remaining()) return false;
+    if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount || static_cast<size_t>(cnt) * 2u > r.remaining() ||
+        !r.take_values(static_cast<size_t>(cnt) * 2u)) return false;
     out.clear();
     out.reserve(cnt);
     for (uint32_t i = 0; i < cnt; ++i) {
@@ -361,7 +373,8 @@ bool read_hashtable_body(ByteReader& r, std::vector<std::pair<PhotonValue, Photo
 bool read_dict_elements(ByteReader& r, uint8_t keyType, uint8_t valType,
                         std::vector<std::pair<PhotonValue, PhotonValue>>& out, int depth) {
     uint32_t cnt = 0;
-    if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount || static_cast<size_t>(cnt) * 2u > r.remaining()) return false;
+    if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount || static_cast<size_t>(cnt) * 2u > r.remaining() ||
+        !r.take_values(static_cast<size_t>(cnt) * 2u)) return false;
     out.clear();
     out.reserve(cnt);
     for (uint32_t i = 0; i < cnt; ++i) {
@@ -497,6 +510,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             uint32_t cnt = 0;
             if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount || cnt > r.remaining()) return false;
             out.kind = (gpType == ObjectArray) ? ValueKind::ObjectArray : ValueKind::NestedArray;
+            if (!r.take_values(cnt)) return false;
             out.objArr.resize(cnt);
             for (uint32_t i = 0; i < cnt; ++i) {
                 uint8_t et = 0;
@@ -608,6 +622,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             uint32_t cnt = 0;
             if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount) return false;
             out.kind = ValueKind::HashtableArray;
+            if (!r.take_values(cnt)) return false;
             out.tableArray.resize(cnt);
             for (uint32_t i = 0; i < cnt; ++i) {
                 if (!read_hashtable_body(r, out.tableArray[i], depth + 1)) return false;
@@ -619,6 +634,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             uint32_t cnt = 0;
             if (!r.read_var_u32(cnt) || cnt > kMaxCollectionCount) return false;
             out.kind = ValueKind::DictionaryArray;
+            if (!r.take_values(cnt)) return false;
             out.tableArray.resize(cnt);
             for (uint32_t i = 0; i < cnt; ++i) {
                 if (!read_dict_elements(r, out.dictKeyType, out.dictValType, out.tableArray[i], depth + 1)) return false;
@@ -970,6 +986,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             uint16_t cnt = 0;
             if (!r.read_u16_be(cnt) || cnt > r.remaining()) return false;
             out.kind = ValueKind::ObjectArray;
+            if (!r.take_values(cnt)) return false;
             out.objArr.resize(cnt);
             for (uint16_t i = 0; i < cnt; ++i) {
                 uint8_t et = 0;
@@ -981,6 +998,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             uint16_t cnt = 0;
             if (!r.read_u16_be(cnt) || static_cast<size_t>(cnt) * 2u > r.remaining()) return false;
             out.kind = ValueKind::Hashtable;
+            if (!r.take_values(static_cast<size_t>(cnt) * 2u)) return false;
             out.entries.reserve(cnt);
             for (uint16_t i = 0; i < cnt; ++i) {
                 uint8_t kt = 0, vt = 0;
@@ -996,6 +1014,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             if (!r.read_u8(out.dictKeyType) || !r.read_u8(out.dictValType) ||
                 !r.read_u16_be(cnt) || static_cast<size_t>(cnt) * 2u > r.remaining()) return false;
             out.kind = ValueKind::Dictionary;
+            if (!r.take_values(static_cast<size_t>(cnt) * 2u)) return false;
             out.entries.reserve(cnt);
             for (uint16_t i = 0; i < cnt; ++i) {
                 uint8_t kt = out.dictKeyType;
@@ -1116,6 +1135,7 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
             }
             if (elemType != Null && cnt > r.remaining()) return false;
             out.kind = ValueKind::NestedArray;
+            if (!r.take_values(cnt)) return false;
             out.objArr.resize(cnt);
             for (uint16_t i = 0; i < cnt; ++i) {
                 if (!read_value(r, elemType, out.objArr[i], depth + 1)) return false;

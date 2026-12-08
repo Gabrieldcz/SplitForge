@@ -3640,6 +3640,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 #include "test_melhorias_core.inc"
 #include "test_melhorias_rede.inc"
 #include "test_melhorias_ui.inc"
+#include "test_revisao_dez.inc"
 int main() {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
@@ -3671,6 +3672,7 @@ int main() {
     test_melhorias_hook(tempRoot);
     test_melhorias_rede(tempRoot);
     test_melhorias_ui(tempRoot);
+    test_revisao_dez(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
