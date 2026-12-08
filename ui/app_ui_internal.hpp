@@ -65,10 +65,7 @@ inline std::vector<std::string> split_args(const std::string& line) {
 }
 
 inline void copy_to_buf(char* dst, size_t dstSize, const std::string& src) {
-    if (!dst || dstSize == 0) return;
-    const size_t n = std::min(src.size(), dstSize - 1);
-    std::memcpy(dst, src.data(), n);
-    dst[n] = '\0';
+    ui_logic::copy_utf8_to_buf(dst, dstSize, src);
 }
 
 inline std::string format_hotkey_label(uint32_t mod, uint32_t vk) {

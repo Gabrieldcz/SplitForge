@@ -130,6 +130,8 @@ void SplitForgeApp::shutdown() {
 }
 
 void SplitForgeApp::on_hotkey(int hotkeyId) {
+    // Atalhos mexem nas cópias; durante a subida/encerramento elas estão sendo montadas/desmontadas em outra thread
+    if (busyOverlayActive_.load()) return;
     if (hotkeyId == WindowManager::kHotkeyRepositionId) {
         sessionMgr_.reposition_all();
         show_toast("Telas reposicionadas e foco reativado.", false, 4000);
@@ -291,6 +293,7 @@ void SplitForgeApp::select_game(int index) {
     }
     selectedGameIdx_ = index;
     navView_         = MainNavView::Library;
+    launchAfterPreflight_ = false;  // Um "Jogar" pendente era para o jogo anterior
     const auto& game = games_[index];
 
     if (const auto* matched = ProfileManager::match_profile(profiles_, game)) {

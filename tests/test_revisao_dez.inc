@@ -188,6 +188,17 @@ void test_perfil_por_exe_nao_mistura_jogos() {
     SF_CHECK(pp && pp->id == "peak", "perfil embutido ainda casa pelo nome do exe");
 }
 
+void test_copia_utf8_sem_cortar_caractere() {
+    // 3 caracteres japoneses de 3 bytes; num buffer de 6 bytes cabem 5: tem que parar em 3 bytes
+    const std::string jp = "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0";
+    char buf[6];
+    sf::ui_logic::copy_utf8_to_buf(buf, sizeof(buf), jp);
+    SF_CHECK(std::string(buf) == "\xE3\x82\xB2", "texto cortado não termina no meio de um caractere UTF-8");
+    char big[32];
+    sf::ui_logic::copy_utf8_to_buf(big, sizeof(big), jp);
+    SF_CHECK(std::string(big) == jp, "texto que cabe é copiado inteiro");
+}
+
 }  // namespace revisao_dez_detail
 
 void test_revisao_dez(const fs::path& tempRoot) {
@@ -197,4 +208,5 @@ void test_revisao_dez(const fs::path& tempRoot) {
     revisao_dez_detail::test_journal_parcial_e_sessao_ativa(tempRoot);
     revisao_dez_detail::test_patcher_nao_apaga_nem_escapa(tempRoot);
     revisao_dez_detail::test_perfil_por_exe_nao_mistura_jogos();
+    revisao_dez_detail::test_copia_utf8_sem_cortar_caractere();
 }

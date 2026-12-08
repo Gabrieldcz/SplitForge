@@ -248,6 +248,8 @@ private:
     StartupPayload     pendingStartup_;
     std::thread        artFetchThread_;
     std::atomic<bool>  artFetchReady_{false};
+    std::atomic<bool>  artFetchRunning_{false};  // A thread de capas ainda está baixando
+    bool               artFetchAgain_ = false;    // Só na thread da UI: refazer a busca quando a atual terminar
     std::unordered_map<std::string, GameArtPaths> pendingArtUpdates_;
     mutable std::mutex asyncMu_;
     std::string        startupStageText_ = "Inicializando SplitForge...";
@@ -272,6 +274,10 @@ private:
     std::thread           preflightThread_;
     bool                  preflightRunning_   = false;  // Só na thread da UI
     bool                  hasQueuedPreflight_ = false;  // Só na thread da UI
+    // Geração do preflight cujo resultado está em preflight_; diferente de preflightGen_ = ainda calculando
+    // para o jogo/ajuste atual. "Jogar" nesse meio tempo espera o resultado (launchAfterPreflight_).
+    uint64_t              preflightAppliedGen_  = 0;    // Só na thread da UI
+    bool                  launchAfterPreflight_ = false;  // Só na thread da UI
     PreflightRequest      queuedPreflight_;
 
     // Iniciar / Parar assíncrono
@@ -287,11 +293,11 @@ private:
 
     // Estado transitório da UI
     char        searchBuf_[128]{};
-    char        coldClientPathBuf_[512]{};
-    char        goldbergPathBuf_[512]{};
-    char        instanceRootBuf_[512]{};
-    char        launchArgsBuf_[512]{};
-    char        steamApiRelBuf_[260]{};
+    char        coldClientPathBuf_[1024]{};  // Caminhos em UTF-8: 3 bytes por caractere em japonês/chinês
+    char        goldbergPathBuf_[1024]{};
+    char        instanceRootBuf_[1024]{};
+    char        launchArgsBuf_[2048]{};
+    char        steamApiRelBuf_[1024]{};
     char        newPeerIpBuf_[64]{};
     char        inviteCodeBuf_[128]{};
     int         inviteOffsetChoice_ = 4;
@@ -327,6 +333,8 @@ private:
     std::array<uint16_t, 4>            prevQuickPadButtons_{};
     uint64_t                           lastQuickNavTick_             = 0;
     std::vector<std::filesystem::path> detectedRetroBatRoots_;
+    // Exes manuais removidos nesta execução: uma varredura que já estava rodando ainda os traria de volta
+    std::vector<std::string>           removedManualExesLower_;  // Só na thread da UI
     std::vector<std::filesystem::path> manualRetroBatRoots_;  // Escolhidas em "Escolher pasta"; sobrevivem às novas varreduras
     std::thread                        retrobatWorker_;
     std::atomic<bool>                  retrobatBusy_{false};

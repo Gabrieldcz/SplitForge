@@ -599,7 +599,8 @@ void SplitForgeApp::draw_preflight_and_telemetry() {
 
         ImGui::Spacing();
         // Telemetria técnica de hook/Photon recolhida por padrão para a UI de jogo continuar limpa!
-        if (ImGui::CollapsingHeader("Detalhes técnicos (hooks e Photon)")) {
+        // Durante a subida/encerramento a lista de cópias e a memória compartilhada mudam em outra thread
+        if (ImGui::CollapsingHeader("Detalhes técnicos (hooks e Photon)") && !busyOverlayActive_.load()) {
             const auto pStats = sessionMgr_.get_photon_stats();
             if (pStats.running) {
                 if (fonts_.small) ImGui::PushFont(fonts_.small);

@@ -124,6 +124,12 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
 }
 
 void SplitForgeApp::begin_async_art_fetch() {
+    // Cada AppID pode levar alguns segundos para baixar: esperar a busca anterior aqui (join) congelava a
+    // janela depois de cada nova varredura. Fica marcado e roda de novo quando ela terminar.
+    if (artFetchRunning_.load()) {
+        artFetchAgain_ = true;
+        return;
+    }
     struct MissingArtJob {
         std::string  gameId;
         uint32_t     steamAppId = 0;
@@ -144,6 +150,7 @@ void SplitForgeApp::begin_async_art_fetch() {
 
     if (artFetchThread_.joinable()) artFetchThread_.join();
     const fs::path cacheRoot = default_art_cache_dir();
+    artFetchRunning_.store(true);
     artFetchThread_ = std::thread([this, jobs = std::move(jobs), cacheRoot]() mutable {
         std::unordered_map<std::string, GameArtPaths> updated;
         for (auto& job : jobs) {
@@ -159,6 +166,7 @@ void SplitForgeApp::begin_async_art_fetch() {
             for (auto& [k, v] : updated) pendingArtUpdates_[k] = std::move(v);
             artFetchReady_.store(true);
         }
+        artFetchRunning_.store(false);
     });
 }
 
@@ -273,6 +281,8 @@ void SplitForgeApp::begin_async_preflight() {
     if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) {
         ++preflightGen_;  // Descarta resultado de um preflight ainda rodando para outro jogo
         preflight_ = PreflightReport{};
+        preflightAppliedGen_  = preflightGen_.load();
+        launchAfterPreflight_ = false;
         return;
     }
 
@@ -316,6 +326,12 @@ void SplitForgeApp::start_preflight_worker(PreflightRequest req) {
 void SplitForgeApp::begin_async_launch() {
     if (busyOverlayActive_.load() || sessionMgr_.is_running()) return;
     if (selectedGameIdx_ < 0 || selectedGameIdx_ >= static_cast<int>(games_.size())) return;
+    if (preflightAppliedGen_ != preflightGen_.load()) {
+        // O preflight do jogo/ajuste atual ainda não voltou: preflight_ ainda é o do jogo anterior (ou vazio).
+        // Inicia assim que ele chegar, se não tiver bloqueio.
+        launchAfterPreflight_ = true;
+        return;
+    }
     if (preflight_.hasBlockers()) {
         // Também cobre o atalho do controle no modo RetroBat: com bloqueio no preflight não inicia
         show_toast("Resolva os itens em vermelho antes de iniciar.", true, 5000);
@@ -424,6 +440,22 @@ void SplitForgeApp::poll_async_tasks() {
         }
         profiles_       = std::move(p.profiles);
         games_          = std::move(p.games);
+        if (!firstLoad) {
+            // A varredura filtrou com a cópia das configurações tirada quando começou: o que foi ocultado ou
+            // removido durante ela voltaria para a lista. Filtra de novo com o estado atual.
+            games_.erase(std::remove_if(games_.begin(), games_.end(),
+                                        [&](const GameEntry& g) {
+                                            if (std::find(settings_.hiddenGameIds.begin(), settings_.hiddenGameIds.end(),
+                                                          g.id) != settings_.hiddenGameIds.end()) {
+                                                return true;
+                                            }
+                                            if (g.source != GameSource::Manual || removedManualExesLower_.empty()) return false;
+                                            const std::string exeLow = to_lower_ascii(wide_to_utf8(g.executablePath.wstring()));
+                                            return std::find(removedManualExesLower_.begin(), removedManualExesLower_.end(),
+                                                             exeLow) != removedManualExesLower_.end();
+                                        }),
+                         games_.end());
+        }
         monitors_       = std::move(p.monitors);
         audioDevices_   = std::move(p.audioDevices);
         hidGamepads_     = std::move(p.hidGamepads);
@@ -496,7 +528,14 @@ void SplitForgeApp::poll_async_tasks() {
                     if (!games_[i].matchedProfileId.empty()) { pick = static_cast<int>(i); break; }
                 }
             }
-            select_game(pick);
+            if (!firstLoad && !prevSelectedId.empty() && games_[pick].id == prevSelectedId) {
+                // Mesmo jogo de antes: mantém o perfil em edição (inclusive o que ainda não foi salvo, como a
+                // porta do anfitrião vinda de um convite de rede) e só refaz a checagem.
+                selectedGameIdx_ = pick;
+                begin_async_preflight();
+            } else {
+                select_game(pick);
+            }
         } else {
             selectedGameIdx_ = -1;
         }
@@ -542,6 +581,10 @@ void SplitForgeApp::poll_async_tasks() {
             artByGameId_[gid] = std::move(art);
         }
     }
+    if (artFetchAgain_ && !artFetchRunning_.load() && !stopRequested_.load()) {
+        artFetchAgain_ = false;
+        begin_async_art_fetch();
+    }
 
     // 2. Aplica a checagem de preflight assíncrona concluída (só se ainda for a do pedido mais recente)
     if (preflightReady_.exchange(false)) {
@@ -552,7 +595,12 @@ void SplitForgeApp::poll_async_tasks() {
             std::lock_guard<std::mutex> lock(asyncMu_);
             if (preflightReadyGen_ == preflightGen_.load()) {
                 preflight_ = std::move(pendingPreflight_);
+                preflightAppliedGen_ = preflightReadyGen_;
             }
+        }
+        if (launchAfterPreflight_ && preflightAppliedGen_ == preflightGen_.load()) {
+            launchAfterPreflight_ = false;
+            begin_async_launch();  // Agora com o resultado do jogo/ajuste atual
         }
         if (hasQueuedPreflight_ && !stopRequested_.load()) {
             hasQueuedPreflight_ = false;
@@ -576,7 +624,11 @@ void SplitForgeApp::poll_async_tasks() {
         }
         busyOverlayActive_.store(false);
 
-        if (isLaunch) {
+        if (isLaunch && closing_ && sessionMgr_.is_running()) {
+            // A janela foi fechada enquanto as cópias abriam: o begin_close() não pôde encerrar naquela hora
+            // (a subida estava em andamento), então encerra agora em vez de deixar os jogos abertos.
+            begin_async_stop();
+        } else if (isLaunch) {
             if (ok) {
                 lastLaunchError_.clear();
                 sessionWasRunning_ = true;

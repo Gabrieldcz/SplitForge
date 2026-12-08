@@ -456,6 +456,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         app.render_frame();
 
         ImGui::Render();
+        if (!g_mainRenderTargetView) {
+            // ResizeBuffers/CreateRenderTargetView falharam (ex.: driver reiniciado no meio de um redimensionamento):
+            // desenhar com a RTV nula derrubaria o app. Tenta de novo e, se não der, cai na recriação do device.
+            create_render_target();
+            if (!g_mainRenderTargetView) return DXGI_ERROR_DEVICE_RESET;
+        }
         const float clearColor[4] = {0.067f, 0.075f, 0.090f, 1.0f};
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clearColor);

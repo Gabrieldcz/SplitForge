@@ -173,4 +173,17 @@ inline std::string friendly_error_text(const std::string& raw) {
     return msg + ".";
 }
 
+// Copia para um buffer de texto do ImGui; se precisar cortar, recua até o início de um caractere UTF-8:
+// cortar no meio de um caractere de 3 bytes (japonês, chinês) gerava texto inválido que depois era
+// gravado de volta no perfil.
+inline void copy_utf8_to_buf(char* dst, size_t dstSize, const std::string& src) {
+    if (!dst || dstSize == 0) return;
+    size_t n = std::min(src.size(), dstSize - 1);
+    if (n < src.size()) {
+        while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0u) == 0x80u) --n;
+    }
+    for (size_t i = 0; i < n; ++i) dst[i] = src[i];
+    dst[n] = '\0';
+}
+
 }  // namespace sf::ui_logic

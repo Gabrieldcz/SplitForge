@@ -80,6 +80,7 @@ void SplitForgeApp::handle_retrobat_gamepad_nav() {
         for (int i = 0; i < playerCount_; ++i) playerSlots_[i].monitorIndex = primaryMonitorIdx_;
         if (layoutPreset_ == LayoutPreset::Custom) layoutPreset_ = LayoutPreset::TwoHorizontal;
         recompute_slot_rects();
+        begin_async_preflight();  // Os bloqueios dependem da quantidade de jogadores
     } else if (quickFocusRow_ == 1 && (goLeft || goRight)) {
         cycle_quick_layout(goRight ? 1 : -1);
     } else if (quickFocusRow_ == 2 && (goLeft || goRight)) {
@@ -199,11 +200,13 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
             playerCount_ = (playerCount_ <= 2) ? quickMaxP : (playerCount_ - 1);
             for (int i = 0; i < playerCount_; ++i) playerSlots_[i].monitorIndex = primaryMonitorIdx_;
             recompute_slot_rects();
+            begin_async_preflight();
         },
         [&]() {
             playerCount_ = (playerCount_ >= quickMaxP) ? 2 : (playerCount_ + 1);
             for (int i = 0; i < playerCount_; ++i) playerSlots_[i].monitorIndex = primaryMonitorIdx_;
             recompute_slot_rects();
+            begin_async_preflight();
         });
 
     ImGui::Spacing();

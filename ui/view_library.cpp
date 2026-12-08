@@ -38,6 +38,12 @@ void SplitForgeApp::draw_sidebar() {
         const fs::path exe = browse_exe_dialog();
         if (!exe.empty()) {
             settings_.manualExecutables.push_back(exe);
+            {
+                const std::string exeLow = to_lower_ascii(wide_to_utf8(exe.wstring()));
+                removedManualExesLower_.erase(
+                    std::remove(removedManualExesLower_.begin(), removedManualExesLower_.end(), exeLow),
+                    removedManualExesLower_.end());
+            }
             library_.save_settings(settingsPath_, settings_);
             begin_async_startup(true);
             show_toast("Adicionado: " + wide_to_utf8(exe.filename().wstring()), false, 4500);
@@ -161,6 +167,7 @@ void SplitForgeApp::draw_sidebar() {
                                return to_lower_ascii(wide_to_utf8(p.wstring())) == rmExeLow;
                            }),
             settings_.manualExecutables.end());
+        removedManualExesLower_.push_back(rmExeLow);
         library_.save_settings(settingsPath_, settings_);
         remove_game_at(removeManualIdx);
         show_toast("Removido: " + rmName, false, 4500);
@@ -338,6 +345,9 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
             ImGui::SetTooltip("Resolva os itens em vermelho logo abaixo antes de iniciar.");
         }
     } else {
+        // Enquanto a sessão está subindo ou encerrando numa thread, a lista de cópias muda por baixo:
+        // os botões que mexem nas janelas ficam desligados até terminar.
+        ImGui::BeginDisabled(busyOverlayActive_.load());
         const bool kbmFree = sessionMgr_.is_kbm_unlocked();
         if (kbmFree) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
@@ -375,6 +385,7 @@ void SplitForgeApp::draw_action_strip(const GameEntry& /*game*/) {
             begin_async_stop();
         }
         ImGui::PopStyleColor(3);
+        ImGui::EndDisabled();
     }
 
     // Seletor segmentado limpo de quantidade de jogadores (1P..6P em 1 monitor, mais até 12P com vários monitores)
