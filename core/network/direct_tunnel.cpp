@@ -51,6 +51,11 @@ constexpr size_t   kTcpChunkSize       = 1024;
 constexpr uint32_t kTcpMaxWindow       = 32;
 constexpr uint64_t kTcpRetransmitMs    = 75;
 constexpr int      kTcpMaxRetries      = 40;
+// Teto do que fica esperando o app local ler; acima disso paramos de confirmar dados novos e o outro
+// lado espera (controle de fluxo), em vez de a memória crescer sem limite.
+constexpr size_t   kTcpMaxLocalTxBuf   = 4u * 1024u * 1024u;
+// Tempo máximo para o connect() local completar antes de recusar o stream.
+constexpr uint64_t kTcpConnectTimeoutMs = 10000;
 constexpr size_t   kMaxStreamsPerPeer  = 64;
 constexpr size_t   kMaxUdpRepliesPerPeer = 64;
 constexpr uint64_t kUdpReplyIdleMs     = 15000;
@@ -1030,17 +1035,7 @@ struct DirectTunnel::Impl {
                 st.reorderBuf.size() < 128u && st.reorderBuf.find(seq) == st.reorderBuf.end()) {
                 st.reorderBuf[seq].assign(plain.begin() + 8, plain.end());
             }
-            while (true) {
-                auto rit = st.reorderBuf.find(st.nextRecvSeq);
-                if (rit == st.reorderBuf.end()) break;
-                st.localTxBuf.insert(st.localTxBuf.end(), rit->second.begin(), rit->second.end());
-                {
-                    std::lock_guard<std::mutex> lk(statusMu);
-                    status.tcpBytesRelayed += rit->second.size();
-                }
-                st.reorderBuf.erase(rit);
-                ++st.nextRecvSeq;
-            }
+            drain_reorder(st);
             send_tcp_ack(st.peerSlot, sid, st.nextRecvSeq);
             return;
         }
@@ -1427,15 +1422,33 @@ struct DirectTunnel::Impl {
         }
     }
 
+    // Passa para o buffer local os blocos já em ordem, até o teto; o resto espera no reorderBuf.
+    void drain_reorder(TcpStream& st) {
+        while (st.localTxBuf.size() < kTcpMaxLocalTxBuf) {
+            auto rit = st.reorderBuf.find(st.nextRecvSeq);
+            if (rit == st.reorderBuf.end()) break;
+            st.localTxBuf.insert(st.localTxBuf.end(), rit->second.begin(), rit->second.end());
+            {
+                std::lock_guard<std::mutex> lk(statusMu);
+                status.tcpBytesRelayed += rit->second.size();
+            }
+            st.reorderBuf.erase(rit);
+            ++st.nextRecvSeq;
+        }
+    }
+
     // I/O dos streams TCP ativos (comum a Host e Guest)
-    void pump_streams(fd_set& rfds, fd_set& wfds, uint64_t tickMs) {
+    void pump_streams(fd_set& rfds, fd_set& wfds, fd_set& efds, uint64_t tickMs) {
         for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
             auto& st = it->second;
             bool drop = false;
-            if (st.sock != INVALID_SOCKET && st.localConnecting && FD_ISSET(st.sock, &wfds)) {
+            // No Windows, um connect() não bloqueante que falha só aparece no conjunto de exceções.
+            if (st.sock != INVALID_SOCKET && st.localConnecting &&
+                (FD_ISSET(st.sock, &wfds) || FD_ISSET(st.sock, &efds))) {
                 int err = 0;
                 int errLen = sizeof(err);
                 getsockopt(st.sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
+                if (err == 0 && FD_ISSET(st.sock, &efds)) err = WSAECONNREFUSED;
                 st.localConnecting = false;
                 send_open_ack(st.peerSlot, st.streamId, err == 0);
                 if (err != 0) drop = true;
@@ -1445,8 +1458,14 @@ struct DirectTunnel::Impl {
                     const int wn = send(st.sock, reinterpret_cast<const char*>(st.localTxBuf.data()),
                                         static_cast<int>(st.localTxBuf.size()), 0);
                     if (wn > 0) {
+                        const bool wasFull = st.localTxBuf.size() >= kTcpMaxLocalTxBuf;
                         st.localTxBuf.erase(st.localTxBuf.begin(), st.localTxBuf.begin() + wn);
                         st.lastActivityMs = tickMs;
+                        if (wasFull && !st.reorderBuf.empty()) {
+                            const uint32_t before = st.nextRecvSeq;
+                            drain_reorder(st);
+                            if (st.nextRecvSeq != before) send_tcp_ack(st.peerSlot, st.streamId, st.nextRecvSeq);
+                        }
                     } else if (wn < 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
                         drop = true;
                     }
@@ -1492,6 +1511,10 @@ struct DirectTunnel::Impl {
         for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
             auto& st = it->second;
             bool dead = false;
+            if (st.localConnecting && tickMs - st.lastActivityMs > kTcpConnectTimeoutMs) {
+                send_open_ack(st.peerSlot, st.streamId, false);
+                dead = true;
+            }
             for (auto& [seq, pc] : st.inFlight) {
                 if (tickMs - pc.lastSentMs >= kTcpRetransmitMs) {
                     pc.lastSentMs = tickMs;
@@ -1512,15 +1535,31 @@ struct DirectTunnel::Impl {
         }
     }
 
+    // Uma exceção sem catch na thread do túnel chamaria std::terminate e fecharia o SplitForge inteiro.
     void run_loop(const std::atomic<bool>& stopFlag) {
+        while (!stopFlag.load()) {
+            try {
+                run_loop_body(stopFlag);
+                return;
+            } catch (const std::exception& e) {
+                Logger::instance().error("DirectNet", std::string("Erro inesperado na thread do túnel: ") + e.what());
+            } catch (...) {
+                Logger::instance().error("DirectNet", "Erro inesperado na thread do túnel");
+            }
+            Sleep(50);
+        }
+    }
+
+    void run_loop_body(const std::atomic<bool>& stopFlag) {
         while (!stopFlag.load()) {
             const uint64_t nowMs = GetTickCount64();
             drain_commands(nowMs);
             periodic(nowMs);
 
-            fd_set rfds, wfds;
+            fd_set rfds, wfds, efds;
             FD_ZERO(&rfds);
             FD_ZERO(&wfds);
+            FD_ZERO(&efds);
             if (udp6     != INVALID_SOCKET) FD_SET(udp6,     &rfds);
             if (udp4     != INVALID_SOCKET) FD_SET(udp4,     &rfds);
             if (ctrlSock != INVALID_SOCKET) FD_SET(ctrlSock, &rfds);
@@ -1534,6 +1573,7 @@ struct DirectTunnel::Impl {
                 if (st.sock == INVALID_SOCKET) continue;
                 if (st.localConnecting) {
                     FD_SET(st.sock, &wfds);
+                    FD_SET(st.sock, &efds);
                 } else {
                     if (!st.localReadEof && st.remoteReady && (st.nextSendSeq - st.ackedSeq) < kTcpMaxWindow) {
                         FD_SET(st.sock, &rfds);
@@ -1546,7 +1586,7 @@ struct DirectTunnel::Impl {
             timeval tv{};
             tv.tv_sec  = static_cast<long>(waitMs / 1000);
             tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
-            const int ready = select(0, &rfds, &wfds, nullptr, &tv);
+            const int ready = select(0, &rfds, &wfds, &efds, &tv);
             const uint64_t tickMs = GetTickCount64();
 
             if (ready > 0) {
@@ -1579,7 +1619,7 @@ struct DirectTunnel::Impl {
                 }
 
                 accept_forwarders(rfds, tickMs);
-                pump_streams(rfds, wfds, tickMs);
+                pump_streams(rfds, wfds, efds, tickMs);
             }
 
             retransmit_streams(tickMs);
