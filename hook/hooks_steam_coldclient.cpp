@@ -79,7 +79,9 @@ LSTATUS write_reg_sz_w(LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData, const wc
 }
 
 LSTATUS write_reg_sz_a(LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData, const wchar_t* wstr) {
-    const std::string s = sf::wide_to_utf8(wstr ? wstr : L"");
+    // APIs *A devolvem texto na página de código ANSI: em UTF-8, um caminho com acento (C:\Users\João)
+    // era lido errado pelo LoadLibraryA do steam_api e o emulador não subia.
+    const std::string s = logic::wide_to_acp(wstr ? wstr : L"");
     const DWORD bytes = static_cast<DWORD>(s.size() + 1);
     if (lpType) *lpType = REG_SZ;
     if (!lpData) {
@@ -261,9 +263,12 @@ bool build_isolated_hkcu_subkey(HKEY hParent, std::wstring_view rawSubkey, std::
 }
 
 bool wants_reg_write_access(REGSAM sam) {
+    // Só os bits que realmente dão escrita. KEY_WRITE e KEY_ALL_ACCESS não entram como máscara: o primeiro
+    // inclui READ_CONTROL e o segundo KEY_QUERY_VALUE, que também estão no KEY_READ, e aí qualquer abertura
+    // só para leitura contava como escrita (o jogador nunca herdava os padrões do HKCU do host).
     constexpr REGSAM kWriteMask =
-        KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_WRITE | KEY_ALL_ACCESS | DELETE | WRITE_DAC | WRITE_OWNER |
-        GENERIC_WRITE | GENERIC_ALL;
+        KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK | DELETE | WRITE_DAC | WRITE_OWNER |
+        GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED;
     return (sam & kWriteMask) != 0;
 }
 
