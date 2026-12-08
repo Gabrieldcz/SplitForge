@@ -161,6 +161,33 @@ void test_patcher_nao_apaga_nem_escapa(const fs::path& tempRoot) {
              "perfil com ..\\.. no alvo é recusado e não grava fora da pasta do jogador");
 }
 
+void test_perfil_por_exe_nao_mistura_jogos() {
+    sf::GameProfile salvoA;
+    salvoA.id             = "custom_jogo_a";
+    salvoA.executableName = "Game.exe";
+    sf::GameProfile embutido;
+    embutido.id             = "peak";
+    embutido.executableName = "PEAK.exe";
+    const std::vector<sf::GameProfile> perfis{salvoA, embutido};
+
+    sf::GameEntry a;
+    a.id             = "custom_jogo_a";
+    a.executablePath = L"C:/Jogos/A/Game.exe";
+    sf::GameEntry b;
+    b.id             = "custom_jogo_b";
+    b.executablePath = L"C:/Jogos/B/Game.exe";
+    sf::GameEntry peak;
+    peak.id             = "custom_peak";
+    peak.executablePath = L"D:/PEAK/PEAK.exe";
+
+    const auto* pa = sf::ProfileManager::match_profile(perfis, a);
+    SF_CHECK(pa && pa->id == "custom_jogo_a", "perfil salvo do jogo A continua valendo para A");
+    SF_CHECK(sf::ProfileManager::match_profile(perfis, b) == nullptr,
+             "jogo B com o mesmo Game.exe não herda o perfil salvo do jogo A");
+    const auto* pp = sf::ProfileManager::match_profile(perfis, peak);
+    SF_CHECK(pp && pp->id == "peak", "perfil embutido ainda casa pelo nome do exe");
+}
+
 }  // namespace revisao_dez_detail
 
 void test_revisao_dez(const fs::path& tempRoot) {
@@ -169,4 +196,5 @@ void test_revisao_dez(const fs::path& tempRoot) {
     revisao_dez_detail::test_replace_api_nao_toca_instalacao(tempRoot);
     revisao_dez_detail::test_journal_parcial_e_sessao_ativa(tempRoot);
     revisao_dez_detail::test_patcher_nao_apaga_nem_escapa(tempRoot);
+    revisao_dez_detail::test_perfil_por_exe_nao_mistura_jogos();
 }

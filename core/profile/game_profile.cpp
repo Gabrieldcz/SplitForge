@@ -436,6 +436,12 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
 }
 
 const GameProfile* ProfileManager::match_profile(const std::vector<GameProfile>& profiles, const GameEntry& game) {
+    // O perfil salvo para este jogo (id = id do jogo) sempre vence
+    if (!game.id.empty()) {
+        for (const auto& p : profiles) {
+            if (p.id == game.id) return &p;
+        }
+    }
     if (game.steamAppId != 0) {
         for (const auto& p : profiles) {
             if (p.steamAppId == game.steamAppId && p.id != "generic_template") return &p;
@@ -444,6 +450,11 @@ const GameProfile* ProfileManager::match_profile(const std::vector<GameProfile>&
     const std::string exeLower = to_lower_ascii(wide_to_utf8(game.executablePath.filename().wstring()));
     if (!exeLower.empty()) {
         for (const auto& p : profiles) {
+            // Perfis que o usuário salvou para OUTRO jogo (id custom_/steam_) não valem só pelo nome do exe:
+            // dois jogos RPG Maker com Game.exe dividiriam argumentos, patches, pasta da cópia e saves.
+            const bool savedForAnotherGame =
+                (p.id.rfind("custom_", 0) == 0 || p.id.rfind("steam_", 0) == 0) && p.id != game.id;
+            if (savedForAnotherGame) continue;
             if (!p.executableName.empty() && to_lower_ascii(p.executableName) == exeLower) {
                 return &p;
             }
