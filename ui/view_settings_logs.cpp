@@ -41,21 +41,21 @@ void SplitForgeApp::draw_settings_view() {
         if (settings_.uiScalePercent == kScaleVals[i]) { curScaleIdx = i; break; }
     }
     ImGui::SetNextItemWidth(s(380.0f));
-    if (ImGui::Combo("Tamanho da interface", &curScaleIdx, kScaleLabels, 6)) {
+    if (ui::Combo("Tamanho da interface", &curScaleIdx, kScaleLabels, 6)) {
         settings_.uiScalePercent = kScaleVals[curScaleIdx];
         dirty = true;
         uiScaleChangeRequested_ = true;  // main.cpp reconstrói fontes e escala antes do próximo quadro
         show_toast("Tamanho da interface aplicado.", false, 3500);
     }
 
-    if (ImGui::Checkbox("Abrir todos os jogos ao mesmo tempo (preparação em paralelo)", &settings_.simultaneousLaunch)) {
+    if (ui::Toggle("Abrir todos os jogos ao mesmo tempo (preparação em paralelo)", &settings_.simultaneousLaunch)) {
         dirty = true;
     }
-    if (ImGui::Checkbox("Modo econômico (PC fraco: 0% de GPU parado ou minimizado e no máximo 16 MB de memória de vídeo)",
+    if (ui::Toggle("Modo econômico (PC fraco: 0% de GPU parado ou minimizado e no máximo 16 MB de memória de vídeo)",
                         &settings_.lowPowerMode)) {
         dirty = true;
     }
-    if (ImGui::Checkbox("Detectar jogos externos automaticamente (Epic, GOG, Ubisoft, Xbox e downloads fora da Steam)",
+    if (ui::Toggle("Detectar jogos externos automaticamente (Epic, GOG, Ubisoft, Xbox e downloads fora da Steam)",
                         &settings_.autoScanExternalGames)) {
         library_.save_settings(settingsPath_, settings_);
         begin_async_startup(true);
@@ -144,7 +144,7 @@ void SplitForgeApp::draw_settings_view() {
     }
 
     ImGui::Spacing();
-    if (ImGui::Checkbox("Guardar os saves e configurações de cada jogador ao encerrar", &settings_.keepPlayerSaves)) {
+    if (ui::Toggle("Guardar os saves e configurações de cada jogador ao encerrar", &settings_.keepPlayerSaves)) {
         dirty = true;
     }
 
@@ -294,16 +294,20 @@ void SplitForgeApp::draw_logs_view() {
         Logger::instance().clear_memory();
     }
     ImGui::SameLine(0.0f, s(16.0f));
-    ImGui::Checkbox("Rolar sozinho", &logAutoScroll_);
+    ui::Toggle("Rolar sozinho", &logAutoScroll_);
     ImGui::SameLine(0.0f, s(16.0f));
     static const char* kLogLevelLabels[] = {"Tudo (depuração)", "Informações e acima", "Avisos e erros", "Somente erros"};
     ImGui::SetNextItemWidth(s(170.0f));
-    ImGui::Combo("##log_min_level", &logMinLevel_, kLogLevelLabels, IM_ARRAYSIZE(kLogLevelLabels));
+    ui::Combo("##log_min_level", &logMinLevel_, kLogLevelLabels, IM_ARRAYSIZE(kLogLevelLabels));
     logMinLevel_ = std::clamp(logMinLevel_, 0, 3);
 
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.062f, 0.075f, 1.0f));
-    ImGui::BeginChild("LogScrollRegion", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::vec(0x0E0F13));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(12.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(s(8.0f), s(4.0f)));
+    ImGui::BeginChild("LogScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleVar(2);
     const auto entries = Logger::instance().snapshot();
     for (const auto& e : entries) {
         if (static_cast<int>(e.level) < logMinLevel_) continue;

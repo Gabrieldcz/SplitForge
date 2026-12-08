@@ -101,6 +101,14 @@ public:
     uint64_t close_wait_ms() const { return closeWaitMs_; }
     void render_frame();
 
+    // Modo de captura de telas (desenvolvimento, SPLITFORGE_CAPTURE_DIR): pronto depois da varredura inicial;
+    // capture_select troca para a tela de índice "step" e devolve o nome dela (nullptr quando acabaram).
+    bool        capture_ready() const { return startupComplete_.load(); }
+
+    // Barra de título própria: o ponto (em pixels do cliente) é área de arrastar a janela? Usado no WM_NCHITTEST.
+    bool is_caption_at(int x, int y) const;
+    const char* capture_select(int step);
+
 private:
     struct StartupPayload {
         AppSettings                    settings;
@@ -141,6 +149,8 @@ private:
     void recompute_slot_rects();
 
     // Telas de renderização
+    void draw_title_bar(bool showNav);
+    void draw_toast();
     void draw_splash_loading_screen();
     void draw_retrobat_quick_launch();
     void handle_retrobat_gamepad_nav();
@@ -170,6 +180,11 @@ private:
     std::filesystem::path browse_folder_dialog(const wchar_t* title);
 
     float s(float px) const { return px * uiScale_; }
+
+    // Barra de título desenhada pelo app: altura e retângulos clicáveis do último quadro (o resto arrasta a janela)
+    struct HotRect { float x0, y0, x1, y1; };
+    float                titleBarH_ = 0.0f;
+    std::vector<HotRect> titleHotRects_;
 
     HWND           hostHwnd_  = nullptr;
     ID3D11Device*  d3dDevice_ = nullptr;

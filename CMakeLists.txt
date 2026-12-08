@@ -204,6 +204,7 @@ add_executable(SplitForge WIN32
     ui/view_settings_logs.cpp
     ui/view_retrobat.cpp
     ui/texture_manager.cpp
+    ui/ui_widgets.cpp
     ui/splitforge.rc
 )
 target_include_directories(SplitForge PRIVATE

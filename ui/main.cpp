@@ -5,6 +5,8 @@
 #include "shared/utf8_util.hpp"
 #include "ui/app_ui.hpp"
 #include "ui/ui_logic.hpp"
+#include "ui/ui_theme.hpp"
+#include "ui/ui_widgets.hpp"
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -13,10 +15,13 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <shellapi.h>
+#include <wincodec.h>
 #include <windows.h>
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <vector>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -92,6 +97,66 @@ void cleanup_device_d3d() {
     if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
 }
 
+// Modo de captura (desenvolvimento): copia o back buffer para a CPU e grava um PNG com o WIC.
+// Serve para conferir o visual de cada tela sem a janela aparecer no monitor.
+bool save_backbuffer_png(const std::wstring& path) {
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&bb))) || !bb) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    bb->GetDesc(&desc);
+    desc.Usage          = D3D11_USAGE_STAGING;
+    desc.BindFlags      = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags      = 0;
+    ID3D11Texture2D* staging = nullptr;
+    const bool okTex = SUCCEEDED(g_pd3dDevice->CreateTexture2D(&desc, nullptr, &staging)) && staging;
+    if (okTex) g_pd3dDeviceContext->CopyResource(staging, bb);
+    bb->Release();
+    if (!okTex) return false;
+
+    std::vector<uint8_t> bgra(static_cast<size_t>(desc.Width) * desc.Height * 4);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(g_pd3dDeviceContext->Map(staging, 0, D3D11_MAP_READ, 0, &map))) {
+        staging->Release();
+        return false;
+    }
+    for (UINT y = 0; y < desc.Height; ++y) {
+        const uint8_t* src = static_cast<const uint8_t*>(map.pData) + static_cast<size_t>(y) * map.RowPitch;
+        uint8_t* dst = bgra.data() + static_cast<size_t>(y) * desc.Width * 4;
+        for (UINT x = 0; x < desc.Width; ++x) {
+            dst[x * 4 + 0] = src[x * 4 + 2];
+            dst[x * 4 + 1] = src[x * 4 + 1];
+            dst[x * 4 + 2] = src[x * 4 + 0];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    g_pd3dDeviceContext->Unmap(staging, 0);
+    staging->Release();
+
+    bool ok = false;
+    IWICImagingFactory* fac = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapEncoder* enc = nullptr;
+    IWICBitmapFrameEncode* frame = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac))) &&
+        SUCCEEDED(fac->CreateStream(&stream)) &&
+        SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
+        SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+        SUCCEEDED(frame->SetSize(desc.Width, desc.Height))) {
+        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+        ok = SUCCEEDED(frame->SetPixelFormat(&fmt)) &&
+             SUCCEEDED(frame->WritePixels(desc.Height, desc.Width * 4, static_cast<UINT>(bgra.size()), bgra.data())) &&
+             SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
+    }
+    if (frame) frame->Release();
+    if (enc) enc->Release();
+    if (stream) stream->Release();
+    if (fac) fac->Release();
+    return ok;
+}
+
 // Devolve ao Windows na hora a memória de staging da GPU e as páginas de RAM sem uso quando o SplitForge é minimizado (PCs fracos!)
 void trim_gpu_and_ram_memory() {
     if (g_pd3dDeviceContext) {
@@ -108,59 +173,76 @@ void trim_gpu_and_ram_memory() {
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 }
 
-// Tema de launcher desktop sóbrio e autêntico (grafite neutro do Steam Desktop + Playnite + GOG Galaxy + cobre forjado)
+// Tema SplitForge 2: grafite em camadas, uma cor de destaque (cobre da marca), cantos arredondados e bordas finas.
+// As cores vêm de ui_theme.hpp, as mesmas usadas pelos componentes desenhados à mão.
 void apply_launcher_theme() {
+    namespace th = sf::theme;
     ImGui::StyleColorsDark();
     ImGuiStyle& st        = ImGui::GetStyle();
     st.WindowRounding     = 0.0f;
-    st.ChildRounding      = 6.0f;
-    st.FrameRounding      = 5.0f;
-    st.PopupRounding      = 6.0f;
-    st.GrabRounding       = 4.0f;
-    st.TabRounding        = 4.0f;
-    st.ScrollbarRounding  = 6.0f;
+    st.ChildRounding      = 12.0f;
+    st.FrameRounding      = 8.0f;
+    st.PopupRounding      = 10.0f;
+    st.GrabRounding       = 6.0f;
+    st.TabRounding        = 6.0f;
+    st.ScrollbarRounding  = 8.0f;
     st.ScrollbarSize      = 10.0f;
     st.WindowBorderSize   = 0.0f;
     st.ChildBorderSize    = 1.0f;
     st.FrameBorderSize    = 1.0f;
     st.PopupBorderSize    = 1.0f;
     st.WindowPadding      = ImVec2(0.0f, 0.0f);
-    st.FramePadding       = ImVec2(11.0f, 7.0f);
-    st.ItemSpacing        = ImVec2(9.0f, 9.0f);
-    st.IndentSpacing      = 16.0f;
+    st.FramePadding       = ImVec2(12.0f, 8.0f);
+    st.ItemSpacing        = ImVec2(10.0f, 10.0f);
+    st.ItemInnerSpacing   = ImVec2(8.0f, 6.0f);
+    st.IndentSpacing      = 18.0f;
+    st.SeparatorTextBorderSize = 1.0f;
+    st.SelectableTextAlign = ImVec2(0.0f, 0.5f);
 
     auto& c = st.Colors;
-    c[ImGuiCol_Text]                 = ImVec4(0.922f, 0.933f, 0.949f, 1.00f);  // #EBEEF2
-    c[ImGuiCol_TextDisabled]         = ImVec4(0.553f, 0.588f, 0.647f, 1.00f);  // #8D96A5
-    c[ImGuiCol_WindowBg]             = ImVec4(0.067f, 0.075f, 0.090f, 1.00f);  // #111317
-    c[ImGuiCol_ChildBg]              = ImVec4(0.094f, 0.106f, 0.129f, 1.00f);  // #181B21
-    c[ImGuiCol_PopupBg]              = ImVec4(0.114f, 0.129f, 0.157f, 0.98f);  // #1D2128
-    c[ImGuiCol_Border]               = ImVec4(0.173f, 0.196f, 0.239f, 0.90f);  // #2C323D
-    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-    c[ImGuiCol_FrameBg]              = ImVec4(0.125f, 0.141f, 0.173f, 1.00f);  // #20242C
-    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.161f, 0.184f, 0.224f, 1.00f);
-    c[ImGuiCol_FrameBgActive]        = ImVec4(0.192f, 0.220f, 0.267f, 1.00f);
-    c[ImGuiCol_CheckMark]            = ImVec4(0.894f, 0.482f, 0.180f, 1.00f);  // Cobre forjado #E47B2E
-    c[ImGuiCol_SliderGrab]           = ImVec4(0.894f, 0.482f, 0.180f, 0.90f);
-    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.945f, 0.561f, 0.263f, 1.00f);
-    c[ImGuiCol_Button]               = ImVec4(0.149f, 0.169f, 0.208f, 1.00f);  // Grafite neutro
-    c[ImGuiCol_ButtonHovered]        = ImVec4(0.200f, 0.227f, 0.278f, 1.00f);
-    c[ImGuiCol_ButtonActive]         = ImVec4(0.239f, 0.271f, 0.329f, 1.00f);
-    c[ImGuiCol_Header]               = ImVec4(0.169f, 0.196f, 0.243f, 1.00f);
-    c[ImGuiCol_HeaderHovered]        = ImVec4(0.212f, 0.243f, 0.298f, 1.00f);
-    c[ImGuiCol_HeaderActive]         = ImVec4(0.251f, 0.286f, 0.353f, 1.00f);
-    c[ImGuiCol_Separator]            = ImVec4(0.169f, 0.192f, 0.235f, 1.00f);
-    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.067f, 0.075f, 0.090f, 0.40f);
-    c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.22f, 0.25f, 0.30f, 0.85f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.30f, 0.34f, 0.41f, 0.95f);
-    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.894f, 0.482f, 0.180f, 0.90f);
-    c[ImGuiCol_TableHeaderBg]        = ImVec4(0.118f, 0.133f, 0.165f, 1.00f);
-    c[ImGuiCol_TableRowBgAlt]        = ImVec4(0.082f, 0.094f, 0.114f, 0.55f);
+    c[ImGuiCol_Text]                 = th::vec(th::kText);
+    c[ImGuiCol_TextDisabled]         = th::vec(th::kText2);
+    c[ImGuiCol_WindowBg]             = th::vec(th::kBg0);
+    c[ImGuiCol_ChildBg]              = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);  // painéis transparentes; cartões definem a própria cor
+    c[ImGuiCol_PopupBg]              = th::vec(0x17191F, 0.99f);
+    c[ImGuiCol_Border]               = th::vec(th::kBorder);
+    c[ImGuiCol_BorderShadow]         = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_FrameBg]              = th::vec(th::kSurface2);
+    c[ImGuiCol_FrameBgHovered]       = th::vec(0x20232B);
+    c[ImGuiCol_FrameBgActive]        = th::vec(th::kSurface3);
+    c[ImGuiCol_CheckMark]            = th::vec(th::kAccent);
+    c[ImGuiCol_SliderGrab]           = th::vec(th::kAccent, 0.9f);
+    c[ImGuiCol_SliderGrabActive]     = th::vec(th::kAccentHover);
+    c[ImGuiCol_Button]               = th::vec(th::kSurface2);
+    c[ImGuiCol_ButtonHovered]        = th::vec(th::kSurface3);
+    c[ImGuiCol_ButtonActive]         = th::vec(0x2B2F38);
+    c[ImGuiCol_Header]               = th::vec(th::kSurface3);
+    c[ImGuiCol_HeaderHovered]        = th::vec(0x262A33);
+    c[ImGuiCol_HeaderActive]         = th::vec(0x2B2F38);
+    c[ImGuiCol_Separator]            = th::vec(th::kBorder);
+    c[ImGuiCol_SeparatorHovered]     = th::vec(th::kBorder2);
+    c[ImGuiCol_SeparatorActive]      = th::vec(th::kAccent);
+    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_ScrollbarGrab]        = th::vec(0x2A2E37, 0.9f);
+    c[ImGuiCol_ScrollbarGrabHovered] = th::vec(0x3A3F4A);
+    c[ImGuiCol_ScrollbarGrabActive]  = th::vec(th::kAccent, 0.9f);
+    c[ImGuiCol_TableHeaderBg]        = th::vec(th::kSurface2);
+    c[ImGuiCol_TableBorderStrong]    = th::vec(th::kBorder2);
+    c[ImGuiCol_TableBorderLight]     = th::vec(th::kBorder);
+    c[ImGuiCol_TableRowBg]           = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_TableRowBgAlt]        = th::vec(0xFFFFFF, 0.02f);
+    c[ImGuiCol_TextSelectedBg]       = th::vec(th::kAccent, 0.35f);
+    c[ImGuiCol_NavCursor]            = th::vec(th::kAccent, 0.8f);
+    c[ImGuiCol_ModalWindowDimBg]     = th::vec(0x000000, 0.55f);
+    c[ImGuiCol_Tab]                  = th::vec(th::kSurface);
+    c[ImGuiCol_TabHovered]           = th::vec(th::kSurface3);
+    c[ImGuiCol_TabSelected]          = th::vec(th::kSurface2);
 }
 
 // Monta o atlas de fontes e o estilo para a escala dada. Usada na abertura e quando o DPI ou a preferência de
-// tamanho mudam (o processo é Per-Monitor-V2: ao arrastar a janela para outro monitor, o DPI muda).
-// Deve ser chamada fora de NewFrame/Render; depois, o backend DX11 precisa recriar a textura das fontes.
+// tamanho mudam. Deve ser chamada fora de NewFrame/Render; depois, o backend DX11 precisa recriar a textura das fontes.
+// Texto em Segoe UI (Semibold nos títulos) com os ícones do próprio Windows (Segoe Fluent Icons no 11,
+// Segoe MDL2 Assets no 10) mesclados em cada tamanho.
 sf::UiFonts build_fonts_and_style(float uiScale) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
@@ -173,17 +255,46 @@ sf::UiFonts build_fonts_and_style(float uiScale) {
     static const ImWchar kPtBrGlyphRanges[] = {
         0x0020, 0x00FF,  // Latim Básico + Suplemento Latin-1 (acentos do PT-BR: á à â ã é ê í ó ô õ ú ç ...)
         0x2013, 0x2026,  // Travessão meia-risca/risca, aspas curvas, marcadores (•), reticências (…)
+        0x2190, 0x2193,  // Setas
         0,
     };
-    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.small   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", std::round(15.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
+
+    const wchar_t* iconFileW = L"C:\\Windows\\Fonts\\SegoeIcons.ttf";
+    const char*    iconFile  = "C:\\Windows\\Fonts\\SegoeIcons.ttf";
+    if (GetFileAttributesW(iconFileW) == INVALID_FILE_ATTRIBUTES) {
+        iconFileW = L"C:\\Windows\\Fonts\\segmdl2.ttf";
+        iconFile  = "C:\\Windows\\Fonts\\segmdl2.ttf";
     }
-    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeuib.ttf") != INVALID_FILE_ATTRIBUTES) {
-        fonts.bold    = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(17.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.heading = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(21.5f * uiScale), &fontCfg, kPtBrGlyphRanges);
-        fonts.title   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", std::round(30.0f * uiScale), &fontCfg, kPtBrGlyphRanges);
+    const bool haveIcons = GetFileAttributesW(iconFileW) != INVALID_FILE_ATTRIBUTES;
+
+    auto add_font = [&](const char* file, const wchar_t* fileW, float px) -> ImFont* {
+        if (GetFileAttributesW(fileW) == INVALID_FILE_ATTRIBUTES) return nullptr;
+        ImFont* f = io.Fonts->AddFontFromFileTTF(file, std::round(px * uiScale), &fontCfg, kPtBrGlyphRanges);
+        if (f && haveIcons) {
+            // Ícones um pouco menores que o texto e alinhados pela linha de base do texto
+            ImFontConfig ic{};
+            ic.MergeMode        = true;
+            ic.PixelSnapH       = true;
+            ic.OversampleH      = 2;
+            ic.OversampleV      = 1;
+            ic.GlyphMinAdvanceX = std::round(px * 0.95f * uiScale);
+            ic.GlyphOffset      = ImVec2(0.0f, std::round(px * 0.22f * uiScale));
+            io.Fonts->AddFontFromFileTTF(iconFile, std::round(px * 0.92f * uiScale), &ic, sf::theme::kIconRanges);
+        }
+        return f;
+    };
+
+    fonts.regular = add_font("C:\\Windows\\Fonts\\segoeui.ttf", L"C:\\Windows\\Fonts\\segoeui.ttf", 16.0f);
+    fonts.small   = add_font("C:\\Windows\\Fonts\\segoeui.ttf", L"C:\\Windows\\Fonts\\segoeui.ttf", 13.5f);
+    const char*    semi  = "C:\\Windows\\Fonts\\seguisb.ttf";
+    const wchar_t* semiW = L"C:\\Windows\\Fonts\\seguisb.ttf";
+    if (GetFileAttributesW(semiW) == INVALID_FILE_ATTRIBUTES) {
+        semi  = "C:\\Windows\\Fonts\\segoeuib.ttf";
+        semiW = L"C:\\Windows\\Fonts\\segoeuib.ttf";
     }
+    fonts.bold    = add_font(semi, semiW, 16.0f);
+    fonts.heading = add_font(semi, semiW, 20.0f);
+    fonts.title   = add_font(semi, semiW, 28.0f);
     if (io.Fonts->Fonts.empty()) {
         // Sem Segoe UI (Windows muito enxuto): usa a fonte embutida do ImGui para nunca ficar sem atlas
         ImFontConfig defCfg{};
@@ -194,6 +305,7 @@ sf::UiFonts build_fonts_and_style(float uiScale) {
     // Estilo sempre recalculado a partir do tema base, para a escala não acumular
     apply_launcher_theme();
     ImGui::GetStyle().ScaleAllSizes(uiScale);
+    sf::ui::SetScale(uiScale);
     return fonts;
 }
 
@@ -210,6 +322,37 @@ int monitor_work_width_for(HWND hwnd) {
 }
 
 LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Janela sem a barra de título do Windows: a área do cliente começa no topo da janela e o próprio app
+    // desenha a barra (marca, abas e botões). A moldura continua existindo (invisível nos lados e embaixo),
+    // então sombra, cantos arredondados do Windows 11, encaixe nas bordas e redimensionar seguem nativos.
+    if (msg == WM_NCCALCSIZE && wParam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+        const LONG topBefore = params->rgrc[0].top;
+        const LONG leftBefore = params->rgrc[0].left;
+        DefWindowProcW(hWnd, msg, wParam, lParam);
+        // Maximizada, a janela passa da tela pela espessura da moldura: desconta para o topo não ficar cortado
+        params->rgrc[0].top = topBefore + (IsZoomed(hWnd) ? (params->rgrc[0].left - leftBefore) : 0);
+        return 0;
+    }
+    if (msg == WM_NCHITTEST) {
+        const LRESULT hit = DefWindowProcW(hWnd, msg, wParam, lParam);
+        if (hit != HTCLIENT) return hit;  // bordas laterais e de baixo
+        POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        ScreenToClient(hWnd, &pt);
+        RECT rc{};
+        GetClientRect(hWnd, &rc);
+        // Borda de cima (não existe mais moldura ali): os primeiros pixels redimensionam
+        const UINT dpi = GetDpiForWindow(hWnd);
+        const int border = MulDiv(GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi), 1, 2);
+        if (!IsZoomed(hWnd) && pt.y < border) {
+            if (pt.x < border * 2) return HTTOPLEFT;
+            if (pt.x >= rc.right - border * 2) return HTTOPRIGHT;
+            return HTTOP;
+        }
+        if (g_app && g_app->is_caption_at(pt.x, pt.y)) return HTCAPTION;
+        return HTCLIENT;
+    }
+
     if (g_app) {
         switch (msg) {
             case WM_MOUSEMOVE:
@@ -366,7 +509,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     // Pincel de fundo escuro igual a #111317 para o Windows NUNCA piscar uma área cliente branca na inicialização!
-    HBRUSH darkBrush = CreateSolidBrush(RGB(17, 19, 23));
+    HBRUSH darkBrush = CreateSolidBrush(RGB(11, 12, 15));
     HICON  iconBig   = LoadIconW(hInstance, MAKEINTRESOURCEW(kAppIconResourceId));
     HICON  iconSmall = reinterpret_cast<HICON>(
         LoadImageW(hInstance, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
@@ -404,11 +547,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    // Barra de título escura do Windows 11 + cor de legenda escura combinando com #111317
+    // Moldura escura (menus do sistema e bordas) e contorno fino discreto do Windows 11; a barra de título
+    // é desenhada pelo próprio app (ver WM_NCCALCSIZE/WM_NCHITTEST no wnd_proc)
     BOOL darkMode = TRUE;
     DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
-    COLORREF captionCol = RGB(22, 25, 31);
-    DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &captionCol, sizeof(captionCol));
+    COLORREF borderCol = RGB(42, 45, 53);
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &borderCol, sizeof(borderCol));
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
     if (!create_device_d3d(hwnd)) {
         cleanup_device_d3d();
@@ -448,6 +593,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     g_app = &app;
     app.init(hwnd, g_pd3dDevice, fonts, uiScale, retrobatReq);
 
+    // Modo de captura (desenvolvimento): SPLITFORGE_CAPTURE_DIR=<pasta> desenha cada tela com a janela escondida,
+    // salva um PNG por tela e fecha. SPLITFORGE_CAPTURE_SIZE=LxA define o tamanho (padrão 1600x940).
+    std::wstring captureDir;
+    std::wstring capturePending;
+    int captureStep = -1, captureFrames = 0;
+    {
+        wchar_t buf[1024]{};
+        if (GetEnvironmentVariableW(L"SPLITFORGE_CAPTURE_DIR", buf, 1024) > 0) {
+            captureDir = buf;
+            int cw = 1600, ch = 940;
+            wchar_t sz[64]{};
+            if (GetEnvironmentVariableW(L"SPLITFORGE_CAPTURE_SIZE", sz, 64) > 0) swscanf_s(sz, L"%dx%d", &cw, &ch);
+            // Ajusta o tamanho da janela até a área do cliente ficar exatamente LxA
+            SetWindowPos(hwnd, nullptr, -20000, 0, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT cr{};
+            GetClientRect(hwnd, &cr);
+            SetWindowPos(hwnd, nullptr, -20000, 0, cw + (cw - cr.right), ch + (ch - cr.bottom), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     auto render_one_frame = [&](UINT syncInterval) -> HRESULT {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -462,16 +627,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             create_render_target();
             if (!g_mainRenderTargetView) return DXGI_ERROR_DEVICE_RESET;
         }
-        const float clearColor[4] = {0.067f, 0.075f, 0.090f, 1.0f};
+        const float clearColor[4] = {0.043f, 0.047f, 0.059f, 1.0f};
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clearColor);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        if (!capturePending.empty()) {
+            save_backbuffer_png(capturePending);
+            capturePending.clear();
+        }
         return g_pSwapChain->Present(syncInterval, 0);
     };
 
     // Apresenta o Frame #1 (tela de carregamento escura do SplitForge) ANTES de mostrar a janela -> ZERO flash branco!
     render_one_frame(0);
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    if (captureDir.empty()) ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
     if (retrobatReq.active) {
         SetForegroundWindow(hwnd);
@@ -498,6 +667,28 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             closeDeadline = GetTickCount64() + app.close_wait_ms();
         }
         if (closing && (app.close_ready() || GetTickCount64() >= closeDeadline)) break;
+
+        if (!captureDir.empty()) {
+            // Captura: sem economia de energia nem teste de janela encoberta; troca de tela a cada 40 quadros
+            if (g_resizeWidth != 0 && g_resizeHeight != 0) {
+                cleanup_render_target();
+                g_pSwapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+                g_resizeWidth = g_resizeHeight = 0;
+                create_render_target();
+            }
+            bool advance = false;
+            if (app.capture_ready() && ++captureFrames >= 40) {
+                // a tela atual já foi desenhada por 40 quadros: fotografa neste e passa para a próxima depois
+                captureFrames = 0;
+                const char* name = captureStep >= 0 ? app.capture_select(captureStep) : nullptr;
+                if (name) capturePending = captureDir + L"\\" + sf::utf8_to_wide(name) + L".png";
+                advance = true;
+            }
+            render_one_frame(0);
+            if (advance && !app.capture_select(++captureStep) && captureStep > 0) g_closeRequested = true;
+            Sleep(8);
+            continue;
+        }
 
         // GPU realmente dormindo em 0% quando minimizado ou totalmente encoberto (essencial em PCs fracos com 2-4 jogos rodando!)
         const bool isMinimized = (IsIconic(hwnd) != FALSE);

@@ -118,7 +118,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     const ImVec2 c1(c0.x + cardW, c0.y + cardH);
 
     dl->AddRectFilled(c0, c1, IM_COL32(22, 26, 34, 255), s(12.0f));
-    dl->AddRect(c0, c1, IM_COL32(228, 123, 46, 175), s(12.0f), 0, 2.0f);
+    dl->AddRect(c0, c1, IM_COL32(240, 118, 44, 175), s(12.0f), 0, 2.0f);
 
     // Banner hero no topo, dentro do card
     const float heroH = s(190.0f);
@@ -165,7 +165,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     const ImVec2 bp1(c1.x - s(20.0f), c0.y + s(18.0f) + pbSz.y + s(10.0f));
     const ImVec2 bp0(bp1.x - pbSz.x - s(20.0f), c0.y + s(18.0f));
     dl->AddRectFilled(bp0, bp1, IM_COL32(15, 18, 24, 215), s(6.0f));
-    dl->AddText(ImVec2(bp0.x + s(10.0f), bp0.y + s(5.0f)), IM_COL32(228, 123, 46, 255), padBadge);
+    dl->AddText(ImVec2(bp0.x + s(10.0f), bp0.y + s(5.0f)), IM_COL32(240, 118, 44, 255), padBadge);
     if (fonts_.small) ImGui::PopFont();
 
     // Linhas interativas amigáveis a gamepad
@@ -177,7 +177,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     auto draw_option_row = [&](int rowIdx, const char* label, const char* valueTxt, auto onLeft, auto onRight) {
         const bool focused = (quickFocusRow_ == rowIdx);
         ImGui::PushStyleColor(ImGuiCol_Button, focused ? ImVec4(0.20f, 0.24f, 0.32f, 1.0f) : ImVec4(0.13f, 0.15f, 0.20f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Border, focused ? ImVec4(0.894f, 0.482f, 0.180f, 1.0f) : ImVec4(0.22f, 0.25f, 0.31f, 0.8f));
+        ImGui::PushStyleColor(ImGuiCol_Border, focused ? theme::vec(theme::kAccent) : ImVec4(0.22f, 0.25f, 0.31f, 0.8f));
         char buf[180]{};
         std::snprintf(buf, sizeof(buf), "%s:   <  %s  >##qb_%d", label, valueTxt, rowIdx);
         if (ImGui::Button(buf, ImVec2(rowW, rowH))) {
@@ -285,7 +285,7 @@ void SplitForgeApp::draw_retrobat_quick_launch() {
     {
         const float halfW = (rowW - s(12.0f)) * 0.5f;
         const bool focused = (quickFocusRow_ == 4);
-        ImGui::PushStyleColor(ImGuiCol_Border, focused ? ImVec4(0.894f, 0.482f, 0.180f, 1.0f) : ImVec4(0.24f, 0.28f, 0.35f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, focused ? theme::vec(theme::kAccent) : ImVec4(0.24f, 0.28f, 0.35f, 1.0f));
         if (ImGui::Button("Abrir painel completo (Y)", ImVec2(halfW, s(42.0f)))) {
             retrobatQuickMode_            = false;
             retrobatAutoExitAfterSession_ = false;

@@ -29,7 +29,7 @@ void SplitForgeApp::draw_player_panel(int index) {
                          (padWarning.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing());
 
     ImGui::PushID(index);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));  // #1A1E24
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::vec(theme::kSurface));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, s(7.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(11.0f)));
 
@@ -96,7 +96,7 @@ void SplitForgeApp::draw_player_panel(int index) {
     const float detBtnW = s(112.0f);
     ImGui::SameLine(panelW - detBtnW - s(16.0f));
     if (bindingPlayerIdx_ == index) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::vec(theme::kAccent));
         if (ImGui::Button("Aperte um botão…", ImVec2(detBtnW, s(30.0f)))) bindingPlayerIdx_ = -1;
         ImGui::PopStyleColor();
     } else {
@@ -129,7 +129,7 @@ void SplitForgeApp::draw_player_panel(int index) {
     }
 
     ImGui::SetNextItemWidth(padW);
-    if (ImGui::BeginCombo("##pad_combo", padPreview.c_str())) {
+    if (ui::BeginCombo("##pad_combo", padPreview.c_str())) {
         if (ImGui::Selectable("Teclado e Mouse (sem controle)", slot.xinputSlot == kInputSlotKbm)) {
             slot.xinputSlot = kInputSlotKbm;
             slot.hidDevicePath.clear();
@@ -179,7 +179,7 @@ void SplitForgeApp::draw_player_panel(int index) {
         char monPreview[32]{};
         std::snprintf(monPreview, sizeof(monPreview), "Monitor %d", slot.monitorIndex + 1);
         ImGui::SetNextItemWidth(monW);
-        if (ImGui::BeginCombo("##mon_player", monPreview)) {
+        if (ui::BeginCombo("##mon_player", monPreview)) {
             for (size_t mi = 0; mi < monitors_.size(); ++mi) {
                 const int cntHere = count_players_on_monitor(static_cast<int>(mi));
                 const bool isCur  = (slot.monitorIndex == static_cast<int>(mi));
@@ -209,7 +209,7 @@ void SplitForgeApp::draw_player_panel(int index) {
         }
     }
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::BeginCombo("##audio_combo", curAudioName.c_str())) {
+    if (ui::BeginCombo("##audio_combo", curAudioName.c_str())) {
         for (const auto& ad : audioDevices_) {
             if (ImGui::Selectable(ad.friendlyName.c_str(), ad.endpointId == slot.audioDeviceId)) {
                 slot.audioDeviceId = ad.endpointId;
@@ -369,7 +369,7 @@ void SplitForgeApp::draw_preset_picker() {
                 (count_players_on_monitor(0) == mixes[i].counts[0]) &&
                 (count_players_on_monitor(1) == mixes[i].counts[1]) &&
                 (layoutPreset_ != LayoutPreset::Custom);
-            ImGui::PushStyleColor(ImGuiCol_Button, activeMix ? ImVec4(0.894f, 0.482f, 0.180f, 1.0f) : ImVec4(0.135f, 0.153f, 0.188f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, activeMix ? theme::vec(theme::kAccent) : ImVec4(0.135f, 0.153f, 0.188f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, activeMix ? ImVec4(0.945f, 0.55f, 0.25f, 1.0f) : ImVec4(0.185f, 0.210f, 0.255f, 1.0f));
             char idLbl[24]{};
             std::snprintf(idLbl, sizeof(idLbl), "%s##qmix_%d", mixes[i].label, i);
@@ -446,13 +446,13 @@ void SplitForgeApp::draw_preset_picker() {
             ImGui::PopID();
 
             dl->AddRectFilled(p0, p1, sel ? IM_COL32(42, 34, 28, 255) : (hov ? IM_COL32(34, 39, 49, 255) : IM_COL32(24, 28, 35, 255)), s(6.0f));
-            dl->AddRect(p0, p1, sel ? IM_COL32(228, 123, 46, 255) : IM_COL32(46, 52, 64, 255), s(6.0f), 0, sel ? 1.5f : 1.0f);
+            dl->AddRect(p0, p1, sel ? IM_COL32(240, 118, 44, 255) : IM_COL32(46, 52, 64, 255), s(6.0f), 0, sel ? 1.5f : 1.0f);
 
             draw_monitor_layout_icon(
                 dl, ImVec2(p0.x + s(12.0f), p0.y + s(8.0f)), ImVec2(p1.x - s(12.0f), p0.y + s(36.0f)),
                 cardLay, countHere, isCustomCard,
                 sel ? IM_COL32(238, 145, 72, 255) : IM_COL32(138, 148, 165, 255),
-                sel ? IM_COL32(228, 123, 46, 70) : IM_COL32(65, 75, 92, 55));
+                sel ? IM_COL32(240, 118, 44, 70) : IM_COL32(65, 75, 92, 55));
 
             const char* lbl = isCustomCard ? "Manual" : monitor_split_layout_short_name(cardLay, countHere);
             if (fonts_.small) ImGui::PushFont(fonts_.small);
@@ -480,7 +480,7 @@ void SplitForgeApp::draw_preset_picker() {
                 ImGui::TextDisabled("%s", monitor_split_layout_name(eff, cntHere));
             } else {
                 ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::BeginCombo("##mon_lay_cb", monitor_split_layout_name(eff, cntHere))) {
+                if (ui::BeginCombo("##mon_lay_cb", monitor_split_layout_name(eff, cntHere))) {
                     for (MonitorSplitLayout opt : validLayouts) {
                         if (ImGui::Selectable(monitor_split_layout_name(opt, cntHere), eff == opt)) {
                             perMonitorLayouts_[m] = opt;
@@ -495,7 +495,7 @@ void SplitForgeApp::draw_preset_picker() {
         }
 
         bool isCustom = (layoutPreset_ == LayoutPreset::Custom);
-        if (ImGui::Checkbox("Posições manuais (X / Y / largura / altura)", &isCustom)) {
+        if (ui::Toggle("Posições manuais (X / Y / largura / altura)", &isCustom)) {
             layoutPreset_ = isCustom ? LayoutPreset::Custom : LayoutPreset::MultiMonitor;
             changed = true;
         }
@@ -504,7 +504,7 @@ void SplitForgeApp::draw_preset_picker() {
     ImGui::Spacing();
     if (!monitors_.empty()) {
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - s(106.0f));
-        if (ImGui::BeginCombo("##mon_sel", monitors_[primaryMonitorIdx_].friendlyName.c_str())) {
+        if (ui::BeginCombo("##mon_sel", monitors_[primaryMonitorIdx_].friendlyName.c_str())) {
             for (size_t i = 0; i < monitors_.size(); ++i) {
                 if (ImGui::Selectable(monitors_[i].friendlyName.c_str(), static_cast<int>(i) == primaryMonitorIdx_)) {
                     const int oldPrimary = primaryMonitorIdx_;
@@ -546,7 +546,7 @@ void SplitForgeApp::draw_preset_picker() {
 
     ImGui::Spacing();
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::BeginCombo("##aspect_fit", aspect_fit_mode_name(aspectFitMode_))) {
+    if (ui::BeginCombo("##aspect_fit", aspect_fit_mode_name(aspectFitMode_))) {
         for (int m = 0; m <= 4; ++m) {
             const auto mode = static_cast<AspectFitMode>(m);
             if (ImGui::Selectable(aspect_fit_mode_name(mode), aspectFitMode_ == mode)) {
@@ -790,14 +790,14 @@ void SplitForgeApp::draw_session_workspace() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (ImGui::Checkbox("Abrir todos os jogos ao mesmo tempo", &settings_.simultaneousLaunch)) {
+    if (ui::Toggle("Abrir todos os jogos ao mesmo tempo", &settings_.simultaneousLaunch)) {
         library_.save_settings(settingsPath_, settings_);
     }
-    if (ImGui::Checkbox("Ocultar barra de tarefas durante o jogo", &coverTaskbar_)) {
+    if (ui::Toggle("Ocultar barra de tarefas durante o jogo", &coverTaskbar_)) {
         recompute_slot_rects();
         begin_async_preflight();
     }
-    ImGui::Checkbox("Minimizar SplitForge ao iniciar", &minimizeOnLaunch_);
+    ui::Toggle("Minimizar SplitForge ao iniciar", &minimizeOnLaunch_);
 
     ImGui::Spacing();
     if (ImGui::Button("Jogar com amigos pela internet", ImVec2(-1.0f, s(36.0f)))) {

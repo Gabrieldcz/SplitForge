@@ -40,7 +40,7 @@ void SplitForgeApp::draw_network_view() {
     if (fonts_.heading) ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::vec(theme::kSurface));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(14.0f)));
     // AutoResizeY: o cartão tem a altura do conteúdo (sem isso ocupava o resto da tela e escondia a seção 2)
     ImGui::BeginChild("DirectHostCard", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
@@ -50,9 +50,7 @@ void SplitForgeApp::draw_network_view() {
         ImGui::TextDisabled("Abra uma sala e mande o convite para seus amigos.");
         ImGui::Spacing();
         ImGui::BeginDisabled(dtBusy || dtStopping);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.176f, 0.643f, 0.306f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.224f, 0.725f, 0.365f, 1.0f));
-        if (ImGui::Button(dtBusy ? "Abrindo sala…" : "Abrir sala no meu PC", ImVec2(s(260.0f), s(40.0f)))) {
+        if (ui::Button(dtBusy ? "Abrindo sala…" : "Abrir sala no meu PC", ui::ButtonKind::Primary, ImVec2(s(240.0f), s(40.0f)), theme::icon::Globe)) {
             directNetBusy_.store(true);
             {
                 std::lock_guard<std::mutex> lk(asyncMu_);
@@ -72,7 +70,6 @@ void SplitForgeApp::draw_network_view() {
                 directNetBusy_.store(false);
             });
         }
-        ImGui::PopStyleColor(2);
         ImGui::EndDisabled();
     } else if (dt.mode == DirectTunnelMode::Host) {
         ImGui::TextColored(kGreen, "Sala aberta  •  %zu amigo(s) conectado(s)", dt.peers.size());
@@ -83,21 +80,16 @@ void SplitForgeApp::draw_network_view() {
         }
         ImGui::Spacing();
 
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.945f, 0.561f, 0.263f, 1.0f));
-        if (ImGui::Button("Copiar convite", ImVec2(s(200.0f), s(38.0f)))) {
+        if (ui::Button("Copiar convite", ui::ButtonKind::Primary, ImVec2(s(200.0f), s(38.0f)), theme::icon::Copy)) {
             ImGui::SetClipboardText(dt.inviteCode.c_str());
             show_toast("Convite copiado! Mande para seu amigo colar no SplitForge dele.", false, 5500);
         }
-        ImGui::PopStyleColor(2);
         ImGui::SameLine(0.0f, s(10.0f));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
         ImGui::BeginDisabled(dtStopping);
-        if (ImGui::Button(dtStopping ? "Fechando…" : "Fechar sala", ImVec2(s(160.0f), s(38.0f)))) {
+        if (ui::Button(dtStopping ? "Fechando…" : "Fechar sala", ui::ButtonKind::Danger, ImVec2(s(160.0f), s(38.0f)), theme::icon::Stop)) {
             begin_async_net_stop();
         }
         ImGui::EndDisabled();
-        ImGui::PopStyleColor();
 
         // Amigo não conseguiu entrar: o código de resposta dele abre caminho pelo roteador dos dois lados
         ImGui::Spacing();
@@ -146,7 +138,7 @@ void SplitForgeApp::draw_network_view() {
     if (fonts_.heading) ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102f, 0.116f, 0.141f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::vec(theme::kSurface));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s(16.0f), s(14.0f)));
     ImGui::BeginChild("DirectGuestCard", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar);
@@ -157,8 +149,7 @@ void SplitForgeApp::draw_network_view() {
         ImGui::InputTextWithHint("##sf2_in", "Convite (começa com SF3|)", directInviteInBuf_, sizeof(directInviteInBuf_));
         ImGui::SameLine();
         ImGui::BeginDisabled(dtBusy || dt.running || dtStopping);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
-        if (ImGui::Button(dtBusy ? "Conectando…" : "Entrar", ImVec2(-1.0f, 0.0f))) {
+        if (ui::Button(dtBusy ? "Conectando…" : "Entrar", ui::ButtonKind::Primary, ImVec2(-1.0f, 0.0f), theme::icon::Link)) {
             DirectInvite inv{};
             std::string decodeErr;
             if (DirectNat::decode_direct_invite(directInviteInBuf_, inv, &decodeErr)) {
@@ -190,7 +181,6 @@ void SplitForgeApp::draw_network_view() {
                                              : decodeErr, true, 6500);
             }
         }
-        ImGui::PopStyleColor();
         ImGui::EndDisabled();
     } else {
         if (dt.hostLost) {
@@ -211,17 +201,15 @@ void SplitForgeApp::draw_network_view() {
             }
             ImGui::SameLine(0.0f, s(10.0f));
         }
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.20f, 0.22f, 1.0f));
         ImGui::BeginDisabled(dtStopping);
         const bool disconnectClicked =
-            ImGui::Button(dtStopping ? "Desconectando…" : "Desconectar", ImVec2(s(160.0f), s(36.0f)));
+            ui::Button(dtStopping ? "Desconectando…" : "Desconectar", ui::ButtonKind::Danger, ImVec2(s(160.0f), s(36.0f)), theme::icon::Stop);
         ImGui::EndDisabled();
         if (disconnectClicked) {
             begin_async_net_stop();
             settings_.steamAccountOffset = 0;
             library_.save_settings(settingsPath_, settings_);
         }
-        ImGui::PopStyleColor();
     }
 
     if (!dt.problemMessage.empty()) {
@@ -420,7 +408,7 @@ void SplitForgeApp::draw_network_view() {
                 }
             }
 
-            if (ImGui::Checkbox("Avisar automaticamente as redes locais ativas (broadcast)", &settings_.autoBroadcastLocalSubnets)) {
+            if (ui::Toggle("Avisar automaticamente as redes locais ativas (broadcast)", &settings_.autoBroadcastLocalSubnets)) {
                 dirty = true;
             }
             ImGui::SetNextItemWidth(s(160.0f));

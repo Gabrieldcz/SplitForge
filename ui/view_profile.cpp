@@ -11,7 +11,7 @@ void SplitForgeApp::draw_profile_subtab(const GameEntry& game) {
 
     // Caixa de seleção com nome simples; o termo técnico aparece ao passar o mouse
     auto check = [&](const char* label, const char* techTip, bool* value) {
-        const bool changed = ImGui::Checkbox(label, value);
+        const bool changed = ui::Toggle(label, value);
         if (techTip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", techTip);
         return changed;
     };
@@ -100,7 +100,7 @@ void SplitForgeApp::draw_profile_subtab(const GameEntry& game) {
         "Substituir a steam_api64.dll (Goldberg clássico)",
     };
     ImGui::SetNextItemWidth(-s(190.0f));
-    if (ImGui::Combo("Modo do emulador", &modeIdx, modes, IM_ARRAYSIZE(modes))) {
+    if (ui::Combo("Modo do emulador", &modeIdx, modes, IM_ARRAYSIZE(modes))) {
         activeProfile_.steamEmu.mode = (modeIdx == 1) ? "replace_api" : "coldclient";
         emuChanged = true;
     }
@@ -174,8 +174,8 @@ void SplitForgeApp::draw_profile_subtab(const GameEntry& game) {
     if (emuChanged) begin_async_preflight();
 
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.482f, 0.180f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.945f, 0.561f, 0.263f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::vec(theme::kAccent));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::vec(theme::kAccentHover));
     if (ImGui::Button("Salvar perfil", ImVec2(s(200.0f), s(38.0f)))) {
         const fs::path dst = appDataDir_ / L"profiles" / utf8_to_wide(activeProfile_.id + ".json");
         std::string err;

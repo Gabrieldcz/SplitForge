@@ -5,6 +5,8 @@
 
 #include "ui/app_ui.hpp"
 #include "ui/ui_logic.hpp"
+#include "ui/ui_theme.hpp"
+#include "ui/ui_widgets.hpp"
 
 #include "core/diagnostics/logger.hpp"
 #include "core/patcher/backup_journal.hpp"
@@ -98,7 +100,7 @@ inline const ImVec4 kPlayerAccentVec[kPlayerPaletteSize] = {
 };
 
 inline const ImU32 kPlayerFillU32[kPlayerPaletteSize] = {
-    IM_COL32(228, 123, 46, 56),
+    IM_COL32(240, 118, 44, 56),
     IM_COL32(74, 144, 217, 56),
     IM_COL32(63, 168, 118, 56),
     IM_COL32(158, 111, 214, 56),
@@ -113,7 +115,7 @@ inline const ImU32 kPlayerFillU32[kPlayerPaletteSize] = {
 };
 
 inline const ImU32 kPlayerBorderU32[kPlayerPaletteSize] = {
-    IM_COL32(228, 123, 46, 235),
+    IM_COL32(240, 118, 44, 235),
     IM_COL32(74, 144, 217, 235),
     IM_COL32(63, 168, 118, 235),
     IM_COL32(158, 111, 214, 235),

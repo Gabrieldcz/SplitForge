@@ -421,6 +421,17 @@ fs::path SplitForgeApp::browse_folder_dialog(const wchar_t* title) {
     return out;
 }
 
+const char* SplitForgeApp::capture_select(int step) {
+    switch (step) {
+        case 0: navView_ = MainNavView::Library; gameSubTab_ = GameSubTab::Session; return "01_biblioteca_sessao";
+        case 1: navView_ = MainNavView::Library; gameSubTab_ = GameSubTab::Profile; return "02_biblioteca_perfil";
+        case 2: navView_ = MainNavView::Network;  return "03_rede";
+        case 3: navView_ = MainNavView::Settings; return "04_configuracoes";
+        case 4: navView_ = MainNavView::Logs;     return "05_logs";
+        default: return nullptr;
+    }
+}
+
 void SplitForgeApp::render_frame() {
     poll_async_tasks();
 
@@ -438,6 +449,8 @@ void SplitForgeApp::render_frame() {
     // Tela de carregamento escura e elegante imediata até a varredura em segundo plano terminar (0ms de flash branco!)
     if (!startupComplete_.load()) {
         draw_splash_loading_screen();
+        ImGui::SetCursorScreenPos(vp->WorkPos);
+        draw_title_bar(false);
         ImGui::End();
         return;
     }
@@ -580,6 +593,8 @@ void SplitForgeApp::render_frame() {
     if (retrobatQuickMode_ && selectedGameIdx_ >= 0 && selectedGameIdx_ < static_cast<int>(games_.size())) {
         handle_retrobat_gamepad_nav();
         draw_retrobat_quick_launch();
+        ImGui::SetCursorScreenPos(vp->WorkPos);
+        draw_title_bar(false);
         if (busyOverlayActive_.load()) {
             draw_busy_modal_overlay();
         }
@@ -587,11 +602,17 @@ void SplitForgeApp::render_frame() {
         return;
     }
 
-    // Arquitetura principal do launcher em 2 painéis: trilho da Biblioteca à esquerda (274px) + área de conteúdo à direita
-    draw_sidebar();
-    ImGui::SameLine(0.0f, 0.0f);
+    // Barra de título própria em cima; embaixo, Biblioteca com a lista de jogos à esquerda ou as outras telas na largura toda
+    draw_title_bar(true);
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.067f, 0.075f, 0.090f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+    if (navView_ == MainNavView::Library) {
+        draw_sidebar();
+        ImGui::SameLine(0.0f, 0.0f);
+    }
+    ImGui::PopStyleVar();
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::vec(theme::kBg0));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::BeginChild("MainContentStage", ImVec2(0.0f, 0.0f), false);
@@ -609,24 +630,7 @@ void SplitForgeApp::render_frame() {
     }
     ImGui::EndChild();
 
-    // Notificação toast discreta flutuando no canto inferior direito
-    if (!toastMessage_.empty() && now < toastUntilTick_) {
-        ImDrawList* fg = ImGui::GetForegroundDrawList();
-        // Mensagens longas quebram linha em vez de serem cortadas na borda da janela
-        const float padX = 16.0f, padY = 10.0f;
-        const float wrapW = std::max(200.0f, std::min(s(560.0f), vp->WorkSize.x - 40.0f - padX * 2.0f - 10.0f));
-        const ImVec2 ts = ImGui::CalcTextSize(toastMessage_.c_str(), nullptr, false, wrapW);
-        const float tw = ts.x + padX * 2.0f + 10.0f;
-        const float th = ts.y + padY * 2.0f;
-        const ImVec2 p1(vp->WorkPos.x + vp->WorkSize.x - 20.0f, vp->WorkPos.y + vp->WorkSize.y - 20.0f);
-        const ImVec2 p0(p1.x - tw, p1.y - th);
-        fg->AddRectFilled(p0, p1, IM_COL32(24, 28, 36, 246), 6.0f);
-        fg->AddRect(p0, p1, toastIsError_ ? IM_COL32(215, 78, 78, 220) : IM_COL32(55, 65, 82, 220), 6.0f);
-        fg->AddRectFilled(p0, ImVec2(p0.x + 4.0f, p1.y),
-                          toastIsError_ ? IM_COL32(225, 78, 78, 255) : IM_COL32(228, 123, 46, 255), 6.0f);
-        fg->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p0.x + padX + 2.0f, p0.y + padY),
-                    IM_COL32(236, 240, 246, 255), toastMessage_.c_str(), nullptr, wrapW);
-    }
+    draw_toast();
 
     if (busyOverlayActive_.load()) {
         draw_busy_modal_overlay();
@@ -639,32 +643,238 @@ void SplitForgeApp::render_frame() {
     ImGui::End();
 }
 
+bool SplitForgeApp::is_caption_at(int x, int y) const {
+    if (titleBarH_ <= 0.0f || static_cast<float>(y) >= titleBarH_) return false;
+    for (const auto& r : titleHotRects_) {
+        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) return false;
+    }
+    return true;
+}
+
+void SplitForgeApp::draw_title_bar(bool showNav) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float h = std::round(s(46.0f));
+    const ImVec2 p0 = vp->WorkPos;
+    const ImVec2 p1(p0.x + vp->WorkSize.x, p0.y + h);
+    titleBarH_ = h;
+    titleHotRects_.clear();
+    auto hot = [&](ImVec2 a, ImVec2 b) { titleHotRects_.push_back({a.x - p0.x, a.y - p0.y, b.x - p0.x, b.y - p0.y}); };
+
+    dl->AddRectFilled(p0, p1, theme::rgb(theme::kBg1));
+    dl->AddLine(ImVec2(p0.x, p1.y - 1.0f), ImVec2(p1.x, p1.y - 1.0f), theme::rgb(theme::kBorder));
+
+    // Marca
+    float x = p0.x + s(16.0f);
+    const float logo = s(22.0f);
+    if (brandLogoTex_.valid()) {
+        dl->AddImage(brandLogoTex_.id(), ImVec2(x, p0.y + (h - logo) * 0.5f), ImVec2(x + logo, p0.y + (h + logo) * 0.5f));
+        x += logo + s(10.0f);
+    }
+    if (fonts_.bold) ImGui::PushFont(fonts_.bold);
+    const ImVec2 bsz = ImGui::CalcTextSize("SplitForge");
+    dl->AddText(ImVec2(x, p0.y + (h - bsz.y) * 0.5f), theme::rgb(theme::kText), "SplitForge");
+    if (fonts_.bold) ImGui::PopFont();
+    x += bsz.x + s(28.0f);
+
+    // Abas principais
+    if (showNav) {
+        struct Tab { const char* icon; const char* label; MainNavView view; };
+        const Tab tabs[] = {
+            {theme::icon::Library, "Biblioteca", MainNavView::Library},
+            {theme::icon::Globe, "Online", MainNavView::Network},
+            {theme::icon::Settings, "Configurações", MainNavView::Settings},
+            {theme::icon::List, "Registro", MainNavView::Logs},
+        };
+        const DirectTunnelStatus dt = directTunnel_.get_status();
+        const float tabH = s(32.0f);
+        for (const auto& t : tabs) {
+            const ImVec2 isz = ImGui::CalcTextSize(t.icon);
+            const ImVec2 lsz = ImGui::CalcTextSize(t.label);
+            const bool badge = (t.view == MainNavView::Network && dt.running);
+            const float w = s(14.0f) + isz.x + s(8.0f) + lsz.x + (badge ? s(16.0f) : 0.0f) + s(14.0f);
+            const ImVec2 a(x, p0.y + (h - tabH) * 0.5f);
+            const ImVec2 b(a.x + w, a.y + tabH);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(t.label);
+            if (ImGui::InvisibleButton("##tab", ImVec2(w, tabH))) navView_ = t.view;
+            const bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const bool active = (navView_ == t.view);
+            if (active) {
+                dl->AddRectFilled(a, b, theme::rgb(theme::kSurface3), s(8.0f));
+            } else if (hov) {
+                dl->AddRectFilled(a, b, theme::rgb(theme::kSurface2), s(8.0f));
+            }
+            const ImU32 icol = active ? theme::rgb(theme::kAccent) : (hov ? theme::rgb(theme::kText) : theme::rgb(theme::kText2));
+            const ImU32 tcol = (active || hov) ? theme::rgb(theme::kText) : theme::rgb(theme::kText2);
+            float tx = a.x + s(14.0f);
+            dl->AddText(ImVec2(tx, a.y + (tabH - isz.y) * 0.5f), icol, t.icon);
+            tx += isz.x + s(8.0f);
+            dl->AddText(ImVec2(tx, a.y + (tabH - lsz.y) * 0.5f), tcol, t.label);
+            if (badge) {
+                dl->AddCircleFilled(ImVec2(tx + lsz.x + s(10.0f), a.y + tabH * 0.5f), s(3.5f), theme::rgb(theme::kSuccess));
+            }
+            hot(a, b);
+            x = b.x + s(4.0f);
+        }
+    }
+
+    // Botões da janela (minimizar, maximizar/restaurar, fechar)
+    const float bw = std::round(s(46.0f));
+    float bx = p1.x - bw * 3.0f;
+    const bool zoomed = hostHwnd_ && IsZoomed(hostHwnd_);
+    struct WinBtn { const char* icon; int action; };
+    const WinBtn btns[] = {{theme::icon::Minimize, 0}, {zoomed ? theme::icon::Restore : theme::icon::Maximize, 1}, {theme::icon::Close, 2}};
+    if (fonts_.small) ImGui::PushFont(fonts_.small);
+    for (const auto& wbtn : btns) {
+        const ImVec2 a(bx, p0.y);
+        const ImVec2 b(bx + bw, p1.y - 1.0f);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(wbtn.action);
+        const bool clicked = ImGui::InvisibleButton("##winbtn", ImVec2(bw, b.y - a.y));
+        const bool hov = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        ImGui::PopID();
+        if (hov) {
+            const ImU32 bg = (wbtn.action == 2) ? (held ? IM_COL32(196, 43, 28, 255) : IM_COL32(232, 17, 35, 255))
+                                                : theme::rgb(held ? theme::kSurface3 : theme::kSurface2);
+            dl->AddRectFilled(a, b, bg);
+        }
+        const ImVec2 isz = ImGui::CalcTextSize(wbtn.icon);
+        const ImU32 col = (hov && wbtn.action == 2) ? IM_COL32(255, 255, 255, 255)
+                                                    : (hov ? theme::rgb(theme::kText) : theme::rgb(theme::kText2));
+        dl->AddText(ImVec2(std::round(a.x + (bw - isz.x) * 0.5f), std::round(a.y + (b.y - a.y - isz.y) * 0.5f)), col, wbtn.icon);
+        if (clicked && hostHwnd_) {
+            if (wbtn.action == 0) ShowWindow(hostHwnd_, SW_MINIMIZE);
+            else if (wbtn.action == 1) ShowWindow(hostHwnd_, zoomed ? SW_RESTORE : SW_MAXIMIZE);
+            else PostMessageW(hostHwnd_, WM_CLOSE, 0, 0);
+        }
+        hot(a, b);
+        bx += bw;
+    }
+    if (fonts_.small) ImGui::PopFont();
+
+    // Situação à direita: em jogo, ou controles e monitores conectados (só informação; arrasta a janela)
+    if (showNav && startupComplete_.load()) {
+        if (fonts_.small) ImGui::PushFont(fonts_.small);
+        float rx = p1.x - bw * 3.0f - s(16.0f);
+        auto pill = [&](const char* icon, const std::string& text, ImU32 col, bool dot) {
+            const ImVec2 isz = icon ? ImGui::CalcTextSize(icon) : ImVec2(0, 0);
+            const ImVec2 tsz = ImGui::CalcTextSize(text.c_str());
+            const float w = s(12.0f) + (dot ? s(12.0f) : 0.0f) + (icon ? isz.x + s(6.0f) : 0.0f) + tsz.x + s(12.0f);
+            const float ph = s(26.0f);
+            const ImVec2 a(rx - w, p0.y + (h - ph) * 0.5f);
+            const ImVec2 b(rx, a.y + ph);
+            if (a.x < x + s(12.0f)) return;  // janela estreita: não cobre as abas
+            dl->AddRectFilled(a, b, theme::rgb(theme::kSurface), ph * 0.5f);
+            dl->AddRect(a, b, theme::rgb(theme::kBorder), ph * 0.5f, 0, 1.0f);
+            float cx = a.x + s(12.0f);
+            if (dot) {
+                dl->AddCircleFilled(ImVec2(cx + s(3.5f), a.y + ph * 0.5f), s(3.5f), col);
+                cx += s(12.0f);
+            }
+            if (icon) {
+                dl->AddText(ImVec2(cx, a.y + (ph - isz.y) * 0.5f), col, icon);
+                cx += isz.x + s(6.0f);
+            }
+            dl->AddText(ImVec2(cx, a.y + (ph - tsz.y) * 0.5f), theme::rgb(theme::kText2), text.c_str());
+            rx = a.x - s(8.0f);
+        };
+        if (sessionMgr_.is_running()) {
+            pill(nullptr, "Em jogo", theme::rgb(theme::kSuccess), true);
+        } else {
+            int pads = 0;
+            for (const auto& sl : xinputSlots_) if (sl.connected) ++pads;
+            pads += static_cast<int>(std::count_if(hidGamepads_.begin(), hidGamepads_.end(),
+                                                   [](const HidGamepadInfo& g) { return g.igIndex < 0; }));
+            pill(theme::icon::Monitor, std::to_string(monitors_.size()), theme::rgb(theme::kText2), false);
+            pill(theme::icon::Gamepad, std::to_string(pads), pads > 0 ? theme::rgb(theme::kSuccess) : theme::rgb(theme::kText3), false);
+        }
+        if (fonts_.small) ImGui::PopFont();
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
+}
+
+void SplitForgeApp::draw_toast() {
+    const uint64_t now = GetTickCount64();
+    if (toastMessage_.empty() || now >= toastUntilTick_) return;
+    static uint64_t shownUntil = 0;
+    static double   shownAt    = 0.0;
+    if (shownUntil != toastUntilTick_) {
+        shownUntil = toastUntilTick_;
+        shownAt    = ImGui::GetTime();
+    }
+    const float in  = std::clamp(static_cast<float>((ImGui::GetTime() - shownAt) / 0.22), 0.0f, 1.0f);
+    const float out = std::clamp(static_cast<float>(toastUntilTick_ - now) / 250.0f, 0.0f, 1.0f);
+    const float k   = std::min(in, out);
+    const float ease = 1.0f - (1.0f - k) * (1.0f - k);
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    const float padX = s(16.0f), padY = s(13.0f);
+    const float iconW = s(28.0f);
+    const float wrapW = std::max(s(200.0f), std::min(s(460.0f), vp->WorkSize.x - s(120.0f)));
+    const ImVec2 ts = ImGui::CalcTextSize(toastMessage_.c_str(), nullptr, false, wrapW);
+    const float tw = padX + iconW + s(4.0f) + ts.x + padX;
+    const float th = std::max(ts.y, s(22.0f)) + padY * 2.0f;
+    const float slide = (1.0f - ease) * s(24.0f);
+    const ImVec2 p1(vp->WorkPos.x + vp->WorkSize.x - s(24.0f) + slide, vp->WorkPos.y + vp->WorkSize.y - s(24.0f));
+    const ImVec2 p0(p1.x - tw, p1.y - th);
+    const unsigned a = static_cast<unsigned>(255 * ease);
+
+    ui::SoftShadow(fg, p0, p1, s(12.0f), s(18.0f), IM_COL32(0, 0, 0, static_cast<int>(150 * ease)));
+    fg->AddRectFilled(p0, p1, theme::rgb(0x1A1D24, a), s(12.0f));
+    fg->AddRect(p0, p1, theme::rgb(theme::kBorder2, a), s(12.0f), 0, 1.0f);
+
+    const unsigned accent = toastIsError_ ? theme::kDanger : theme::kSuccess;
+    const ImVec2 ic(p0.x + padX + s(11.0f), p0.y + th * 0.5f);
+    fg->AddCircleFilled(ic, s(11.0f), theme::rgb(accent, static_cast<unsigned>(48 * ease)), 24);
+    const char* glyph = toastIsError_ ? theme::icon::Warning : theme::icon::Check;
+    if (fonts_.small) ImGui::PushFont(fonts_.small);
+    const ImVec2 gs = ImGui::CalcTextSize(glyph);
+    fg->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(std::round(ic.x - gs.x * 0.5f), std::round(ic.y - gs.y * 0.5f)),
+                theme::rgb(accent, a), glyph);
+    if (fonts_.small) ImGui::PopFont();
+    fg->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p0.x + padX + iconW + s(4.0f), p0.y + (th - ts.y) * 0.5f),
+                theme::rgb(theme::kText, a), toastMessage_.c_str(), nullptr, wrapW);
+}
+
 void SplitForgeApp::draw_splash_loading_screen() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 winPos  = ImGui::GetWindowPos();
     const ImVec2 winSize = ImGui::GetWindowSize();
     const ImVec2 center(winPos.x + winSize.x * 0.5f, winPos.y + winSize.y * 0.5f);
 
-    // Fundo com vinheta radial escura e discreta
-    dl->AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), IM_COL32(17, 19, 23, 255));
+    // Fundo com um brilho cobre bem suave atrás da marca
+    dl->AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), theme::rgb(theme::kBg0));
+    for (int i = 10; i >= 1; --i) {
+        const float r = s(36.0f) * static_cast<float>(i);
+        dl->AddCircleFilled(ImVec2(center.x, center.y - s(60.0f)), r, theme::rgb(theme::kAccent, static_cast<unsigned>(3)), 64);
+    }
 
-    const float logoSize = s(96.0f);
-    const ImVec2 logoP0(center.x - logoSize * 0.5f, center.y - s(112.0f));
+    const float logoSize = s(84.0f);
+    const ImVec2 logoP0(center.x - logoSize * 0.5f, center.y - s(118.0f));
     const ImVec2 logoP1(logoP0.x + logoSize, logoP0.y + logoSize);
     if (brandLogoTex_.valid()) {
         dl->AddImage(brandLogoTex_.id(), logoP0, logoP1);
     } else {
-        dl->AddRectFilled(logoP0, logoP1, IM_COL32(34, 39, 49, 255), s(16.0f));
+        dl->AddRectFilled(logoP0, logoP1, theme::rgb(theme::kSurface2), s(18.0f));
     }
 
-    // Título
     if (fonts_.title) ImGui::PushFont(fonts_.title);
     const char* brand = "SplitForge";
     const ImVec2 bSz = ImGui::CalcTextSize(brand);
-    dl->AddText(ImVec2(center.x - bSz.x * 0.5f, logoP1.y + s(18.0f)), IM_COL32(238, 242, 248, 255), brand);
+    dl->AddText(ImVec2(center.x - bSz.x * 0.5f, logoP1.y + s(18.0f)), theme::rgb(theme::kText), brand);
     if (fonts_.title) ImGui::PopFont();
 
-    // Barra de progresso cobre animada e elegante
+    if (fonts_.small) ImGui::PushFont(fonts_.small);
+    const char* tagline = "Tela dividida e multijogador local para qualquer jogo de PC";
+    const ImVec2 tgSz = ImGui::CalcTextSize(tagline);
+    dl->AddText(ImVec2(center.x - tgSz.x * 0.5f, logoP1.y + s(58.0f)), theme::rgb(theme::kText3), tagline);
+    if (fonts_.small) ImGui::PopFont();
+
     float prog = 0.1f;
     std::string stage;
     {
@@ -673,57 +883,61 @@ void SplitForgeApp::draw_splash_loading_screen() {
         stage = startupStageText_;
     }
 
-    const float barW = s(310.0f);
-    const float barH = s(5.0f);
-    const ImVec2 barP0(center.x - barW * 0.5f, logoP1.y + s(70.0f));
+    const float barW = s(280.0f);
+    const float barH = s(4.0f);
+    const ImVec2 barP0(center.x - barW * 0.5f, logoP1.y + s(100.0f));
     const ImVec2 barP1(barP0.x + barW, barP0.y + barH);
-    dl->AddRectFilled(barP0, barP1, IM_COL32(36, 41, 51, 255), 3.0f);
-
+    dl->AddRectFilled(barP0, barP1, theme::rgb(theme::kSurface3), barH * 0.5f);
     const float clamped = std::clamp(prog, 0.08f, 1.0f);
-    dl->AddRectFilled(barP0, ImVec2(barP0.x + barW * clamped, barP1.y), IM_COL32(228, 123, 46, 255), 3.0f);
-
-    // Brilho animado suave deslizando pela parte preenchida da barra de progresso
-    const float t = std::fmod(static_cast<float>(ImGui::GetTime()) * 1.15f, 1.0f);
+    dl->AddRectFilled(barP0, ImVec2(barP0.x + barW * clamped, barP1.y), theme::rgb(theme::kAccent), barH * 0.5f);
+    const float t = std::fmod(static_cast<float>(ImGui::GetTime()) * 1.1f, 1.0f);
     const float shimX = barP0.x + (barW * clamped) * t;
-    const float shimW = s(48.0f);
+    const float shimW = s(44.0f);
     dl->PushClipRect(barP0, ImVec2(barP0.x + barW * clamped, barP1.y), true);
-    dl->AddRectFilled(ImVec2(shimX - shimW * 0.5f, barP0.y), ImVec2(shimX + shimW * 0.5f, barP1.y),
-                      IM_COL32(255, 190, 120, 110), 3.0f);
+    dl->AddRectFilledMultiColor(ImVec2(shimX - shimW, barP0.y), ImVec2(shimX, barP1.y),
+                                IM_COL32(255, 210, 160, 0), IM_COL32(255, 210, 160, 120), IM_COL32(255, 210, 160, 120), IM_COL32(255, 210, 160, 0));
     dl->PopClipRect();
 
     if (fonts_.small) ImGui::PushFont(fonts_.small);
     const ImVec2 stSz = ImGui::CalcTextSize(stage.c_str());
-    dl->AddText(ImVec2(center.x - stSz.x * 0.5f, barP1.y + s(14.0f)), IM_COL32(150, 160, 176, 255), stage.c_str());
+    dl->AddText(ImVec2(center.x - stSz.x * 0.5f, barP1.y + s(14.0f)), theme::rgb(theme::kText2), stage.c_str());
     if (fonts_.small) ImGui::PopFont();
 }
+
+// Cartão central sobre a tela escurecida (fechamento e progresso de iniciar/encerrar)
+namespace {
+void draw_modal_card(ImDrawList* fg, ImVec2 c0, ImVec2 c1, float rounding) {
+    sf::ui::SoftShadow(fg, c0, c1, rounding, sf::ui::S(28.0f), IM_COL32(0, 0, 0, 190));
+    fg->AddRectFilled(c0, c1, sf::theme::rgb(0x16181E), rounding);
+    fg->AddRect(c0, c1, sf::theme::rgb(sf::theme::kBorder2), rounding, 0, 1.0f);
+}
+}  // namespace
 
 void SplitForgeApp::draw_closing_overlay() {
     ImDrawList* fg = ImGui::GetForegroundDrawList();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 p0 = vp->WorkPos;
     const ImVec2 p1(p0.x + vp->WorkSize.x, p0.y + vp->WorkSize.y);
-    fg->AddRectFilled(p0, p1, IM_COL32(10, 12, 16, 205));
+    fg->AddRectFilled(p0, p1, IM_COL32(5, 6, 8, 190));
 
-    const float cardW = s(380.0f), cardH = s(96.0f);
+    const float cardW = s(400.0f), cardH = s(112.0f);
     const ImVec2 c0(p0.x + (vp->WorkSize.x - cardW) * 0.5f, p0.y + (vp->WorkSize.y - cardH) * 0.5f);
     const ImVec2 c1(c0.x + cardW, c0.y + cardH);
-    fg->AddRectFilled(c0, c1, IM_COL32(24, 27, 34, 255), s(8.0f));
-    fg->AddRect(c0, c1, IM_COL32(52, 60, 74, 255), s(8.0f));
+    draw_modal_card(fg, c0, c1, s(14.0f));
 
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
     const char* title = "Fechando conexões…";
     const ImVec2 tsz = ImGui::CalcTextSize(title);
-    fg->AddText(ImVec2(c0.x + (cardW - tsz.x) * 0.5f, c0.y + s(22.0f)), IM_COL32(238, 242, 248, 255), title);
+    fg->AddText(ImVec2(c0.x + (cardW - tsz.x) * 0.5f, c0.y + s(26.0f)), theme::rgb(theme::kText), title);
     if (fonts_.heading) ImGui::PopFont();
 
-    // Barra indeterminada simples
-    const ImVec2 b0(c0.x + s(28.0f), c1.y - s(26.0f));
-    const ImVec2 b1(c1.x - s(28.0f), b0.y + s(5.0f));
-    fg->AddRectFilled(b0, b1, IM_COL32(38, 44, 54, 255), 3.0f);
+    const ImVec2 b0(c0.x + s(32.0f), c1.y - s(30.0f));
+    const ImVec2 b1(c1.x - s(32.0f), b0.y + s(4.0f));
+    fg->AddRectFilled(b0, b1, theme::rgb(theme::kSurface3), s(2.0f));
     const float t = std::fmod(static_cast<float>(ImGui::GetTime()) * 0.8f, 1.0f);
     const float segW = (b1.x - b0.x) * 0.3f;
     const float x0 = b0.x + (b1.x - b0.x - segW) * t;
-    fg->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x0 + segW, b1.y), IM_COL32(228, 123, 46, 255), 3.0f);
+    fg->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x0 + segW, b1.y), theme::rgb(theme::kAccent), s(2.0f));
 }
 
 void SplitForgeApp::draw_busy_modal_overlay() {
@@ -731,8 +945,7 @@ void SplitForgeApp::draw_busy_modal_overlay() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 p0 = vp->WorkPos;
     const ImVec2 p1(p0.x + vp->WorkSize.x, p0.y + vp->WorkSize.y);
-
-    fg->AddRectFilled(p0, p1, IM_COL32(10, 12, 16, 195));
+    fg->AddRectFilled(p0, p1, IM_COL32(5, 6, 8, 185));
 
     std::string title, step;
     float prog = 0.2f;
@@ -743,32 +956,37 @@ void SplitForgeApp::draw_busy_modal_overlay() {
         prog  = busyProgress_;
     }
 
-    const float cardW = s(480.0f), cardH = s(174.0f);
+    const float cardW = s(500.0f), cardH = s(186.0f);
     const ImVec2 c0(p0.x + (vp->WorkSize.x - cardW) * 0.5f, p0.y + (vp->WorkSize.y - cardH) * 0.5f);
     const ImVec2 c1(c0.x + cardW, c0.y + cardH);
+    draw_modal_card(fg, c0, c1, s(16.0f));
 
-    fg->AddRectFilled(c0, c1, IM_COL32(24, 27, 34, 255), s(8.0f));
-    fg->AddRect(c0, c1, IM_COL32(52, 60, 74, 255), s(8.0f));
-
+    const float pad = s(26.0f);
     if (brandLogoTex_.valid()) {
-        fg->AddImage(brandLogoTex_.id(), ImVec2(c0.x + s(22.0f), c0.y + s(22.0f)), ImVec2(c0.x + s(64.0f), c0.y + s(64.0f)));
+        fg->AddImage(brandLogoTex_.id(), ImVec2(c0.x + pad, c0.y + pad), ImVec2(c0.x + pad + s(40.0f), c0.y + pad + s(40.0f)));
     }
-
     if (fonts_.heading) ImGui::PushFont(fonts_.heading);
-    fg->AddText(ImVec2(c0.x + s(78.0f), c0.y + s(26.0f)), IM_COL32(238, 242, 248, 255), title.c_str());
+    fg->AddText(ImVec2(c0.x + pad + s(54.0f), c0.y + pad - s(1.0f)), theme::rgb(theme::kText), title.c_str());
     if (fonts_.heading) ImGui::PopFont();
-
     if (fonts_.small) ImGui::PushFont(fonts_.small);
-    fg->AddText(ImVec2(c0.x + s(78.0f), c0.y + s(56.0f)), IM_COL32(146, 156, 172, 255), "Preparando as telas…");
+    fg->AddText(ImVec2(c0.x + pad + s(54.0f), c0.y + pad + s(26.0f)), theme::rgb(theme::kText3), "Preparando as telas de cada jogador");
     if (fonts_.small) ImGui::PopFont();
 
-    const ImVec2 b0(c0.x + s(22.0f), c0.y + s(104.0f));
-    const ImVec2 b1(c1.x - s(22.0f), b0.y + s(6.0f));
-    fg->AddRectFilled(b0, b1, IM_COL32(38, 44, 54, 255), 3.0f);
-    const float fillW = (b1.x - b0.x) * std::clamp(prog, 0.08f, 1.0f);
-    fg->AddRectFilled(b0, ImVec2(b0.x + fillW, b1.y), IM_COL32(228, 123, 46, 255), 3.0f);
+    const float clamped = std::clamp(prog, 0.04f, 1.0f);
+    const ImVec2 b0(c0.x + pad, c0.y + s(104.0f));
+    const ImVec2 b1(c1.x - pad, b0.y + s(6.0f));
+    fg->AddRectFilled(b0, b1, theme::rgb(theme::kSurface3), s(3.0f));
+    fg->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * clamped, b1.y), theme::rgb(theme::kAccent), s(3.0f));
 
-    fg->AddText(ImVec2(c0.x + s(22.0f), b1.y + s(14.0f)), IM_COL32(204, 212, 224, 255), step.c_str());
+    char pct[16]{};
+    std::snprintf(pct, sizeof(pct), "%d%%", static_cast<int>(clamped * 100.0f + 0.5f));
+    if (fonts_.small) ImGui::PushFont(fonts_.small);
+    const ImVec2 psz = ImGui::CalcTextSize(pct);
+    fg->AddText(ImVec2(b1.x - psz.x, b1.y + s(14.0f)), theme::rgb(theme::kText3), pct);
+    if (fonts_.small) ImGui::PopFont();
+    fg->PushClipRect(ImVec2(b0.x, b1.y), ImVec2(b1.x - psz.x - s(12.0f), c1.y), true);
+    fg->AddText(ImVec2(b0.x, b1.y + s(12.0f)), theme::rgb(theme::kText2), step.c_str());
+    fg->PopClipRect();
 }
 
 }  // namespace sf
