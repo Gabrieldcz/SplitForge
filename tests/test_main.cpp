@@ -33,6 +33,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <list>
+#include <memory>
+#include <set>
 #include <map>
 #include <thread>
 #include <sstream>
@@ -3644,8 +3647,16 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 #include "test_melhorias_rede.inc"
 #include "test_melhorias_ui.inc"
 #include "test_revisao_dez.inc"
-int main() {
+#include "test_directnet_campo.inc"
+int main(int argc, char** argv) {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
+
+    // --rede: só os testes de campo do DirectNet (rápido para repetir enquanto mexe no túnel)
+    if (argc > 1 && std::string(argv[1]) == "--rede") {
+        test_directnet_campo();
+        std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
+        return (g_failed == 0) ? 0 : 1;
+    }
 
     const fs::path tempRoot = fs::temp_directory_path() / L"SplitForgeUnitTests";
     std::error_code ec;
@@ -3676,6 +3687,7 @@ int main() {
     test_melhorias_rede(tempRoot);
     test_melhorias_ui(tempRoot);
     test_revisao_dez(tempRoot);
+    test_directnet_campo();
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";

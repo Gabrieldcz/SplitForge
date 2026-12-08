@@ -6,6 +6,7 @@
 
 #include <netfw.h>
 #include <oleauto.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <windows.h>
 
@@ -163,6 +164,128 @@ PreflightItem PreflightChecker::check_firewall_for_exe(const fs::path& exePath) 
         s_fwCache[cacheKey] = CachedFw{item, GetTickCount64()};
     }
     return item;
+}
+
+DirectNetFirewallState PreflightChecker::check_direct_net_firewall(const fs::path& exePath) {
+    DirectNetFirewallState st;
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool didInit = SUCCEEDED(coHr);
+    INetFwPolicy2* policy = nullptr;
+    if (FAILED(CoCreateInstance(kClsidNetFwPolicy2, nullptr, CLSCTX_INPROC_SERVER, kIidINetFwPolicy2,
+                                reinterpret_cast<void**>(&policy))) ||
+        !policy) {
+        if (didInit) CoUninitialize();
+        return st;
+    }
+    st.queried = true;
+
+    long current = 0;
+    policy->get_CurrentProfileTypes(&current);
+    if (current == 0) current = NET_FW_PROFILE2_PUBLIC;  // sem rede identificada o Windows trata como Pública
+    const NET_FW_PROFILE_TYPE2 kinds[] = {NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC};
+    const char* names[] = {"Domínio", "Privada", "Pública"};
+    for (int i = 0; i < 3; ++i) {
+        if ((current & kinds[i]) == 0) continue;
+        if (!st.profileName.empty()) st.profileName += " + ";
+        st.profileName += names[i];
+        VARIANT_BOOL on = VARIANT_FALSE;
+        policy->get_FirewallEnabled(kinds[i], &on);
+        if (on == VARIANT_TRUE) {
+            st.enabledOnCurrent = true;
+            VARIANT_BOOL blockAll = VARIANT_FALSE;
+            policy->get_BlockAllInboundTraffic(kinds[i], &blockAll);
+            if (blockAll == VARIANT_TRUE) st.blockAllInbound = true;
+        }
+    }
+
+    const std::wstring exeLower = to_lower_wide(exePath.filename().wstring());
+    INetFwRules* rules = nullptr;
+    if (SUCCEEDED(policy->get_Rules(&rules)) && rules) {
+        IUnknown* unk = nullptr;
+        if (SUCCEEDED(rules->get__NewEnum(&unk)) && unk) {
+            IEnumVARIANT* ev = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(IID_IEnumVARIANT, reinterpret_cast<void**>(&ev))) && ev) {
+                VARIANT var{};
+                VariantInit(&var);
+                ULONG fetched = 0;
+                while (ev->Next(1, &var, &fetched) == S_OK && fetched == 1) {
+                    INetFwRule* rule = nullptr;
+                    if (var.vt == VT_DISPATCH && var.pdispVal &&
+                        SUCCEEDED(var.pdispVal->QueryInterface(kIidINetFwRule, reinterpret_cast<void**>(&rule))) && rule) {
+                        VARIANT_BOOL enabled = VARIANT_FALSE;
+                        NET_FW_RULE_DIRECTION dir = NET_FW_RULE_DIR_OUT;
+                        long protocol = 0;
+                        long profiles = 0;
+                        rule->get_Enabled(&enabled);
+                        rule->get_Direction(&dir);
+                        rule->get_Protocol(&protocol);
+                        rule->get_Profiles(&profiles);
+                        const bool udpOrAny = (protocol == NET_FW_IP_PROTOCOL_UDP || protocol == 256 /* NET_FW_IP_PROTOCOL_ANY (falta no MinGW) */);
+                        if (enabled == VARIANT_TRUE && dir == NET_FW_RULE_DIR_IN && udpOrAny && (profiles & current) != 0) {
+                            BSTR appName = nullptr;
+                            if (SUCCEEDED(rule->get_ApplicationName(&appName)) && appName) {
+                                const std::wstring appLower = to_lower_wide(appName);
+                                if (!exeLower.empty() && appLower.size() >= exeLower.size() &&
+                                    appLower.compare(appLower.size() - exeLower.size(), exeLower.size(), exeLower) == 0) {
+                                    NET_FW_ACTION action = NET_FW_ACTION_ALLOW;
+                                    rule->get_Action(&action);
+                                    if (action == NET_FW_ACTION_BLOCK) st.udpBlocked = true;
+                                    else st.udpAllowed = true;
+                                }
+                                SysFreeString(appName);
+                            }
+                        }
+                        rule->Release();
+                    }
+                    VariantClear(&var);
+                }
+                ev->Release();
+            }
+            unk->Release();
+        }
+        rules->Release();
+    }
+    policy->Release();
+    if (didInit) CoUninitialize();
+    return st;
+}
+
+std::wstring PreflightChecker::direct_net_firewall_fix_params(const fs::path& exePath) {
+    const std::wstring exe = exePath.wstring();
+    // /s /c "...": o cmd tira só as aspas das pontas e mantém as do caminho do programa
+    return L"/s /c \"netsh advfirewall firewall delete rule name=all dir=in program=\"" + exe +
+           L"\" & netsh advfirewall firewall add rule name=\"SplitForge DirectNet\" dir=in action=allow program=\"" +
+           exe + L"\" profile=any enable=yes\"";
+}
+
+bool PreflightChecker::request_direct_net_firewall_fix(const fs::path& exePath, std::string* err) {
+    wchar_t cmdExe[MAX_PATH]{};
+    GetSystemDirectoryW(cmdExe, MAX_PATH);
+    std::wstring cmd = std::wstring(cmdExe) + L"\\cmd.exe";
+    const std::wstring params = direct_net_firewall_fix_params(exePath);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize       = sizeof(sei);
+    sei.fMask        = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    sei.lpVerb       = L"runas";
+    sei.lpFile       = cmd.c_str();
+    sei.lpParameters = params.c_str();
+    sei.nShow        = SW_HIDE;
+    if (!ShellExecuteExW(&sei)) {
+        const DWORD e = GetLastError();
+        if (err) *err = (e == ERROR_CANCELLED) ? "Permissão de administrador recusada." : "Não deu para abrir o pedido de permissão (erro " + std::to_string(e) + ").";
+        return false;
+    }
+    DWORD code = 1;
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 30000);
+        GetExitCodeProcess(sei.hProcess, &code);
+        CloseHandle(sei.hProcess);
+    }
+    if (code != 0) {
+        if (err) *err = "O Windows não aceitou a regra do firewall (código " + std::to_string(code) + ").";
+        return false;
+    }
+    return true;
 }
 
 PreflightReport PreflightChecker::run_checks(const GameEntry& game,

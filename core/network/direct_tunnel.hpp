@@ -96,7 +96,9 @@ constexpr uint8_t TcpOpen    = 0x20;  // [sid 4][porta 2]
 constexpr uint8_t TcpOpenAck = 0x21;  // [sid 4][ok 1]
 constexpr uint8_t TcpData    = 0x22;
 constexpr uint8_t TcpAck     = 0x23;
-constexpr uint8_t TcpClose   = 0x24;
+constexpr uint8_t TcpClose   = 0x24;  // [sid 4][seq final 4]; reenviado até chegar TcpCloseAck
+constexpr uint8_t TcpCloseAck = 0x25; // [sid 4]. Versões antigas ignoram (então o fechamento só não é reenviado)
+// Um TcpOpenAck com ok=0 para um stream já aberto serve de "reset": o outro lado fecha o stream na hora.
 constexpr uint32_t HelloMagic = 0x5346444Eu;  // "SFDN"
 }  // namespace direct_msg
 

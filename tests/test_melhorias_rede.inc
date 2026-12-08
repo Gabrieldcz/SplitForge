@@ -301,13 +301,15 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         if (readable_within(dyn, 1500)) accepted = accept(dyn, nullptr, nullptr);
         SF_CHECK(accepted != INVALID_SOCKET, "TcpOpen para porta dinâmica anunciada chegou ao serviço local");
 
-        // sid repetido não sobrescreve o stream existente; sid com bit do Host vindo do guest é recusado
+        // sid repetido não sobrescreve o stream existente: a MESMA abertura repetida (a confirmação se perdeu na
+        // internet) só é confirmada de novo; o mesmo sid para outra porta e o sid com bit do Host são recusados
         const uint64_t refusedBefore = host.get_status().refusedPortPkts;
         g1.send(sf::direct_msg::TcpOpen, 1005, tcp_open_plain(6, dynPort));
         g1.send(sf::direct_msg::TcpOpen, 1006, tcp_open_plain(0x80000007u, dynPort));
+        g1.send(sf::direct_msg::TcpOpen, 1008, tcp_open_plain(6, static_cast<uint16_t>(dynPort + 1)));
         SF_CHECK(!readable_within(dyn, 300), "TcpOpen com sid repetido ou de outro dono não abriu nova conexão");
         SF_CHECK(wait_until([&] { return host.get_status().refusedPortPkts >= refusedBefore + 2; }, 1000),
-                 "sid repetido e sid com bit do Host foram contados como recusados");
+                 "sid repetido para outra porta e sid com bit do Host foram contados como recusados");
 
         // Outro guest (slot 3) não consegue injetar dados no stream do slot 2
         if (accepted != INVALID_SOCKET) {

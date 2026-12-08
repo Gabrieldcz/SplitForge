@@ -62,6 +62,13 @@ inline void disable_udp_connreset(SOCKET s) {
     WSAIoctl(s, SIO_UDP_CONNRESET, &newBehavior, sizeof(newBehavior), nullptr, 0, &bytesRet, nullptr, nullptr);
 }
 
+// Buffers maiores aguentam rajadas (ex.: o mundo do jogo chegando em vários datagramas de uma vez) sem o Windows
+// descartar pacotes porque a thread do túnel ainda não leu os anteriores.
+inline void set_socket_buffers(SOCKET s, int bytes) {
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+}
+
 inline void set_tcp_nodelay(SOCKET s) {
     BOOL nodelay = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));

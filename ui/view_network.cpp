@@ -9,6 +9,35 @@ namespace sf {
 
 using namespace ui_detail;
 
+namespace {
+std::filesystem::path self_exe_path() {
+    wchar_t buf[MAX_PATH * 2]{};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH * 2);
+    return std::filesystem::path(buf);
+}
+}  // namespace
+
+void SplitForgeApp::check_direct_firewall_async() {
+    run_net_task([this]() {
+        const DirectNetFirewallState fw = PreflightChecker::check_direct_net_firewall(self_exe_path());
+        std::string why;
+        if (fw.blockAllInbound) {
+            why = "o Windows está bloqueando todas as conexões de entrada";
+        } else if (fw.udpBlocked) {
+            why = "existe uma regra do firewall bloqueando o SplitForge (talvez alguém clicou em Cancelar no aviso do Windows)";
+        } else if (!fw.udpAllowed) {
+            why = "o SplitForge ainda não tem permissão para receber conexões";
+        }
+        {
+            std::lock_guard<std::mutex> lk(asyncMu_);
+            directFwProfile_   = fw.profileName;
+            directFwBlockText_ = why;
+        }
+        directFwNeedsFix_.store(fw.needs_fix());
+        directFwChecked_.store(true);
+    });
+}
+
 void SplitForgeApp::draw_network_view() {
     ImGui::BeginChild("NetworkScroll", ImVec2(0.0f, 0.0f), false);
     ImGui::SetCursorPos(ImVec2(s(32.0f), s(26.0f)));
@@ -69,6 +98,7 @@ void SplitForgeApp::draw_network_view() {
                 }
                 directNetBusy_.store(false);
             });
+            check_direct_firewall_async();
         }
         ImGui::EndDisabled();
     } else if (dt.mode == DirectTunnelMode::Host) {
@@ -77,6 +107,38 @@ void SplitForgeApp::draw_network_view() {
             ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
             ImGui::TextWrapped("%s", dt.problemMessage.c_str());
             ImGui::PopStyleColor();
+        }
+        // Firewall do Windows fechado: amigos de fora não chegam até aqui (a não ser pelo código de resposta)
+        if (directFwChecked_.load() && directFwNeedsFix_.load()) {
+            std::string why, prof;
+            {
+                std::lock_guard<std::mutex> lk(asyncMu_);
+                why  = directFwBlockText_;
+                prof = directFwProfile_;
+            }
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+            ImGui::TextWrapped("O Firewall do Windows pode barrar seus amigos: %s (rede %s).", why.c_str(), prof.c_str());
+            ImGui::PopStyleColor();
+            ImGui::TextDisabled("Liberar pede permissão de administrador e vale só para o SplitForge.");
+            const bool fixing = directFwFixing_.load();
+            ImGui::BeginDisabled(fixing);
+            if (ui::Button(fixing ? "Liberando…" : "Liberar no firewall", ui::ButtonKind::Secondary,
+                           ImVec2(s(200.0f), s(34.0f)), theme::icon::Lock)) {
+                directFwFixing_.store(true);
+                run_net_task([this]() {
+                    std::string err;
+                    const bool ok = PreflightChecker::request_direct_net_firewall_fix(self_exe_path(), &err);
+                    if (ok) {
+                        post_toast_from_worker("Pronto: o SplitForge foi liberado no Firewall do Windows.", false, 5000);
+                    } else {
+                        post_toast_from_worker(err.empty() ? "Não deu para liberar no firewall." : err, true, 6000);
+                    }
+                    directFwFixing_.store(false);
+                });
+                check_direct_firewall_async();
+            }
+            ImGui::EndDisabled();
         }
         ImGui::Spacing();
 

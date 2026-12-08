@@ -48,9 +48,21 @@ constexpr uint32_t kRpcReqMagic  = 0x53464350u;  // "SFCP"
 constexpr uint32_t kRpcRespMagic = 0x53464352u;  // "SFCR"
 
 constexpr size_t   kTcpChunkSize       = 1024;
-constexpr uint32_t kTcpMaxWindow       = 32;
-constexpr uint64_t kTcpRetransmitMs    = 75;
-constexpr int      kTcpMaxRetries      = 40;
+constexpr uint32_t kTcpMaxWindow       = 64;
+// Reenvio pelo ping medido do par (RTT + metade + folga), dentro destes limites, dobrando a cada tentativa até o teto.
+// Antes era fixo em 75 ms: com ping acima disso tudo era reenviado à toa, e 40 tentativas (3 s) derrubavam a conexão
+// num simples soluço do Wi-Fi.
+constexpr uint64_t kTcpRtoMinMs        = 100;
+constexpr uint64_t kTcpRtoMaxMs        = 1500;
+constexpr uint64_t kTcpRtoBackoffCapMs = 3000;
+constexpr uint64_t kTcpRttUnknownMs    = 250;
+// Sem nenhum progresso (ACK novo, abertura ou fechamento confirmados) por este tempo, o stream é dado como morto.
+constexpr uint64_t kTcpStallMs         = 30000;
+// Maior conteúdo UDP que cabe num pacote do túnel (65507 do UDP - cabeçalho 29 - tag 16 - padding até 16 - 5 do UdpPacket)
+constexpr size_t   kMaxUdpPayload      = 65507 - 29 - 16 - 16 - 5;
+constexpr size_t   kRxBufSize          = 65536;
+constexpr int      kOuterSockBuf       = 1024 * 1024;
+constexpr int      kLocalSockBuf       = 256 * 1024;
 // Teto do que fica esperando o app local ler; acima disso paramos de confirmar dados novos e o outro
 // lado espera (controle de fluxo), em vez de a memória crescer sem limite.
 constexpr size_t   kTcpMaxLocalTxBuf   = 4u * 1024u * 1024u;
@@ -61,6 +73,7 @@ constexpr size_t   kMaxUdpRepliesPerPeer = 64;
 constexpr uint64_t kUdpReplyIdleMs     = 15000;
 constexpr size_t   kMaxRetiredNonces   = 64;
 constexpr uint64_t kPunchIntervalMs    = 300;
+constexpr uint64_t kRehelloSilenceMs   = 3000;
 constexpr uint64_t kIdleWaitNoPeersMs  = 500;
 constexpr uint64_t kIdleWaitPeersMs    = 250;
 constexpr uint16_t kSteamPortSpan      = 31;  // gbe/Goldberg move cada instância para a próxima porta (47584, 47585, ...)
@@ -300,7 +313,9 @@ SOCKET bind_loopback_udp(const std::string& bindIp, uint16_t port, bool allowReu
     net::UdpBindOptions opt;
     opt.reuseAddr = allowReuse;
     opt.broadcast = true;
-    return net::bind_udp_v4(bindIp, port, opt, outPort);
+    SOCKET s = net::bind_udp_v4(bindIp, port, opt, outPort);
+    if (s != INVALID_SOCKET) net::set_socket_buffers(s, kLocalSockBuf);
+    return s;
 }
 
 uint64_t stream_key(uint8_t slot, uint32_t sid) {
@@ -476,6 +491,7 @@ struct DirectTunnel::Impl {
     struct PendingChunk {
         std::vector<uint8_t> data;
         uint64_t             lastSentMs = 0;
+        uint64_t             nextDueMs  = 0;
         int                  retries    = 0;
     };
 
@@ -496,6 +512,17 @@ struct DirectTunnel::Impl {
         std::map<uint32_t, std::vector<uint8_t>> reorderBuf;
         std::vector<uint8_t>                 localTxBuf;
         uint64_t                             lastActivityMs  = 0;
+        // Confiabilidade da abertura e do fechamento (os pacotes de controle também se perdem na internet)
+        bool                                 isOpener        = false;  // este lado mandou o TcpOpen
+        uint16_t                             targetPort      = 0;      // porta pedida no TcpOpen
+        uint64_t                             openSentMs      = 0;
+        int                                  openRetries     = 0;
+        uint64_t                             createdMs       = 0;
+        uint64_t                             closeSentMs     = 0;
+        int                                  closeRetries    = 0;
+        bool                                 closeAcked      = false;
+        bool                                 localShutdown   = false;
+        uint64_t                             lastProgressMs  = 0;      // último ACK novo / confirmação recebida
     };
 
     DirectTunnelMode   mode = DirectTunnelMode::Stopped;
@@ -532,6 +559,9 @@ struct DirectTunnel::Impl {
 
     std::vector<TcpForwarder>                     tcpForwarders;
     std::map<uint64_t, TcpStream>                 tcpStreams;      // chave = (slot << 32) | sid
+    // Streams fechados há pouco (chave -> quando): uma cópia atrasada do TcpOpen não pode abrir uma conexão fantasma
+    std::map<uint64_t, uint64_t>                  recentlyClosed;
+    std::vector<uint8_t>                          rxScratch = std::vector<uint8_t>(kRxBufSize);
     uint32_t                                      nextStreamSeq = 1;
 
     std::shared_ptr<UpnpKeeper> upnpKeeper;
@@ -650,6 +680,32 @@ struct DirectTunnel::Impl {
         send_to_peer(peerSlot, direct_msg::TcpClose, pkt, sizeof(pkt));
     }
 
+    void send_tcp_close_ack(uint8_t peerSlot, uint32_t streamId) {
+        uint8_t pkt[4]{};
+        wr32(pkt, streamId);
+        send_to_peer(peerSlot, direct_msg::TcpCloseAck, pkt, sizeof(pkt));
+    }
+
+    void send_tcp_open(const TcpStream& st) {
+        uint8_t openPkt[6]{};
+        wr32(openPkt, st.streamId);
+        wr16(openPkt + 4, st.targetPort);
+        send_to_peer(st.peerSlot, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
+    }
+
+    // Tempo de reenvio pelo ping medido do par, dobrando a cada tentativa (até o teto)
+    uint64_t rto_for(uint8_t slot, int retries) const {
+        uint64_t base = kTcpRttUnknownMs;
+        auto it = peers.find(slot);
+        if (it != peers.end() && it->second.rttMs >= 0) {
+            const uint64_t rtt = static_cast<uint64_t>(it->second.rttMs);
+            base = rtt + rtt / 2 + 40;
+        }
+        base = std::clamp(base, kTcpRtoMinMs, kTcpRtoMaxMs);
+        const uint64_t v = base << std::min(retries, 5);
+        return std::min(v, std::max(base, kTcpRtoBackoffCapMs));
+    }
+
     // ---------- Recursos locais ----------
 
     void ensure_host_peer_udp_ingress(Peer& peer, uint16_t port) {
@@ -695,6 +751,7 @@ struct DirectTunnel::Impl {
             closesocket(st.sock);
             st.sock = INVALID_SOCKET;
         }
+        recentlyClosed[stream_key(st.peerSlot, st.streamId)] = GetTickCount64();
     }
 
     size_t stream_count_for_slot(uint8_t slot) const {
@@ -711,6 +768,14 @@ struct DirectTunnel::Impl {
             if (it->second.peerSlot == slot) {
                 close_stream(it->second);
                 it = tcpStreams.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        // Quem ocupar este slot depois recomeça a numerar os streams do 1
+        for (auto it = recentlyClosed.begin(); it != recentlyClosed.end(); ) {
+            if (static_cast<uint8_t>(it->first >> 32) == slot) {
+                it = recentlyClosed.erase(it);
             } else {
                 ++it;
             }
@@ -1006,20 +1071,33 @@ struct DirectTunnel::Impl {
             handle_tcp_open(senderSlot, rd32(plain.data()), rd16(plain.data() + 4), nowMs);
             return;
         }
-        if (msgType < direct_msg::TcpOpenAck || msgType > direct_msg::TcpClose) return;
-        if (plain.size() < 5) return;
+        if (msgType < direct_msg::TcpOpenAck || msgType > direct_msg::TcpCloseAck) return;
+        if (plain.size() < 4) return;
 
         // Ack/Data/Close: o stream precisa existir E pertencer a quem mandou (a chave já inclui o slot)
         const uint32_t sid = rd32(plain.data());
         auto it = tcpStreams.find(stream_key(senderSlot, sid));
-        if (it == tcpStreams.end() || it->second.peerSlot != senderSlot) return;
+        if (it == tcpStreams.end() || it->second.peerSlot != senderSlot) {
+            // Fechamento de um stream que já saiu daqui (o ACK anterior se perdeu): confirma de novo para o outro
+            // lado parar de reenviar
+            if (msgType == direct_msg::TcpClose && plain.size() >= 8) send_tcp_close_ack(senderSlot, sid);
+            return;
+        }
         TcpStream& st = it->second;
 
+        if (msgType == direct_msg::TcpCloseAck) {
+            st.closeAcked     = true;
+            st.lastProgressMs = nowMs;
+            return;
+        }
+        if (plain.size() < 5) return;
         if (msgType == direct_msg::TcpOpenAck) {
             if (plain[4] != 0) {
                 st.remoteReady    = true;
                 st.lastActivityMs = nowMs;
+                st.lastProgressMs = nowMs;
             } else {
+                // Recusa da abertura ou "reset" de um stream aberto (o outro lado perdeu a conexão local)
                 close_stream(st);
                 tcpStreams.erase(it);
             }
@@ -1030,6 +1108,11 @@ struct DirectTunnel::Impl {
 
         if (msgType == direct_msg::TcpData) {
             st.lastActivityMs = nowMs;
+            if (st.isOpener && !st.remoteReady) {
+                // Dados do outro lado provam que ele abriu o stream (a confirmação de abertura se perdeu)
+                st.remoteReady    = true;
+                st.lastProgressMs = nowMs;
+            }
             const uint32_t seq = v32;
             if (seq >= st.nextRecvSeq && (seq - st.nextRecvSeq) < (kTcpMaxWindow * 4u) &&
                 st.reorderBuf.size() < 128u && st.reorderBuf.find(seq) == st.reorderBuf.end()) {
@@ -1043,7 +1126,8 @@ struct DirectTunnel::Impl {
             st.lastActivityMs = nowMs;
             const uint32_t ack = v32;
             if (ack > st.ackedSeq && ack <= st.nextSendSeq) {
-                st.ackedSeq = ack;
+                st.ackedSeq       = ack;
+                st.lastProgressMs = nowMs;
                 while (!st.inFlight.empty() && st.inFlight.begin()->first < ack) {
                     st.inFlight.erase(st.inFlight.begin());
                 }
@@ -1054,6 +1138,7 @@ struct DirectTunnel::Impl {
             st.remoteClosed   = true;
             st.remoteFinalSeq = v32;
             st.lastActivityMs = nowMs;
+            send_tcp_close_ack(senderSlot, sid);
         }
     }
 
@@ -1143,6 +1228,19 @@ struct DirectTunnel::Impl {
         const bool sidFromHost = (sid & 0x80000000u) != 0;
         const bool expectHostSid = (mode == DirectTunnelMode::Guest);
         const uint64_t key = stream_key(senderSlot, sid);
+        if (sid != 0 && sidFromHost == expectHostSid) {
+            auto existing = tcpStreams.find(key);
+            if (existing != tcpStreams.end() && !existing->second.isOpener &&
+                existing->second.targetPort == targetPort) {
+                // O outro lado repetiu a abertura porque a nossa confirmação se perdeu: confirma de novo
+                if (!existing->second.localConnecting) send_open_ack(senderSlot, sid, true);
+                return;
+            }
+            if (existing == tcpStreams.end() && recentlyClosed.count(key) != 0) {
+                send_open_ack(senderSlot, sid, false);  // cópia atrasada de um stream que já terminou
+                return;
+            }
+        }
         if (sid == 0 || sidFromHost != expectHostSid || tcpStreams.count(key) != 0) {
             // sid inválido ou já em uso: recusa sem mexer no stream existente (antes sobrescrevia e vazava o socket)
             bump_refused_port();
@@ -1180,6 +1278,9 @@ struct DirectTunnel::Impl {
                 st.sock            = cs;
                 st.localConnecting = (rc != 0);
                 st.remoteReady     = true;
+                st.targetPort      = targetPort;
+                st.createdMs       = nowMs;
+                st.lastProgressMs  = nowMs;
                 st.lastActivityMs  = nowMs;
                 connecting         = st.localConnecting;
                 tcpStreams.emplace(key, std::move(st));
@@ -1314,9 +1415,19 @@ struct DirectTunnel::Impl {
                         send_hello(ep, myClientNonce, static_cast<uint16_t>(guestInvite.accountOffset));
                     }
                 }
-            } else if (nowMs - hostIt->second.lastPingMs >= cfg.keepaliveMs) {
-                hostIt->second.lastPingMs = nowMs;
-                send_ping(1, nowMs);
+            } else {
+                Peer& hp = hostIt->second;
+                if (nowMs - hp.lastPingMs >= cfg.keepaliveMs) {
+                    hp.lastPingMs = nowMs;
+                    send_ping(1, nowMs);
+                }
+                // Host mudo com a sessão aberta: o roteador pode ter trocado a nossa porta (NAT renovado) e o Host
+                // descarta pacotes de um endereço que não conhece. Um HELLO (mesmo nonce, contador novo) faz o Host
+                // atualizar o nosso endereço sem perder o slot; se for só a internet oscilando, não custa nada.
+                if (nowMs - hp.lastRxMs > kRehelloSilenceMs && nowMs - lastPunchMs >= kPunchIntervalMs * 2) {
+                    lastPunchMs = nowMs;
+                    send_hello(hp.ep, myClientNonce, static_cast<uint16_t>(guestInvite.accountOffset));
+                }
             }
             // Evita crescer sem limite com portas de origem efêmeras dos jogos locais
             if (guestClientAddrBySrcPort.size() > 4096) {
@@ -1341,19 +1452,21 @@ struct DirectTunnel::Impl {
             if (p.connected) until(p.lastPingMs + cfg.keepaliveMs);
         }
         for (const auto& [k, st] : tcpStreams) {
-            for (const auto& [seq, pc] : st.inFlight) until(pc.lastSentMs + kTcpRetransmitMs);
+            for (const auto& [seq, pc] : st.inFlight) until(pc.nextDueMs);
+            if (st.isOpener && !st.remoteReady) until(st.openSentMs + rto_for(st.peerSlot, st.openRetries));
+            if (st.closeSent && !st.closeAcked) until(st.closeSentMs + rto_for(st.peerSlot, st.closeRetries));
         }
         return std::max<uint64_t>(wait, 1);
     }
 
     void read_outer(SOCKET s, bool isV6, uint64_t tickMs) {
-        uint8_t rxBuf[4096];
+        uint8_t* rxBuf = rxScratch.data();
         for (int iter = 0; iter < 32; ++iter) {
             EndpointAddr from{};
             from.isIpv6 = isV6;
             int flen = isV6 ? static_cast<int>(sizeof(from.v6)) : static_cast<int>(sizeof(from.v4));
             sockaddr* fp = isV6 ? reinterpret_cast<sockaddr*>(&from.v6) : reinterpret_cast<sockaddr*>(&from.v4);
-            const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0, fp, &flen);
+            const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), static_cast<int>(rxScratch.size()), 0, fp, &flen);
             if (n <= 0) break;
             handle_outer_packet(from, rxBuf, n, tickMs);
         }
@@ -1361,10 +1474,10 @@ struct DirectTunnel::Impl {
 
     void forward_local_udp(SOCKET s, uint8_t slot, uint16_t dstPort, uint8_t flags, bool rememberClient,
                            size_t proxyIdx) {
-        uint8_t rxBuf[4096];
+        uint8_t* rxBuf = rxScratch.data();
         sockaddr_in from{};
         int flen = sizeof(from);
-        const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf) - 5, 0,
+        const int n = recvfrom(s, reinterpret_cast<char*>(rxBuf), static_cast<int>(kMaxUdpPayload), 0,
                                reinterpret_cast<sockaddr*>(&from), &flen);
         if (n <= 0) return;
         const uint16_t srcPort = ntohs(from.sin_port);
@@ -1410,13 +1523,14 @@ struct DirectTunnel::Impl {
             st.peerSlot       = tf.targetSlot;
             st.sock           = cli;
             st.remoteReady    = false;
+            st.isOpener       = true;
+            st.targetPort     = tf.remotePort;
+            st.createdMs      = tickMs;
+            st.openSentMs     = tickMs;
+            st.lastProgressMs = tickMs;
             st.lastActivityMs = tickMs;
+            send_tcp_open(st);
             tcpStreams.emplace(stream_key(tf.targetSlot, sid), std::move(st));
-
-            uint8_t openPkt[6]{};
-            wr32(openPkt, sid);
-            wr16(openPkt + 4, tf.remotePort);
-            send_to_peer(tf.targetSlot, direct_msg::TcpOpen, openPkt, sizeof(openPkt));
             std::lock_guard<std::mutex> lk(statusMu);
             ++status.tcpStreamsOpened;
         }
@@ -1479,6 +1593,7 @@ struct DirectTunnel::Impl {
                         PendingChunk pc;
                         pc.data.assign(chunk, chunk + rn);
                         pc.lastSentMs = tickMs;
+                        pc.nextDueMs  = tickMs + rto_for(st.peerSlot, 0);
                         send_tcp_chunk(st, seq, pc.data);
                         st.inFlight[seq] = std::move(pc);
                         st.lastActivityMs = tickMs;
@@ -1487,17 +1602,28 @@ struct DirectTunnel::Impl {
                     } else if (rn == 0 || (rn < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
                         st.localReadEof = true;
                         if (!st.closeSent) {
-                            st.closeSent = true;
+                            st.closeSent   = true;
+                            st.closeSentMs = tickMs;
                             send_tcp_close(st.peerSlot, st.streamId, st.nextSendSeq);
                         }
                     }
                 }
             }
+            bool clean = false;
             if (!drop && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty()) {
-                if (st.sock != INVALID_SOCKET) shutdown(st.sock, SD_SEND);
-                if (st.localReadEof && st.inFlight.empty()) drop = true;
+                if (st.sock != INVALID_SOCKET && !st.localShutdown) {
+                    shutdown(st.sock, SD_SEND);
+                    st.localShutdown = true;
+                }
+                // Só some quando o outro lado confirmou o nosso fechamento (senão ele ficaria esperando para sempre)
+                if (st.localReadEof && st.inFlight.empty() && st.closeAcked) {
+                    drop  = true;
+                    clean = true;
+                }
             }
             if (drop) {
+                // Erro no socket local: avisa o outro lado para fechar também (TcpOpenAck ok=0 = reset)
+                if (!clean) send_open_ack(st.peerSlot, st.streamId, false);
                 close_stream(st);
                 it = tcpStreams.erase(it);
             } else {
@@ -1506,29 +1632,62 @@ struct DirectTunnel::Impl {
         }
     }
 
-    // Retransmite blocos TCP sem ACK após 75ms e descarta streams mortos/ociosos
+    // Reenvia o que se perdeu (abertura, blocos de dados e fechamento) no tempo do ping medido e descarta streams
+    // sem nenhum progresso por kTcpStallMs (antes eram 3 s fixos: um soluço do Wi-Fi derrubava a conexão do jogo)
     void retransmit_streams(uint64_t tickMs) {
         for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
             auto& st = it->second;
             bool dead = false;
-            if (st.localConnecting && tickMs - st.lastActivityMs > kTcpConnectTimeoutMs) {
-                send_open_ack(st.peerSlot, st.streamId, false);
+            bool notify = true;
+            if (st.localConnecting && tickMs - st.createdMs > kTcpConnectTimeoutMs) {
                 dead = true;
             }
-            for (auto& [seq, pc] : st.inFlight) {
-                if (tickMs - pc.lastSentMs >= kTcpRetransmitMs) {
-                    pc.lastSentMs = tickMs;
-                    if (++pc.retries > kTcpMaxRetries) {
-                        dead = true;
-                        break;
-                    }
-                    send_tcp_chunk(st, seq, pc.data);
+            if (!dead && st.isOpener && !st.remoteReady) {
+                if (tickMs - st.createdMs > kTcpConnectTimeoutMs + kTcpStallMs / 2) {
+                    dead = true;
+                } else if (tickMs - st.openSentMs >= rto_for(st.peerSlot, st.openRetries)) {
+                    st.openSentMs = tickMs;
+                    ++st.openRetries;
+                    send_tcp_open(st);
                 }
             }
-            if (dead || (st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
-                         tickMs - st.lastActivityMs > 4000)) {
+            if (!dead) {
+                for (auto& [seq, pc] : st.inFlight) {
+                    if (tickMs >= pc.nextDueMs) {
+                        pc.lastSentMs = tickMs;
+                        ++pc.retries;
+                        pc.nextDueMs = tickMs + rto_for(st.peerSlot, pc.retries);
+                        send_tcp_chunk(st, seq, pc.data);
+                    }
+                }
+                if (!st.inFlight.empty() && tickMs - st.lastProgressMs > kTcpStallMs) dead = true;
+            }
+            if (!dead && st.closeSent && !st.closeAcked && st.inFlight.empty()) {
+                if (st.closeRetries >= 12) {
+                    st.closeAcked = true;  // outro lado antigo (sem TcpCloseAck) ou já foi embora
+                } else if (tickMs - st.closeSentMs >= rto_for(st.peerSlot, st.closeRetries)) {
+                    st.closeSentMs = tickMs;
+                    ++st.closeRetries;
+                    send_tcp_close(st.peerSlot, st.streamId, st.nextSendSeq);
+                }
+            }
+            if (!dead && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
+                tickMs - st.lastActivityMs > kTcpStallMs) {
+                dead   = true;  // fechou dos dois lados e ficou parado: limpeza
+                notify = false;
+            }
+            if (dead) {
+                if (notify) send_open_ack(st.peerSlot, st.streamId, false);
                 close_stream(st);
                 it = tcpStreams.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        // Esquece os fechados há mais de 2 min
+        for (auto it = recentlyClosed.begin(); it != recentlyClosed.end(); ) {
+            if (tickMs - it->second > 120000) {
+                it = recentlyClosed.erase(it);
             } else {
                 ++it;
             }
@@ -1713,8 +1872,14 @@ struct DirectTunnel::Impl {
             r.summary        = "Modo de teste DirectNet em loopback";
         }
         // Passa os sockets externos para não bloqueantes DEPOIS que as sondagens STUN terminam
-        if (udp6 != INVALID_SOCKET) net::set_nonblocking(udp6);
-        if (udp4 != INVALID_SOCKET) net::set_nonblocking(udp4);
+        if (udp6 != INVALID_SOCKET) {
+            net::set_nonblocking(udp6);
+            net::set_socket_buffers(udp6, kOuterSockBuf);
+        }
+        if (udp4 != INVALID_SOCKET) {
+            net::set_nonblocking(udp4);
+            net::set_socket_buffers(udp4, kOuterSockBuf);
+        }
         return r;
     }
 };

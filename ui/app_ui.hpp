@@ -216,6 +216,13 @@ private:
     char                                          directInviteInBuf_[320]{};
     char                                          directPunchInBuf_[256]{};
     int                                           directGamePort_ = 0;
+    // Firewall do Windows no anfitrião (lido quando a sala abre; o botão pede o UAC para liberar)
+    void check_direct_firewall_async();
+    std::atomic<bool>                             directFwChecked_{false};
+    std::atomic<bool>                             directFwNeedsFix_{false};
+    std::atomic<bool>                             directFwFixing_{false};
+    std::string                                   directFwProfile_;   // protegido por asyncMu_
+    std::string                                   directFwBlockText_; // protegido por asyncMu_
 
     std::vector<GameEntry>                        games_;
     std::vector<GameProfile>                      profiles_;
