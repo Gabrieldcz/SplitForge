@@ -121,9 +121,15 @@ DWORD WINAPI Detour_XInputGetKeystroke(DWORD dwUserIndex, DWORD dwReserved, PXIN
     if (!is_active() || !has_flag(sf::HookFlag_XInputIsolation)) {
         return fn(dwUserIndex, dwReserved, pKey);
     }
-    const int32_t mapped = sf::remap_xinput_user_index(dwUserIndex, state().cfg.assignedXInputSlot);
+    // XUSER_INDEX_ANY (0xFF), o uso mais comum em telas de "aperte qualquer botão", vira o controle deste
+    // jogador; o índice virtual dele é sempre 0.
+    const DWORD virtualIdx = (dwUserIndex == XUSER_INDEX_ANY) ? 0u : dwUserIndex;
+    const int32_t mapped = sf::remap_xinput_user_index(virtualIdx, state().cfg.assignedXInputSlot);
     if (mapped < 0) return ERROR_DEVICE_NOT_CONNECTED;
-    return fn(static_cast<DWORD>(mapped), dwReserved, pKey);
+    const DWORD rc = fn(static_cast<DWORD>(mapped), dwReserved, pKey);
+    // A API preenche UserIndex com o slot físico (ex.: 2); o jogo tem que ver o índice que ele pediu.
+    if (rc == ERROR_SUCCESS && pKey) pKey->UserIndex = static_cast<BYTE>(virtualIdx);
+    return rc;
 }
 
 template <size_t Idx>
@@ -668,8 +674,36 @@ BOOL CALLBACK Detour_DiEnumFilterCbW(const MinimalDiDeviceInstanceW* inst, LPVOI
     return ctx->userCb(inst, ctx->userRef);
 }
 
+// DIDEVCAPS do dinput.h (11 DWORDs); só o dwDevType interessa aqui
+struct MinimalDiDevCaps {
+    DWORD dwSize;
+    DWORD dwFlags;
+    DWORD dwDevType;
+    DWORD rest[8];
+};
+using DiDevGetCapsFn = HRESULT(STDMETHODCALLTYPE*)(void*, MinimalDiDevCaps*);
+
+// Verdadeiro para teclado (DI8DEVTYPE_KEYBOARD=0x13) e mouse (DI8DEVTYPE_MOUSE=0x12)
+bool di_device_is_kbm(void* self) {
+    if (!self) return false;
+    void** vt = *reinterpret_cast<void***>(self);
+    if (!vt || !vt[3]) return false;
+    MinimalDiDevCaps caps{};
+    caps.dwSize = sizeof(caps);
+    if (FAILED(reinterpret_cast<DiDevGetCapsFn>(vt[3])(self, &caps))) return false;
+    const DWORD baseType = caps.dwDevType & 0xFFu;
+    return baseType == 0x12 || baseType == 0x13;
+}
+
 HRESULT STDMETHODCALLTYPE Detour_DiDevSetCoopLevel(void* self, HWND hwnd, DWORD dwFlags) {
-    if (is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
+    // No dinput8 todos os dispositivos dividem a mesma vtable, então este hook pega também teclado e mouse.
+    // Pôr o teclado em segundo plano na cópia de um jogador de controle fazia ela receber as teclas do
+    // jogador de teclado (o P1 apertava W e o P2 andava junto). Teclado/mouse só vão para segundo plano na
+    // cópia do próprio jogador de teclado e mouse.
+    const bool shouldBackground =
+        is_active() && has_flag(sf::HookFlag_DirectInputFilter) &&
+        (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot) || !di_device_is_kbm(self));
+    if (shouldBackground) {
         // DISCL_EXCLUSIVE(0x1) | DISCL_NONEXCLUSIVE(0x2) | DISCL_FOREGROUND(0x4) | DISCL_BACKGROUND(0x8)
         if (dwFlags & 0x04) {
             dwFlags = (dwFlags & ~0x05u) | 0x0Au;  // Troca para DISCL_BACKGROUND | DISCL_NONEXCLUSIVE
