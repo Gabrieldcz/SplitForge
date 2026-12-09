@@ -1079,6 +1079,16 @@ struct DirectTunnel::Impl {
             // Fechamento de um stream que já saiu daqui (o ACK anterior se perdeu): confirma de novo para o outro
             // lado parar de reenviar
             if (msgType == direct_msg::TcpClose && plain.size() >= 8) send_tcp_close_ack(senderSlot, sid);
+            if ((msgType == direct_msg::TcpData || msgType == direct_msg::TcpAck) && plain.size() >= 8) {
+                if (recentlyClosed.count(stream_key(senderSlot, sid)) != 0) {
+                    // Stream que terminou bem aqui: tudo já foi recebido, então confirma (os ACKs finais se perderam)
+                    if (msgType == direct_msg::TcpData) send_tcp_ack(senderSlot, sid, rd32(plain.data() + 4) + 1);
+                } else {
+                    // Stream que não existe deste lado (o reset anterior se perdeu, ou o par voltou depois de cair):
+                    // manda o reset de novo para o outro lado não ficar com uma conexão fantasma ocupando vaga
+                    send_open_ack(senderSlot, sid, false);
+                }
+            }
             return;
         }
         TcpStream& st = it->second;
