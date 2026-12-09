@@ -78,8 +78,11 @@ std::wstring g_artHost  = L"shared.fastly.steamstatic.com";
 uint16_t     g_artPort  = INTERNET_DEFAULT_HTTPS_PORT;
 bool         g_artHttps = true;
 
+// answered = o servidor deu uma resposta definitiva (imagem completa salva ou "não existe"). Falha de rede, tempo
+// esgotado ou resposta cortada no meio deixam answered = false: vale tentar de novo numa próxima vez.
 bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& destFile,
-                              const std::atomic<bool>* cancelFlag) {
+                              const std::atomic<bool>* cancelFlag, bool* answered = nullptr) {
+    if (answered) *answered = false;
     if (cancelFlag && cancelFlag->load()) return false;
     HINTERNET hSession = WinHttpOpen(L"SplitForge/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -102,14 +105,29 @@ bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& de
             DWORD statusSize = sizeof(statusCode);
             if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                     WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) &&
-                statusCode == 200) {
+                statusCode != 200) {
+                if (answered) *answered = (statusCode == 404 || statusCode == 403 || statusCode == 410);
+            } else if (statusCode == 200) {
+                // Tamanho anunciado: o corpo tem de chegar inteiro (antes um pedaço cortado com cabeçalho de JPEG era salvo)
+                DWORD contentLen = 0;
+                DWORD clSize     = sizeof(contentLen);
+                const bool hasLen = WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                                        WINHTTP_HEADER_NAME_BY_INDEX, &contentLen, &clSize,
+                                                        WINHTTP_NO_HEADER_INDEX) != FALSE;
+                bool readFailed = false;
                 std::vector<uint8_t> body;
                 body.reserve(128 * 1024);
                 constexpr size_t kMaxImageBytes = 8 * 1024 * 1024;
-                DWORD avail = 0;
-                while ((!cancelFlag || !cancelFlag->load()) && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                while (!cancelFlag || !cancelFlag->load()) {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(hReq, &avail)) {
+                        readFailed = true;  // conexão caiu no meio
+                        break;
+                    }
+                    if (avail == 0) break;
                     if (body.size() + avail > kMaxImageBytes) {
                         body.clear();
+                        readFailed = true;
                         break;
                     }
                     const size_t oldSz = body.size();
@@ -117,11 +135,15 @@ bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& de
                     DWORD got = 0;
                     if (!WinHttpReadData(hReq, body.data() + oldSz, avail, &got)) {
                         body.clear();
+                        readFailed = true;
                         break;
                     }
                     body.resize(oldSz + got);
                 }
-                if ((!cancelFlag || !cancelFlag->load()) && has_valid_image_magic(body)) {
+                if (hasLen && body.size() != contentLen) readFailed = true;
+                const bool complete = !readFailed && (!cancelFlag || !cancelFlag->load());
+                if (complete && !has_valid_image_magic(body) && answered) *answered = true;  // resposta, mas não é imagem
+                if (complete && has_valid_image_magic(body)) {
                     std::error_code ec;
                     fs::create_directories(destFile.parent_path(), ec);
                     const fs::path tmp = destFile.wstring() + L".tmp";
@@ -130,8 +152,11 @@ bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& de
                         if (ofs) ofs.write(reinterpret_cast<const char*>(body.data()),
                                            static_cast<std::streamsize>(body.size()));
                     }
-                    if (MoveFileExW(tmp.c_str(), destFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    std::error_code sec;
+                    const bool wrote = fs::file_size(tmp, sec) == body.size() && !sec;  // disco cheio: não troca a capa
+                    if (wrote && MoveFileExW(tmp.c_str(), destFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                         saved = true;
+                        if (answered) *answered = true;
                     } else {
                         fs::remove(tmp, ec);
                     }
@@ -382,32 +407,39 @@ bool fetch_missing_steam_cdn_art(uint32_t steamAppId,
     fs::create_directories(appDir, ec);
     const std::wstring baseUrl = L"/store_item_assets/steam/apps/" + std::to_wstring(steamAppId) + L"/";
     bool updated = false;
+    // Só marca como visto quando o servidor respondeu de verdade a todos os pedidos (sem internet ou com a conexão
+    // caindo, antes o carimbo era gravado e a capa nunca mais era buscada)
+    bool allAnswered = true;
+    bool answered    = false;
 
     if (needHero && (!cancelFlag || !cancelFlag->load())) {
         const fs::path dst = appDir / L"library_hero.jpg";
-        if (http_download_image_file(baseUrl + L"library_hero.jpg", dst, cancelFlag)) {
+        if (http_download_image_file(baseUrl + L"library_hero.jpg", dst, cancelFlag, &answered)) {
             inOutArt.heroPath = dst;
             updated = true;
         }
+        allAnswered = allAnswered && answered;
     }
     if (needLogo && (!cancelFlag || !cancelFlag->load())) {
         const fs::path dst = appDir / L"logo.png";
-        if (http_download_image_file(baseUrl + L"logo.png", dst, cancelFlag)) {
+        if (http_download_image_file(baseUrl + L"logo.png", dst, cancelFlag, &answered)) {
             inOutArt.logoPath = dst;
             updated = true;
         }
+        allAnswered = allAnswered && answered;
     }
     if (needHeader && (!cancelFlag || !cancelFlag->load())) {
         const fs::path dst = appDir / L"header.jpg";
-        if (http_download_image_file(baseUrl + L"header.jpg", dst, cancelFlag)) {
+        if (http_download_image_file(baseUrl + L"header.jpg", dst, cancelFlag, &answered)) {
             inOutArt.headerPath = dst;
             if (inOutArt.heroPath.empty()) inOutArt.heroPath = dst;
             updated = true;
         }
+        allAnswered = allAnswered && answered;
     }
 
     // Só grava o carimbo .checked quando o download não foi cancelado no meio
-    if (!cancelFlag || !cancelFlag->load()) {
+    if (allAnswered && (!cancelFlag || !cancelFlag->load())) {
         std::ofstream ofs(stampFile, std::ios::binary | std::ios::trunc);
         if (ofs) ofs << (updated ? "ok" : "checked");
     }
