@@ -1046,6 +1046,33 @@ void bug26_textura_liberada_no_meio_do_quadro(const fs::path& root) {
     fs::remove_all(dir, ec);
 }
 
+// Bug 27: o SplitForge registrava os controles com RIDEV_INPUTSINK (receber mesmo em segundo plano). Com os jogos
+// rodando, cada leitura de cada controle (250 a 1000 por segundo) virava uma mensagem WM_INPUT que acordava o laço da
+// interface: CPU gasta à toa durante toda a partida. O "Detectar controle" só é usado com o SplitForge em primeiro plano.
+void bug27_controles_acordam_o_app_em_segundo_plano(const fs::path&) {
+    HWND w = CreateWindowExW(0, L"STATIC", L"bug27", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!w) {
+        SF_CHECK(false, "bug27: janela de mensagens criada");
+        return;
+    }
+    sf::DeviceManager::register_host_raw_input(w);
+    UINT n = 0;
+    GetRegisteredRawInputDevices(nullptr, &n, sizeof(RAWINPUTDEVICE));
+    std::vector<RAWINPUTDEVICE> regs(n);
+    if (n) GetRegisteredRawInputDevices(regs.data(), &n, sizeof(RAWINPUTDEVICE));
+    bool sink = false;
+    for (const auto& r : regs) {
+        if (r.usUsagePage == 0x01 && (r.usUsage == 0x04 || r.usUsage == 0x05) && (r.dwFlags & RIDEV_INPUTSINK)) sink = true;
+    }
+    SF_CHECK(!regs.empty() && !sink, "bug27: controles não acordam o SplitForge quando ele está em segundo plano");
+    for (auto& r : regs) {
+        r.dwFlags    = RIDEV_REMOVE;
+        r.hwndTarget = nullptr;
+    }
+    if (!regs.empty()) RegisterRawInputDevices(regs.data(), static_cast<UINT>(regs.size()), sizeof(RAWINPUTDEVICE));
+    DestroyWindow(w);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1077,4 +1104,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug24_historico_retrobat_com_e_comercial(tempRoot);
     caca_detail::bug25_nomes_iguais_trocam_de_arquivo(tempRoot);
     caca_detail::bug26_textura_liberada_no_meio_do_quadro(tempRoot);
+    caca_detail::bug27_controles_acordam_o_app_em_segundo_plano(tempRoot);
 }
