@@ -229,6 +229,7 @@ struct PeerState {
 
     std::vector<uint8_t> tcpRxBuf;
     std::vector<uint8_t> tcpTxBuf;
+    bool                 tcpBatching = false;
 
     std::string      appId;
     std::string      appVersion;
@@ -518,7 +519,8 @@ struct PhotonLocalServer::Impl {
     void queue_tcp_bytes(PeerState& peer, const uint8_t* data, size_t len) {
         if (!peer.isTcp || peer.sock == INVALID_SOCKET || !data || len == 0) return;
         peer.tcpTxBuf.insert(peer.tcpTxBuf.end(), data, data + len);
-        flush_tcp_tx(peer);
+        // Durante a leitura de uma rajada as respostas se acumulam e saem num send() só no fim
+        if (!peer.tcpBatching) flush_tcp_tx(peer);
     }
 
     void flush_tcp_tx(PeerState& peer) {
@@ -1699,32 +1701,45 @@ struct PhotonLocalServer::Impl {
         // Parse do enquadramento TCP do TPeer do Photon (conferido em SocketTcp.ReceiveLoop do Photon3Unity3D.dll):
         //  - 0xF0 + 4B clientTime => 9B pong [0xF0, BE32(serverTime), clientTime[0..3]]
         //  - 0xFB + BE32(totalLen) + chan + flag + payload[totalLen-7]
-        while (!peer.tcpRxBuf.empty()) {
-            const uint8_t tag = peer.tcpRxBuf[0];
+        // Os quadros são consumidos por um índice e o buffer é encurtado uma vez só no fim (apagar do começo a cada
+        // quadro custava tempo quadrático numa rajada); as respostas saem juntas num único send()
+        size_t pos = 0;
+        bool ok = true;
+        peer.tcpBatching = true;
+        while (pos < peer.tcpRxBuf.size()) {
+            const uint8_t* cur  = peer.tcpRxBuf.data() + pos;
+            const size_t   left = peer.tcpRxBuf.size() - pos;
+            const uint8_t  tag  = cur[0];
             if (tag == 0xF0) {
-                if (peer.tcpRxBuf.size() < 5) break;
+                if (left < 5) break;
                 uint8_t pong[9]{};
                 pong[0] = 0xF0;
                 wr_be32(pong + 1, now_ms32());
-                std::memcpy(pong + 5, peer.tcpRxBuf.data() + 1, 4);
-                peer.tcpRxBuf.erase(peer.tcpRxBuf.begin(), peer.tcpRxBuf.begin() + 5);
+                std::memcpy(pong + 5, cur + 1, 4);
+                pos += 5;
                 queue_tcp_bytes(peer, pong, sizeof(pong));
             } else if (tag == 0xFB) {
-                if (peer.tcpRxBuf.size() < 7) break;
-                const uint32_t totalLen = rd_be32(peer.tcpRxBuf.data() + 1);
-                if (totalLen < 7 || totalLen > 4 * 1024 * 1024) return false;
-                if (peer.tcpRxBuf.size() < totalLen) break;
-
-                const uint8_t chan     = peer.tcpRxBuf[5];
-                const bool    reliable = (peer.tcpRxBuf[6] == 0);
-                std::vector<uint8_t> payload(peer.tcpRxBuf.begin() + 7, peer.tcpRxBuf.begin() + totalLen);
-                peer.tcpRxBuf.erase(peer.tcpRxBuf.begin(), peer.tcpRxBuf.begin() + totalLen);
+                if (left < 7) break;
+                const uint32_t totalLen = rd_be32(cur + 1);
+                if (totalLen < 7 || totalLen > 4 * 1024 * 1024) {
+                    ok = false;
+                    break;
+                }
+                if (left < totalLen) break;
+                const uint8_t chan     = cur[5];
+                const bool    reliable = (cur[6] == 0);
+                std::vector<uint8_t> payload(cur + 7, cur + totalLen);
+                pos += totalLen;
                 dispatch_photon_message(peer, payload.data(), payload.size(), chan, reliable);
             } else {
-                return false;  // Magic de enquadramento TCP desconhecido
+                ok = false;  // Magic de enquadramento TCP desconhecido
+                break;
             }
         }
-        return true;
+        peer.tcpBatching = false;
+        if (pos > 0) peer.tcpRxBuf.erase(peer.tcpRxBuf.begin(), peer.tcpRxBuf.begin() + static_cast<ptrdiff_t>(pos));
+        flush_tcp_tx(peer);
+        return ok;
     }
 
     void close_all_tcp_peers(std::unordered_map<uint64_t, std::unique_ptr<PeerState>>& pm) {
