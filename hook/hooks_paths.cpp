@@ -94,13 +94,26 @@ HRESULT WINAPI Detour_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags,
     return g_origSHGetKnownFolderPath ? g_origSHGetKnownFolderPath(rfid, dwFlags, hToken, ppszPath) : E_FAIL;
 }
 
+namespace logic = sf::hook::logic;
+
+// Nome curto 8.3 (só ASCII, cabe em MAX_PATH) para caminhos longos ou com letras fora da página de código
+std::wstring short_path_of(std::wstring_view path) {
+    const std::wstring z(path);
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetShortPathNameW(z.c_str(), buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    return std::wstring(buf, n);
+}
+
 HRESULT WINAPI Detour_SHGetFolderPathW(HWND hwnd, int csidl, HANDLE hToken, DWORD dwFlags, LPWSTR pszPath) {
     TlsReentryGuard guard(g_pathTls);
     if (guard.entered && is_active() && has_flag(sf::HookFlag_PathRedirect) && pszPath &&
         !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
         if (const wchar_t* mapped = map_csidl(csidl)) {
             ensure_dir_exists(mapped);
-            sf::safe_wcscpy(pszPath, MAX_PATH, mapped);
+            if (logic::copy_redirect_path_w(mapped, pszPath, MAX_PATH, short_path_of) != logic::RedirectCopy::Ok) {
+                return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+            }
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
             return S_OK;
         }
@@ -114,11 +127,11 @@ HRESULT WINAPI Detour_SHGetFolderPathA(HWND hwnd, int csidl, HANDLE hToken, DWOR
         !is_caller_os_or_driver_module(/*skipShellThunks=*/true)) {
         if (const wchar_t* mapped = map_csidl(csidl)) {
             ensure_dir_exists(mapped);
-            const int written = WideCharToMultiByte(CP_ACP, 0, mapped, -1, pszPath, MAX_PATH, nullptr, nullptr);
-            if (written > 0) {
-                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
-                return S_OK;
+            if (logic::copy_redirect_path_a(mapped, pszPath, MAX_PATH, CP_ACP, short_path_of) != logic::RedirectCopy::Ok) {
+                return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);  // nunca a pasta real: saves misturados
             }
+            if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->pathRedirectCount);
+            return S_OK;
         }
     }
     return g_origSHGetFolderPathA ? g_origSHGetFolderPathA(hwnd, csidl, hToken, dwFlags, pszPath) : E_FAIL;
