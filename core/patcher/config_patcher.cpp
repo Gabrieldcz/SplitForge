@@ -438,12 +438,29 @@ bool ConfigPatcher::patch_hkcu_registry(const std::string& subkey,
         const std::string typeLower = to_lower_ascii(op.regValueType);
 
         if (typeLower == "dword") {
-            DWORD val = 0;
-            try {
-                val = static_cast<DWORD>(std::stoul(expanded));
-            } catch (...) {
-                val = 0;
+            // Decimal ou hexadecimal com 0x (como os tweaks de registro costumam vir), inteiro e até 0xFFFFFFFF.
+            // Antes "0x10" virava 0 e lixo gravava 0 sem aviso.
+            const std::string txt = trim_ws(expanded);
+            const bool isHex = txt.size() > 2 && txt[0] == '0' && (txt[1] == 'x' || txt[1] == 'X');
+            const std::string digits = isHex ? txt.substr(2) : txt;
+            uint64_t acc = 0;
+            bool valid = !digits.empty() && digits.size() <= (isHex ? 8u : 10u);
+            for (char c : digits) {
+                if (!valid) break;
+                int d = -1;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (isHex && c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                else if (isHex && c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                if (d < 0) valid = false;
+                else acc = acc * (isHex ? 16u : 10u) + static_cast<uint64_t>(d);
             }
+            if (!valid || acc > 0xFFFFFFFFull) {
+                if (outErr) *outErr = "O valor \"" + expanded + "\" do perfil nao e um numero valido para " + op.regValueName +
+                                      " (REG_DWORD); o patch foi recusado.";
+                ok = false;
+                break;
+            }
+            const DWORD val = static_cast<DWORD>(acc);
             const LONG rc = RegSetValueExW(hKey, wName.c_str(), 0, REG_DWORD,
                                            reinterpret_cast<const BYTE*>(&val), sizeof(val));
             if (rc != ERROR_SUCCESS) {
