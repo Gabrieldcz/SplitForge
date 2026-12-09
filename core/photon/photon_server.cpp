@@ -252,6 +252,16 @@ struct PeerState {
     std::map<uint8_t, uint32_t>            outReliableSeq;
     std::map<uint8_t, uint32_t>            outUnreliableSeq;
     std::map<uint8_t, std::set<uint32_t>>  seenReliableSeq;  // descarta comandos confiáveis recebidos em duplicidade
+    // Entrega em ordem por canal (como o ENet): o próximo número esperado (0 = canal ainda sem comando) e os comandos
+    // que chegaram antes do anterior, guardados até o buraco ser preenchido pelo reenvio
+    struct HeldReliable {
+        uint8_t              type = 0;
+        std::vector<uint8_t> bytes;
+    };
+    std::map<uint8_t, uint32_t>                             nextInOrderSeq;
+    std::map<uint8_t, std::map<uint32_t, HeldReliable>>    heldReliable;
+    std::map<uint8_t, uint64_t>                             heldSinceTick;
+    size_t                                                  heldBytes = 0;
     std::deque<PendingReliable>            resendQueue;
     std::map<uint64_t, FragmentAssembly>   fragments;        // chave = (channel<<32)|startSeq
     uint64_t*                              fragBudget = nullptr;  // Contador global de bytes de remontagem do servidor
@@ -547,6 +557,118 @@ struct PhotonLocalServer::Impl {
             peer.tcpTxBuf.erase(peer.tcpTxBuf.begin(), peer.tcpTxBuf.begin() + sent);
             ++packetsOut;
         }
+    }
+
+    // Monta um fragmento (já confirmado e sem repetição); quando a mensagem fica completa, executa
+    void process_fragment_cmd(PeerState& peer, uint8_t chanId, const uint8_t* cmdPtr, uint32_t cmdLen) {
+        if (cmdLen < 32 || !peer.connected) return;  // Fragmento só de peer já conectado
+        const uint32_t startSeq  = rd_be32(cmdPtr + 12);
+        const uint32_t fragCount = rd_be32(cmdPtr + 16);
+        const uint32_t fragNum   = rd_be32(cmdPtr + 20);
+        const uint32_t totalLen  = rd_be32(cmdPtr + 24);
+        const uint32_t fragOff   = rd_be32(cmdPtr + 28);
+        const uint32_t chunkLen  = cmdLen - 32;
+
+        if (fragCount == 0 || fragCount > 512 || fragNum >= fragCount || totalLen == 0 ||
+            totalLen > 2 * 1024 * 1024 ||
+            static_cast<uint64_t>(fragOff) + static_cast<uint64_t>(chunkLen) > static_cast<uint64_t>(totalLen)) {
+            return;
+        }
+        const uint64_t fKey = (static_cast<uint64_t>(chanId) << 32) | startSeq;
+        if (peer.fragments.find(fKey) == peer.fragments.end()) {
+            // Até 32 remontagens por peer E um teto global de memória para todos os peers juntos
+            if (peer.fragments.size() >= 32 ||
+                fragmentBytesInUse + totalLen > static_cast<uint64_t>(cfg.maxFragmentBytes)) {
+                ++refusedDatagrams;
+                return;
+            }
+        }
+        auto& fa = peer.fragments[fKey];
+        if (fa.fragCount == 0) {
+            fragmentBytesInUse += totalLen;
+            fa.totalLength = totalLen;
+            fa.fragCount   = fragCount;
+            fa.gotPart.assign(fragCount, false);
+            fa.buffer.assign(totalLen, 0);
+            fa.createdTick = GetTickCount64();
+        } else if (fa.totalLength != totalLen || fa.fragCount != fragCount) {
+            return;
+        }
+        if (fragNum < fa.gotPart.size() && !fa.gotPart[fragNum] &&
+            static_cast<uint64_t>(fragOff) + static_cast<uint64_t>(chunkLen) <= fa.buffer.size()) {
+            std::memcpy(fa.buffer.data() + fragOff, cmdPtr + 32, chunkLen);
+            fa.gotPart[fragNum] = true;
+            ++fa.received;
+        }
+        if (fa.received >= fa.fragCount) {
+            std::vector<uint8_t> complete = std::move(fa.buffer);
+            peer.release_fragment(fa);
+            peer.fragments.erase(fKey);
+            dispatch_photon_message(peer, complete.data(), complete.size(), chanId, true);
+        }
+    }
+
+    void process_reliable_cmd(PeerState& peer, uint8_t type, uint8_t chanId, const uint8_t* cmdPtr, uint32_t cmdLen) {
+        if (type == kCmdSendFragment || type == kCmdSendFragmentUnsequenced) {
+            process_fragment_cmd(peer, chanId, cmdPtr, cmdLen);
+        } else if (cmdLen >= 12) {
+            dispatch_photon_message(peer, cmdPtr + 12, cmdLen - 12, chanId, true);
+        }
+    }
+
+    // Executa os comandos guardados do canal em ordem e segue de onde parou (buraco que não fecha em 1,5 s)
+    void flush_held_reliable(PeerState& peer, uint8_t chanId) {
+        auto& held = peer.heldReliable[chanId];
+        while (!held.empty()) {
+            auto it = held.begin();
+            PeerState::HeldReliable hc = std::move(it->second);
+            const uint32_t seq = it->first;
+            held.erase(it);
+            peer.heldBytes -= std::min(peer.heldBytes, hc.bytes.size());
+            peer.nextInOrderSeq[chanId] = seq + 1;
+            process_reliable_cmd(peer, hc.type, chanId, hc.bytes.data(), static_cast<uint32_t>(hc.bytes.size()));
+        }
+        peer.heldSinceTick.erase(chanId);
+    }
+
+    // Antes cada comando confiável era executado na ordem em que CHEGAVA: com um pacote perdido o seguinte passava na
+    // frente do reenvio. Agora segue a sequência do canal; o que chega adiantado espera o buraco ser preenchido.
+    void deliver_reliable_in_order(PeerState& peer, uint8_t type, uint8_t chanId, uint32_t relSeq,
+                                   const uint8_t* cmdPtr, uint32_t cmdLen) {
+        uint32_t& next = peer.nextInOrderSeq[chanId];
+        if (next == 0) next = relSeq;
+        if (relSeq < next) {  // atrasado demais (o buraco já foi liberado): executa assim mesmo
+            process_reliable_cmd(peer, type, chanId, cmdPtr, cmdLen);
+            return;
+        }
+        if (relSeq > next) {
+            auto& held = peer.heldReliable[chanId];
+            if (held.size() >= 512 || peer.heldBytes + cmdLen > 4u * 1024 * 1024) {
+                flush_held_reliable(peer, chanId);  // cliente muito adiantado: não segura memória sem fim
+                process_reliable_cmd(peer, type, chanId, cmdPtr, cmdLen);
+                peer.nextInOrderSeq[chanId] = relSeq + 1;
+                return;
+            }
+            if (held.empty()) peer.heldSinceTick[chanId] = GetTickCount64();
+            PeerState::HeldReliable hc;
+            hc.type = type;
+            hc.bytes.assign(cmdPtr, cmdPtr + cmdLen);
+            peer.heldBytes += hc.bytes.size();
+            held.emplace(relSeq, std::move(hc));
+            return;
+        }
+        process_reliable_cmd(peer, type, chanId, cmdPtr, cmdLen);
+        ++next;
+        auto& held = peer.heldReliable[chanId];
+        for (auto it = held.find(next); it != held.end(); it = held.find(next)) {
+            PeerState::HeldReliable hc = std::move(it->second);
+            held.erase(it);
+            peer.heldBytes -= std::min(peer.heldBytes, hc.bytes.size());
+            ++next;
+            process_reliable_cmd(peer, hc.type, chanId, hc.bytes.data(), static_cast<uint32_t>(hc.bytes.size()));
+        }
+        if (held.empty()) peer.heldSinceTick.erase(chanId);
+        else peer.heldSinceTick[chanId] = GetTickCount64();
     }
 
     void send_photon_payload(PeerState& peer, const std::vector<uint8_t>& payload, uint8_t channel, bool reliable) {
@@ -1634,7 +1756,11 @@ struct PhotonLocalServer::Impl {
                     auto& seen = peer->seenReliableSeq[chanId];
                     if (!seen.insert(relSeq).second) break;  // Retransmissão duplicada
                     while (seen.size() > 2048) seen.erase(seen.begin());  // cabe uma mensagem de 512 fragmentos
-                    dispatch_photon_message(*peer, cmdPtr + 12, cmdLen - 12, chanId, true);
+                    if (cmdType == kCmdSendReliable) {
+                        deliver_reliable_in_order(*peer, cmdType, chanId, relSeq, cmdPtr, cmdLen);
+                    } else {
+                        dispatch_photon_message(*peer, cmdPtr + 12, cmdLen - 12, chanId, true);
+                    }
                     break;
                 }
                 case kCmdSendUnreliable:
@@ -1655,49 +1781,10 @@ struct PhotonLocalServer::Impl {
                         if (!seenF.insert(relSeq).second) break;
                         while (seenF.size() > 2048) seenF.erase(seenF.begin());
                     }
-                    const uint32_t startSeq  = rd_be32(cmdPtr + 12);
-                    const uint32_t fragCount = rd_be32(cmdPtr + 16);
-                    const uint32_t fragNum   = rd_be32(cmdPtr + 20);
-                    const uint32_t totalLen  = rd_be32(cmdPtr + 24);
-                    const uint32_t fragOff   = rd_be32(cmdPtr + 28);
-                    const uint32_t chunkLen  = cmdLen - 32;
-
-                    if (fragCount == 0 || fragCount > 512 || fragNum >= fragCount || totalLen == 0 ||
-                        totalLen > 2 * 1024 * 1024 ||
-                        static_cast<uint64_t>(fragOff) + static_cast<uint64_t>(chunkLen) > static_cast<uint64_t>(totalLen)) {
-                        break;
-                    }
-                    const uint64_t fKey = (static_cast<uint64_t>(chanId) << 32) | startSeq;
-                    if (peer->fragments.find(fKey) == peer->fragments.end()) {
-                        // Até 32 remontagens por peer E um teto global de memória para todos os peers juntos
-                        if (peer->fragments.size() >= 32 ||
-                            fragmentBytesInUse + totalLen > static_cast<uint64_t>(cfg.maxFragmentBytes)) {
-                            ++refusedDatagrams;
-                            break;
-                        }
-                    }
-                    auto& fa = peer->fragments[fKey];
-                    if (fa.fragCount == 0) {
-                        fragmentBytesInUse += totalLen;
-                        fa.totalLength = totalLen;
-                        fa.fragCount   = fragCount;
-                        fa.gotPart.assign(fragCount, false);
-                        fa.buffer.assign(totalLen, 0);
-                        fa.createdTick = GetTickCount64();
-                    } else if (fa.totalLength != totalLen || fa.fragCount != fragCount) {
-                        break;
-                    }
-                    if (fragNum < fa.gotPart.size() && !fa.gotPart[fragNum] &&
-                        static_cast<uint64_t>(fragOff) + static_cast<uint64_t>(chunkLen) <= fa.buffer.size()) {
-                        std::memcpy(fa.buffer.data() + fragOff, cmdPtr + 32, chunkLen);
-                        fa.gotPart[fragNum] = true;
-                        ++fa.received;
-                    }
-                    if (fa.received >= fa.fragCount) {
-                        std::vector<uint8_t> complete = std::move(fa.buffer);
-                        peer->release_fragment(fa);
-                        peer->fragments.erase(fKey);
-                        dispatch_photon_message(*peer, complete.data(), complete.size(), chanId, true);
+                    if (cmdType == kCmdSendFragment) {
+                        deliver_reliable_in_order(*peer, cmdType, chanId, relSeq, cmdPtr, cmdLen);
+                    } else {
+                        process_fragment_cmd(*peer, chanId, cmdPtr, cmdLen);
                     }
                     break;
                 }
@@ -1846,6 +1933,12 @@ struct PhotonLocalServer::Impl {
                     staleKeys.push_back(k);
                     continue;
                 }
+                // Buraco na sequência que o reenvio não fechou em 1,5 s: executa o que estava esperando, em ordem
+                std::vector<uint8_t> canaisPresos;
+                for (const auto& [ch, since] : peer->heldSinceTick) {
+                    if (now - since >= 1500) canaisPresos.push_back(ch);
+                }
+                for (uint8_t ch : canaisPresos) flush_held_reliable(*peer, ch);
                 // Descarta montagens de fragmentos incompletas com mais de 15s (evita vazamento quando rajadas UDP se perdem)
                 for (auto fit = peer->fragments.begin(); fit != peer->fragments.end(); ) {
                     if (now - fit->second.createdTick > 15000) {
