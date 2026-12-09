@@ -2,6 +2,7 @@
 // Incluído por test_main.cpp antes de main(): usa SF_CHECK e g_passed/g_failed.
 
 #include <shellapi.h>
+#include <set>
 #include "ui/texture_manager.hpp"
 #include "ui/ui_logic.hpp"
 
@@ -1219,6 +1220,73 @@ void bug35_pasta_redirecionada_truncada_ou_real(const fs::path&) {
              "bug35: caminho comum continua igual");
 }
 
+// Bug 36: o servidor Photon não reconhecia fragmento retransmitido depois que a mensagem já tinha sido montada.
+// Quando o ACK do servidor se perdia e o cliente reenviava os fragmentos, a mensagem inteira era montada e
+// executada DE NOVO: RPC/evento/operação em dobro (ex.: item comprado duas vezes, dano aplicado duas vezes).
+void bug36_fragmentos_reenviados_executam_de_novo(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48468;
+    pc.masterServerPort = 48465;
+    pc.gameServerPort   = 48466;
+    pc.enableTcp        = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug36: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    photon_entrar(c, 48466, "76561197960200036", "SALA_B36");
+    // RaiseEvent para todos (inclusive quem mandou): cada execução conta um evento repassado
+    sf::photon::OperationRequest ev;
+    ev.opCode      = 253;
+    ev.params[244] = sf::photon::PhotonValue::make_byte(7);
+    ev.params[246] = sf::photon::PhotonValue::make_byte(1);
+    ev.params[245] = sf::photon::PhotonValue::make_string(std::string(300, 'z'));
+    auto body = sf::photon::serialize_operation_request(sf::photon::ProtocolVersion::V18, ev);
+    std::vector<uint8_t> msg(2 + body.size());
+    msg[0] = 0xF3;
+    msg[1] = 2;
+    std::memcpy(msg.data() + 2, body.data(), body.size());
+    const uint32_t total = static_cast<uint32_t>(msg.size());
+    const uint32_t meio  = total / 2;
+    auto be = [](std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>(x >> 24));
+        v.push_back(static_cast<uint8_t>(x >> 16));
+        v.push_back(static_cast<uint8_t>(x >> 8));
+        v.push_back(static_cast<uint8_t>(x));
+    };
+    const uint32_t seqBase = c.seq;
+    auto enviar_fragmentos = [&]() {
+        c.seq = seqBase;
+        const uint32_t start = seqBase + 1;
+        for (uint32_t n = 0; n < 2; ++n) {
+            const uint32_t off = n == 0 ? 0 : meio;
+            const uint32_t len = n == 0 ? meio : total - meio;
+            std::vector<uint8_t> f;
+            be(f, start);
+            be(f, 2);
+            be(f, n);
+            be(f, total);
+            be(f, off);
+            f.insert(f.end(), msg.begin() + off, msg.begin() + off + len);
+            c.send_cmd(8, 0, f);
+        }
+    };
+    Sleep(200);
+    const uint64_t antes = srv.get_stats().eventsRelayed;
+    enviar_fragmentos();
+    Sleep(150);
+    enviar_fragmentos();  // o ACK "se perdeu": o cliente reenvia os mesmos fragmentos (mesmos números)
+    Sleep(150);
+    enviar_fragmentos();
+    Sleep(400);
+    const uint64_t vezes = srv.get_stats().eventsRelayed - antes;
+    SF_CHECK(vezes == 1, "bug36: mensagem fragmentada reenviada é executada uma vez só (" + std::to_string(vezes) + "x)");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1259,4 +1327,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug33_dois_controles_iguais_mesmo_joystick(tempRoot);
     caca_detail::bug34_retangulo_volta_ao_do_lancamento(tempRoot);
     caca_detail::bug35_pasta_redirecionada_truncada_ou_real(tempRoot);
+    caca_detail::bug36_fragmentos_reenviados_executam_de_novo(tempRoot);
 }
