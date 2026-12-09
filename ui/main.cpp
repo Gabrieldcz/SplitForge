@@ -385,7 +385,8 @@ LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_INPUT:
             if (g_app) g_app->on_raw_input(lParam);
-            return 0;
+            // A documentação pede o DefWindowProc no WM_INPUT para o sistema liberar os dados da entrada
+            return ::DefWindowProcW(hWnd, msg, wParam, lParam);
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED) {
                 if (g_app) g_app->on_window_minimized(true);

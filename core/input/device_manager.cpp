@@ -257,15 +257,17 @@ uint64_t DeviceManager::raw_device_list_signature() {
 
 bool DeviceManager::register_host_raw_input(HWND hostHwnd) {
     if (!hostHwnd) return false;
+    // Sem RIDEV_INPUTSINK: só recebe os controles com o SplitForge em primeiro plano (onde fica o "Detectar").
+    // Em segundo plano, com os jogos rodando, cada leitura de controle (250 a 1000 por segundo) acordava a interface.
     RAWINPUTDEVICE rids[2]{};
     rids[0].usUsagePage = 0x01;
     rids[0].usUsage     = 0x05;  // Gamepad
-    rids[0].dwFlags     = RIDEV_INPUTSINK;
+    rids[0].dwFlags     = 0;
     rids[0].hwndTarget  = hostHwnd;
 
     rids[1].usUsagePage = 0x01;
     rids[1].usUsage     = 0x04;  // Joystick
-    rids[1].dwFlags     = RIDEV_INPUTSINK;
+    rids[1].dwFlags     = 0;
     rids[1].hwndTarget  = hostHwnd;
 
     return RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE)) != FALSE;
