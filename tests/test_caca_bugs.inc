@@ -790,6 +790,33 @@ void bug18_lista_vazia_zera_isolamento_de_controles(const fs::path&) {
     sm.test_set_instances({});
 }
 
+// Bug 19: a cópia para o RetroBat só comparava o TAMANHO. Um perfil editado com o mesmo número de bytes ("1920" ->
+// "2560", porta 47584 -> 47585) ou uma versão nova do SplitForge.exe com o mesmo tamanho nunca chegava ao RetroBat.
+void bug19_retrobat_compara_so_tamanho(const fs::path& root) {
+    std::error_code ec;
+    const fs::path rb  = root / L"bug19_rb";
+    const fs::path bin = root / L"bug19_bin";
+    fs::remove_all(rb, ec);
+    fs::remove_all(bin, ec);
+    fs::create_directories(rb / L"emulationstation" / L".emulationstation", ec);
+    fs::create_directories(bin / L"profiles", ec);
+    const std::string v1 = std::string("{\"width\": 1920, \"pad\": \"") + std::string(80, 'x') + "\"}";
+    std::string v2 = v1;
+    v2.replace(v2.find("1920"), 4, "2560");
+    { std::ofstream(bin / L"profiles" / L"jogo.json", std::ios::binary) << v1; }
+    sf::AppSettings st;
+    sf::RetroBatSync::install_integration(rb, bin, st, false);
+    Sleep(50);
+    { std::ofstream(bin / L"profiles" / L"jogo.json", std::ios::binary) << v2; }
+    sf::RetroBatSync::install_integration(rb, bin, st, false);
+    std::ifstream in(rb / L"emulators" / L"splitforge" / L"profiles" / L"jogo.json", std::ios::binary);
+    const std::string copiado((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    SF_CHECK(copiado == v2, "bug19: perfil editado com o mesmo tamanho chega ao RetroBat");
+    in.close();
+    fs::remove_all(rb, ec);
+    fs::remove_all(bin, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -813,4 +840,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug16_tcp_photon_quadratico(tempRoot);
     caca_detail::bug17_photon_desiste_do_reenvio_cedo(tempRoot);
     caca_detail::bug18_lista_vazia_zera_isolamento_de_controles(tempRoot);
+    caca_detail::bug19_retrobat_compara_so_tamanho(tempRoot);
 }
