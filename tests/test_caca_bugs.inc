@@ -1194,6 +1194,31 @@ void bug34_retangulo_volta_ao_do_lancamento(const fs::path&) {
     InterlockedIncrement(&cfg->rectSeq);
 }
 
+// Bug 35: o SHGetFolderPath redirecionado cortava em MAX_PATH um caminho de jogador longo e devolvia S_OK (o jogo
+// gravava numa pasta truncada). Na versão A, um caminho com letras fora da página de código virava "?" (pasta que
+// não existe) ou, se a conversão falhava, o hook devolvia a pasta REAL: os saves dos jogadores se misturavam.
+void bug35_pasta_redirecionada_truncada_ou_real(const fs::path&) {
+    namespace hl = sf::hook::logic;
+    const std::wstring longo = L"C:\\SplitForge\\" + std::wstring(280, L'x') + L"\\Documents";
+    const std::wstring curto = L"C:\\SPLITF~1\\XXXXXX~1\\DOCUME~1";
+    auto semCurto = [](std::wstring_view) { return std::wstring(); };
+    auto comCurto = [&](std::wstring_view) { return curto; };
+    wchar_t bw[MAX_PATH];
+    SF_CHECK(hl::copy_redirect_path_w(longo, bw, MAX_PATH, semCurto) == hl::RedirectCopy::Fail,
+             "bug35: caminho longo sem nome curto falha em vez de devolver um caminho cortado");
+    SF_CHECK(hl::copy_redirect_path_w(longo, bw, MAX_PATH, comCurto) == hl::RedirectCopy::Ok && curto == bw,
+             "bug35: caminho longo usa o nome curto 8.3");
+    char ba[MAX_PATH];
+    const std::wstring chines = L"C:\\Users\\\u674e\u96f7\\SplitForge\\P2\\Documents";
+    const auto ra = hl::copy_redirect_path_a(chines, ba, MAX_PATH, 1252, semCurto);
+    SF_CHECK(ra == hl::RedirectCopy::Fail, "bug35: versão A não devolve caminho com '?' nem a pasta real");
+    const auto rb = hl::copy_redirect_path_a(chines, ba, MAX_PATH, 1252, comCurto);
+    SF_CHECK(rb == hl::RedirectCopy::Ok && std::string(ba) == sf::wide_to_utf8(curto), "bug35: versão A usa o nome curto");
+    SF_CHECK(hl::copy_redirect_path_a(L"C:\\Jogos\\P2", ba, MAX_PATH, 1252, semCurto) == hl::RedirectCopy::Ok &&
+                 std::string(ba) == "C:\\Jogos\\P2",
+             "bug35: caminho comum continua igual");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1233,4 +1258,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug32_mutex_de_jogo_tratado_como_do_sistema(tempRoot);
     caca_detail::bug33_dois_controles_iguais_mesmo_joystick(tempRoot);
     caca_detail::bug34_retangulo_volta_ao_do_lancamento(tempRoot);
+    caca_detail::bug35_pasta_redirecionada_truncada_ou_real(tempRoot);
 }

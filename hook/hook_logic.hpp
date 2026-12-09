@@ -243,6 +243,31 @@ int select_winmm_joy_id(UINT numDevs, uint16_t vid, uint16_t pid, Probe&& probe,
 }
 
 // ============================================================================
+// SHGetFolderPath redirecionado: cópia do caminho do jogador para o buffer do jogo (MAX_PATH)
+// ============================================================================
+enum class RedirectCopy { Ok, UseOriginal, Fail };
+
+// shortFn(wstring_view) -> std::wstring: nome curto 8.3 do caminho (GetShortPathNameW), vazio se não houver
+template <typename ShortFn>
+RedirectCopy copy_redirect_path_w(std::wstring_view mapped, wchar_t* out, size_t outChars, ShortFn&& shortFn) {
+    (void)shortFn;
+    if (!out || outChars == 0) return RedirectCopy::Fail;
+    const size_t n = mapped.size() < outChars - 1 ? mapped.size() : outChars - 1;
+    std::memcpy(out, mapped.data(), n * sizeof(wchar_t));
+    out[n] = L'\0';
+    return RedirectCopy::Ok;
+}
+
+template <typename ShortFn>
+RedirectCopy copy_redirect_path_a(std::wstring_view mapped, char* out, size_t outChars, UINT codePage, ShortFn&& shortFn) {
+    (void)shortFn;
+    if (!out || outChars == 0) return RedirectCopy::Fail;
+    const std::wstring z(mapped);
+    const int written = WideCharToMultiByte(codePage, 0, z.c_str(), -1, out, static_cast<int>(outChars), nullptr, nullptr);
+    return written > 0 ? RedirectCopy::Ok : RedirectCopy::UseOriginal;
+}
+
+// ============================================================================
 // Saved Games: pasta "Saved Games" dentro do _profile do jogador
 // ============================================================================
 inline bool ends_with_ci(std::wstring_view s, std::wstring_view suffix) {
