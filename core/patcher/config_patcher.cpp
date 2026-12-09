@@ -129,9 +129,12 @@ bool escapes_base(const fs::path& base, const fs::path& target) {
 }
 
 // Lê o arquivo de texto corretamente esteja ele em UTF-8 puro, UTF-8 com BOM (Unity/C#) ou UTF-16 LE com BOM (INI da Unreal)
-bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le) {
+// outHadUtf8Bom: o arquivo começava com EF BB BF (o patch grava de volta com ele)
+bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, bool& outWasUtf16Le,
+                               bool* outHadUtf8Bom = nullptr) {
     outUtf8.clear();
     outWasUtf16Le = false;
+    if (outHadUtf8Bom) *outHadUtf8Bom = false;
     std::ifstream ifs(filePath, std::ios::binary);
     if (!ifs) return false;
     std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
@@ -139,6 +142,7 @@ bool read_text_file_normalized(const fs::path& filePath, std::string& outUtf8, b
         static_cast<unsigned char>(raw[0]) == 0xEF &&
         static_cast<unsigned char>(raw[1]) == 0xBB &&
         static_cast<unsigned char>(raw[2]) == 0xBF) {
+        if (outHadUtf8Bom) *outHadUtf8Bom = true;
         outUtf8 = raw.substr(3);
         return true;
     }
@@ -167,10 +171,12 @@ bool ConfigPatcher::patch_json_file(const fs::path& filePath,
     std::lock_guard<std::mutex> pathLock(mutex_for_path(filePath));
     nlohmann::json root = nlohmann::json::object();
     std::error_code ec;
+    // O arquivo volta na mesma codificação em que estava (UTF-16 ou UTF-8 com BOM): antes virava UTF-8 sem BOM
+    bool jsonWasUtf16 = false;
+    bool jsonHadBom   = false;
     if (fs::exists(filePath, ec)) {
         std::string text;
-        bool wasUtf16 = false;
-        if (!read_text_file_normalized(filePath, text, wasUtf16)) {
+        if (!read_text_file_normalized(filePath, text, jsonWasUtf16, &jsonHadBom)) {
             if (outErr) *outErr = "Unable to open JSON file: " + wide_to_utf8(filePath.wstring());
             return false;
         }
@@ -239,7 +245,17 @@ bool ConfigPatcher::patch_json_file(const fs::path& filePath,
             if (outErr) *outErr = "Nao foi possivel gravar o JSON alterado: " + wide_to_utf8(filePath.wstring());
             return false;
         }
-        ofs << root.dump(2) << "\n";
+        const std::string outText = root.dump(2) + "\n";
+        if (jsonWasUtf16) {
+            const uint8_t bom16[2] = {0xFF, 0xFE};
+            ofs.write(reinterpret_cast<const char*>(bom16), 2);
+            const std::wstring wOut = utf8_to_wide(outText);
+            ofs.write(reinterpret_cast<const char*>(wOut.data()),
+                      static_cast<std::streamsize>(wOut.size() * sizeof(wchar_t)));
+        } else {
+            if (jsonHadBom) ofs.write("\xEF\xBB\xBF", 3);
+            ofs << outText;
+        }
         ofs.flush();
         if (!ofs.good()) {
             ofs.close();
@@ -264,10 +280,11 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
     std::lock_guard<std::mutex> pathLock(mutex_for_path(filePath));
     std::vector<std::string> lines;
     bool wasUtf16Le = false;
+    bool hadUtf8Bom = false;
     std::error_code ec;
     if (fs::exists(filePath, ec)) {
         std::string text;
-        if (!read_text_file_normalized(filePath, text, wasUtf16Le)) {
+        if (!read_text_file_normalized(filePath, text, wasUtf16Le, &hadUtf8Bom)) {
             if (outErr) *outErr = "Unable to open INI file: " + wide_to_utf8(filePath.wstring());
             return false;
         }
@@ -355,6 +372,7 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
                           static_cast<std::streamsize>(wOut.size() * sizeof(wchar_t)));
             }
         } else {
+            if (hadUtf8Bom) ofs.write("\xEF\xBB\xBF", 3);
             for (const auto& l : lines) {
                 ofs << l << "\r\n";
             }
