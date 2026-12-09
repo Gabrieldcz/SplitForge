@@ -850,6 +850,32 @@ void bug21_steam_appid_com_bom_ou_negativo(const fs::path& root) {
     SF_CHECK(testa("ok", "1966720\r\n") == 1966720u, "bug21: steam_appid.txt normal continua lido");
 }
 
+// Bug 22: o leitor de VDF (a) apagava a barra de escapes que não conhece: "D:\\SteamLibrary" escrito sem escapar
+// (ferramentas de terceiros, Steam antiga) virava "D:SteamLibrary" e a biblioteca sumia; (b) não tinha limite de
+// profundidade: um arquivo corrompido com muitos '{' estourava a pilha e fechava o SplitForge na abertura.
+void bug22_vdf_escape_e_profundidade(const fs::path&) {
+    sf::VdfNode raiz;
+    const bool leu = sf::parse_vdf("\"libraryfolders\" { \"0\" { \"path\" \"D:\\SteamLibrary\" } }", raiz);
+    const sf::VdfNode* lf = raiz.find_child_ci("libraryfolders");
+    const sf::VdfNode* z  = lf ? lf->find_child_ci("0") : nullptr;
+    const auto path       = z ? z->find_value_ci("path") : std::nullopt;
+    SF_CHECK(leu && path && *path == "D:\\SteamLibrary",
+             "bug22: barra sem escape no caminho é mantida (" + (path ? *path : std::string("?")) + ")");
+    const auto escapado = [] {
+        sf::VdfNode r;
+        sf::parse_vdf("\"a\" \"C:\\\\Jogos\\\"x\\\"\"", r);
+        auto v = r.find_value_ci("a");
+        return v ? *v : std::string();
+    }();
+    SF_CHECK(escapado == "C:\\Jogos\"x\"", "bug22: escapes conhecidos (\\\\ e \\\") continuam funcionando: " + escapado);
+    std::string fundo;
+    for (int i = 0; i < 200000; ++i) fundo += "\"k\" { ";
+    std::string err;
+    sf::VdfNode r2;
+    const bool aceitou = sf::parse_vdf(fundo, r2, &err);  // antes: estouro de pilha (o teste nem terminava)
+    SF_CHECK(!aceitou && !err.empty(), "bug22: VDF aninhado demais é recusado sem derrubar o programa");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -876,4 +902,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug19_retrobat_compara_so_tamanho(tempRoot);
     caca_detail::bug20_argumento_vazio_some(tempRoot);
     caca_detail::bug21_steam_appid_com_bom_ou_negativo(tempRoot);
+    caca_detail::bug22_vdf_escape_e_profundidade(tempRoot);
 }
