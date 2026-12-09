@@ -1239,6 +1239,15 @@ struct PhotonLocalServer::Impl {
                                        [&](const CachedEvent& ce) {
                                            if (evCode != 0 && ce.eventCode != evCode) return false;
                                            if (!targetActors.empty() && targetActors.count(ce.senderActorNr) == 0) return false;
+                                           // Filtro de dados (como no Photon Server): uma Hashtable no pedido só remove
+                                           // eventos cujos dados têm todas aquelas chaves com os mesmos valores. É assim
+                                           // que o PUN2 remove a criação de UM objeto destruído.
+                                           if (dataVal.kind == ValueKind::Hashtable && !dataVal.entries.empty()) {
+                                               for (const auto& [fk, fv] : dataVal.entries) {
+                                                   const PhotonValue* cv = hashtable_find(ce.data, fk);
+                                                   if (!cv || !cv->equals_key(fv)) return false;
+                                               }
+                                           }
                                            return true;
                                        }),
                         room.eventCache.end());
