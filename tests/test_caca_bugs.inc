@@ -1415,6 +1415,43 @@ void bug40_capa_offline_ou_cortada(const fs::path& root) {
     fs::remove_all(cache, ec);
 }
 
+// Bug 41: o cache da biblioteca só olhava a data da pasta de cima do jogo. Colocar o OnlineFix (ou trocar o .exe)
+// numa subpasta, como Binaries\\Win64, não muda essa data: o SplitForge continuava achando que o jogo não tinha
+// OnlineFix e lançava do jeito errado até alguém mandar "reescanear tudo".
+void bug41_cache_da_biblioteca_com_flags_velhas(const fs::path& root) {
+    std::error_code ec;
+    const fs::path lib  = root / L"bug41_lib";
+    fs::remove_all(lib, ec);
+    const fs::path game = lib / L"JogoCache41";
+    const fs::path bin  = game / L"Binaries" / L"Win64";
+    fs::create_directories(bin, ec);
+    write_minimal_pe_exe(bin / L"JogoCache41.exe", true, 1024 * 1024);
+    fs::create_directories(game / L"Content" / L"Paks", ec);
+    std::ofstream(game / L"Content" / L"Paks" / L"JogoCache41-WindowsNoEditor.pak", std::ios::binary) << std::string(4096, 'p');
+    sf::GameLibrary glib;
+    sf::AppSettings st;
+    st.autoScanExternalGames = false;
+    st.customScanFolders.push_back(lib);
+    const fs::path cache = root / L"bug41_cache.json";
+    fs::remove(cache, ec);
+    auto achar = [&](bool forcar) -> const sf::GameEntry* {
+        static std::vector<sf::GameEntry> jogos;
+        jogos = glib.scan_all_games(st, cache, forcar);
+        for (const auto& g : jogos) {
+            if (g.installDir == game) return &g;
+        }
+        return nullptr;
+    };
+    const sf::GameEntry* g1 = achar(true);
+    SF_CHECK(g1 && !g1->hasOnlineFix, "bug41: jogo encontrado, ainda sem OnlineFix");
+    Sleep(50);
+    std::ofstream(bin / L"OnlineFix64.dll", std::ios::binary) << std::string(256, 'o');
+    const sf::GameEntry* g2 = achar(false);
+    SF_CHECK(g2 && g2->hasOnlineFix, "bug41: OnlineFix colocado na pasta do .exe aparece sem reescanear tudo");
+    fs::remove_all(lib, ec);
+    fs::remove(cache, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1460,4 +1497,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug38_fim_natural_congela_a_interface(tempRoot);
     caca_detail::bug39_logs_acumulam_sem_limite(tempRoot);
     caca_detail::bug40_capa_offline_ou_cortada(tempRoot);
+    caca_detail::bug41_cache_da_biblioteca_com_flags_velhas(tempRoot);
 }
