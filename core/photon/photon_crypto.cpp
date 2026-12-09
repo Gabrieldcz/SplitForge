@@ -302,6 +302,23 @@ bool PhotonCryptoSession::init_deterministic_for_test(const std::vector<uint8_t>
                                                       std::vector<uint8_t>& outServerPubBe) {
     if (serverSecretBe.empty() || clientPubBe.empty()) return false;
     const auto& prime = oakley_prime_768_be();
+    // Chave pública do cliente tem que estar em [2, p-2]: 0, 1 e p-1 dão um segredo compartilhado conhecido, e
+    // valores >= p (ou gigantes) não são chaves válidas e só gastam CPU do servidor
+    {
+        size_t start = 0;
+        while (start < clientPubBe.size() && clientPubBe[start] == 0) ++start;
+        const size_t n = clientPubBe.size() - start;
+        if (n == 0 || n > prime.size()) return false;
+        if (n == 1 && clientPubBe[start] == 1) return false;
+        if (n == prime.size()) {
+            std::vector<uint8_t> pMenos1 = prime;
+            pMenos1.back() -= 1;
+            if (!std::lexicographical_compare(clientPubBe.begin() + static_cast<ptrdiff_t>(start), clientPubBe.end(),
+                                              pMenos1.begin(), pMenos1.end())) {
+                return false;  // >= p-1
+            }
+        }
+    }
     const std::vector<uint8_t> gen{kOakleyGenerator};
 
     outServerPubBe = bigint_mod_pow_be(gen, serverSecretBe, prime);
