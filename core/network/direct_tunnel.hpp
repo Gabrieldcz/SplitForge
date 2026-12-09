@@ -68,6 +68,7 @@ struct DirectTunnelStatus {
     uint64_t                       droppedReplayPkts = 0;     // Pacotes autênticos repetidos/antigos descartados pela janela anti-replay
     uint64_t                       refusedPortPkts  = 0;      // TCP/UDP recusados por mirarem uma porta local não anunciada
     uint64_t                       peersExpired     = 0;      // Pares derrubados por silêncio (peerTimeoutMs)
+    uint64_t                       loopPasses       = 0;      // Voltas do laço do túnel (diagnóstico de CPU)
     bool                           hostLost         = false;  // Guest: estava conectado e o Host parou de responder (reconectando)
     std::string                    problemMessage;            // Último problema em português, pronto para mostrar ao usuário (vazio = tudo certo)
     uint64_t                       udpRelayed       = 0;

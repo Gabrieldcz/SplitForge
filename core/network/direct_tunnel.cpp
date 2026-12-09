@@ -1792,6 +1792,7 @@ struct DirectTunnel::Impl {
 
     void sync_status_snapshot() {
         std::lock_guard<std::mutex> lk(statusMu);
+        ++status.loopPasses;
         status.peers.clear();
         bool anyConn = false;
         for (const auto& [slot, p] : peers) {

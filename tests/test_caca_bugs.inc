@@ -130,6 +130,71 @@ void bug03_tcp_ocioso_morre_ao_falar(const fs::path&) {
     host.stop();
 }
 
+// Abre anfitrião + convidado pela internet falsa (usado pelos testes de rede desta rodada)
+struct ParDireto {
+    sf::DirectTunnel host, guest;
+    std::unique_ptr<campo_detail::InternetFalsa> net;
+    bool ok = false;
+    ParDireto(const campo_detail::Portas& p, uint32_t stallMs = 30000) {
+        using namespace campo_detail;
+        std::string err;
+        auto hc = cfg_anfitriao(p);
+        hc.tcpStallMs = stallMs;
+        if (!host.start_host(hc, &err)) return;
+        net = std::make_unique<InternetFalsa>(host.get_status().boundV4Port);
+        auto gc = cfg_convidado(p, true);
+        gc.tcpStallMs = stallMs;
+        guest.start_guest(convite_pela_internet(host, net->porta_externa(), p.jogo), gc, &err);
+        ok = esperar_conexao(guest, 8000);
+    }
+    ~ParDireto() {
+        guest.stop();
+        host.stop();
+    }
+};
+
+SOCKET conectar_tcp(const char* ip, uint16_t porta, DWORD rcvTimeoutMs = 300) {
+    SOCKET c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeoutMs), sizeof(rcvTimeoutMs));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port   = htons(porta);
+    inet_pton(AF_INET, ip, &a.sin_addr);
+    if (connect(c, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+        closesocket(c);
+        return INVALID_SOCKET;
+    }
+    return c;
+}
+
+// Bug 4: com o fechamento pendente e dados ainda sem confirmação, o prazo do fechamento ficava no passado e o
+// laço do túnel girava a cada 1 ms (CPU alta) por até 30 s por conexão.
+void bug04_laco_de_1ms_no_fechamento(const fs::path&) {
+    using namespace campo_detail;
+    const Portas p{48321, 48330};
+    EcoServidor eco(p.jogo);
+    ParDireto par(p);
+    if (!par.ok) {
+        SF_CHECK(false, "bug04: conectou");
+        return;
+    }
+    SOCKET c = conectar_tcp("127.10.0.1", p.jogo);
+    SF_CHECK(c != INVALID_SOCKET && eco_no_socket(c, "aquece", 3000), "bug04: conexão TCP aberta");
+    par.net->perder_tipo(sf::direct_msg::TcpAck, 1000000);  // nenhum ACK chega mais: os dados ficam em voo
+    par.net->perder_tipo(sf::direct_msg::TcpCloseAck, 1000000);
+    const std::string bloco(4096, 'x');
+    send(c, bloco.data(), static_cast<int>(bloco.size()), 0);
+    shutdown(c, SD_SEND);  // o jogo fecha a escrita: o túnel manda TcpClose e fica esperando a confirmação
+    Sleep(400);
+    const uint64_t antes = par.guest.get_status().loopPasses;
+    Sleep(1000);
+    const uint64_t voltas = par.guest.get_status().loopPasses - antes;
+    std::cout << "  [bug04] voltas em 1 s: " << voltas << ", host " << par.host.get_status().loopPasses << "\n";
+    SF_CHECK(voltas < 250, "bug04: túnel não gira em laço com o fechamento pendente (" + std::to_string(voltas) +
+                               " voltas em 1 s)");
+    closesocket(c);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -139,4 +204,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug01_nome_latin1_no_manifesto(tempRoot);
     caca_detail::bug02_settings_com_campo_de_tipo_errado(tempRoot);
     caca_detail::bug03_tcp_ocioso_morre_ao_falar(tempRoot);
+    caca_detail::bug04_laco_de_1ms_no_fechamento(tempRoot);
 }
