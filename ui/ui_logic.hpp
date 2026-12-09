@@ -106,6 +106,24 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------------
+// Fechamento em duas etapas: o app só sai do laço (e chama shutdown, que junta as threads) quando nada mais está rodando
+// ---------------------------------------------------------------------------------------------
+
+struct CloseState {
+    int  netTasksPending   = 0;
+    bool busyOverlay       = false;  // sessão iniciando/encerrando
+    bool sessionRunning    = false;
+    bool startupScan       = false;  // varredura da biblioteca
+    bool retrobatSync      = false;
+    bool preflight         = false;
+    bool artFetch          = false;
+};
+
+inline bool close_ready(const CloseState& s) {
+    return s.netTasksPending == 0 && !s.busyOverlay && !s.sessionRunning;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Modo econômico: renderizar ou não quando o MsgWaitForMultipleObjects estoura o tempo
 // ---------------------------------------------------------------------------------------------
 

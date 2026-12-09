@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include "ui/texture_manager.hpp"
+#include "ui/ui_logic.hpp"
 
 namespace caca_detail {
 
@@ -1073,6 +1074,24 @@ void bug27_controles_acordam_o_app_em_segundo_plano(const fs::path&) {
     DestroyWindow(w);
 }
 
+// Bug 28: o fechamento em duas etapas só esperava rede e sessão. Com a varredura da biblioteca, a sincronização do
+// RetroBat, o preflight ou o download de capas ainda rodando, o laço saía na hora com a janela VISÍVEL e o shutdown()
+// ficava esperando essas threads: a janela congelava ("Não está respondendo") ao clicar em fechar.
+void bug28_fechar_nao_espera_tarefas_de_fundo(const fs::path&) {
+    using sf::ui_logic::CloseState;
+    CloseState base;
+    SF_CHECK(sf::ui_logic::close_ready(base), "bug28: sem nada rodando o app fecha");
+    auto com = [&](bool CloseState::*campo) {
+        CloseState s = base;
+        s.*campo = true;
+        return sf::ui_logic::close_ready(s);
+    };
+    SF_CHECK(!com(&CloseState::startupScan), "bug28: espera a varredura da biblioteca terminar antes de fechar");
+    SF_CHECK(!com(&CloseState::retrobatSync), "bug28: espera a sincronização do RetroBat terminar antes de fechar");
+    SF_CHECK(!com(&CloseState::preflight), "bug28: espera o preflight terminar antes de fechar");
+    SF_CHECK(!com(&CloseState::artFetch), "bug28: espera o download de capas terminar antes de fechar");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1105,4 +1124,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug25_nomes_iguais_trocam_de_arquivo(tempRoot);
     caca_detail::bug26_textura_liberada_no_meio_do_quadro(tempRoot);
     caca_detail::bug27_controles_acordam_o_app_em_segundo_plano(tempRoot);
+    caca_detail::bug28_fechar_nao_espera_tarefas_de_fundo(tempRoot);
 }

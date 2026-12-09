@@ -96,7 +96,15 @@ public:
     // (ou estoura close_wait_ms()), main chama shutdown().
     void begin_close();
     bool close_ready() const {
-        return netTasksPending_.load() == 0 && !busyOverlayActive_.load() && !sessionMgr_.is_running();
+        ui_logic::CloseState s;
+        s.netTasksPending = netTasksPending_.load();
+        s.busyOverlay     = busyOverlayActive_.load();
+        s.sessionRunning  = sessionMgr_.is_running();
+        s.startupScan     = startupInProgress_.load();
+        s.retrobatSync    = retrobatBusy_.load();
+        s.preflight       = preflightRunning_;
+        s.artFetch        = artFetchRunning_.load();
+        return ui_logic::close_ready(s);
     }
     // Tempo máximo de espera do fechamento: maior quando há jogos abertos (o núcleo espera até close_grace_ms)
     uint64_t close_wait_ms() const { return closeWaitMs_; }
