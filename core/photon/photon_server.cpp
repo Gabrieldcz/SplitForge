@@ -1584,6 +1584,30 @@ struct PhotonLocalServer::Impl {
                     break;
                 }
                 case kCmdConnect: {
+                    // Connect de uma sessão que já trocou dados = o jogo reiniciou saindo pela mesma porta. Continuar
+                    // a sessão velha descartava as sequências novas como "repetidas" e o jogo ficava preso conectando:
+                    // começa do zero (e o ator velho sai da sala). Connect repetido antes de qualquer dado (o
+                    // VerifyConnect se perdeu) só reenvia a confirmação, como antes.
+                    bool jaTrocouDados = peer->initialized;
+                    for (const auto& [ch, seen] : peer->seenReliableSeq) {
+                        if (ch != kControlChannel && !seen.empty()) jaTrocouDados = true;
+                    }
+                    if (peer->connected && jaTrocouDados) {
+                        if (role == ServerRole::GameServer) remove_peer_from_room(*peer);
+                        auto np = std::make_unique<PeerState>();
+                        np->fragBudget = &fragmentBytesInUse;
+                        np->role       = role;
+                        np->sock       = sock;
+                        np->remoteAddr = from;
+                        np->epKey      = epKey;
+                        np->peerId     = ++nextPeerId;
+                        if (np->peerId == 0 || np->peerId >= 0xFFFE) np->peerId = 1;
+                        np->challenge  = (hdrFlags == 0xCC) ? 0x12345678u : hdrChall;
+                        np->useCrc     = (hdrFlags == 0xCC);
+                        np->lastRecvTick = GetTickCount64();
+                        peerMap[epKey] = std::move(np);
+                        peer = peerMap[epKey].get();
+                    }
                     if (peer->peerId == 0 || peer->peerId >= 0xFFFE) {
                         peer->peerId = ++nextPeerId;
                         if (peer->peerId == 0 || peer->peerId >= 0xFFFE) peer->peerId = 1;
