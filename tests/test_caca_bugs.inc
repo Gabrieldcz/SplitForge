@@ -717,6 +717,37 @@ void bug16_tcp_photon_quadratico(const fs::path&) {
     srv.stop();
 }
 
+// Bug 17: o servidor Photon desistia de um comando confiável depois de 12 reenvios (~2,6 s) e só jogava fora. Um
+// cliente que perdeu os ACKs nesse intervalo (oscilação do Wi-Fi) ficava esperando aquela sequência para sempre:
+// o jogo dele congelava sem nunca cair. Agora o reenvio continua (com intervalo crescente) até o par ser desligado.
+void bug17_photon_desiste_do_reenvio_cedo(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48498;
+    pc.masterServerPort = 48495;
+    pc.gameServerPort   = 48496;
+    pc.enableTcp        = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug17: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;  // nunca manda ACK: tudo o que o servidor manda de confiável fica para reenviar
+    photon_entrar(c, 48496, "76561197960200005", "SALA_B17");
+    DWORD curto = 200;
+    setsockopt(c.sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&curto), sizeof(curto));
+    const uint64_t t0 = GetTickCount64();
+    bool chegouDepois = false;
+    uint8_t rx[4096];
+    while (GetTickCount64() - t0 < 6000) {
+        const int n = recvfrom(c.sock, reinterpret_cast<char*>(rx), sizeof(rx), 0, nullptr, nullptr);
+        if (n >= 24 && rx[12] != 1 && GetTickCount64() - t0 > 4000) chegouDepois = true;
+    }
+    SF_CHECK(chegouDepois, "bug17: comando confiável sem ACK continua sendo reenviado depois de 4 s");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -738,4 +769,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug14_array_aninhado_muda_de_tipo(tempRoot);
     caca_detail::bug15_remover_do_cache_ignora_filtro(tempRoot);
     caca_detail::bug16_tcp_photon_quadratico(tempRoot);
+    caca_detail::bug17_photon_desiste_do_reenvio_cedo(tempRoot);
 }
