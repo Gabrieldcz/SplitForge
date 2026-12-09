@@ -1436,7 +1436,20 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         int64_t   acfMtime = 0;
         int64_t   dirMtime = 0;
         GameEntry entry;
+        int64_t   exeStamp = 0;  // data da pasta do .exe + data do .exe (OnlineFix/SDKs ficam ali, fora da pasta de cima)
     };
+    // Antes só a pasta de cima do jogo era conferida: OnlineFix ou .exe novo em Binaries\Win64 não mudam a data dela
+    // e o cache devolvia as marcas velhas
+    auto exe_stamp = [](const GameEntry& g) -> int64_t {
+        if (g.executablePath.empty()) return 0;
+        return get_mtime_ticks(g.executablePath.parent_path()) * 31 + get_mtime_ticks(g.executablePath);
+    };
+    auto make_rec = [&](int64_t acfMt, int64_t dirMt, const GameEntry& g) {
+        CachedRec r{acfMt, dirMt, g};
+        r.exeStamp = exe_stamp(g);
+        return r;
+    };
+    auto exe_unchanged = [&](const CachedRec& r) { return r.exeStamp != 0 && r.exeStamp == exe_stamp(r.entry); };
     const fs::path cachePath = cachePathOverride.empty()
                                    ? (Logger::default_app_data_root() / L"library_cache.json")
                                    : cachePathOverride;
@@ -1452,6 +1465,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                     CachedRec rec;
                     rec.acfMtime              = item.value("acf_mtime", int64_t{0});
                     rec.dirMtime              = item.value("dir_mtime", int64_t{0});
+                    rec.exeStamp              = item.value("exe_stamp", int64_t{0});
                     rec.entry.id              = item.value("id", "");
                     rec.entry.name            = item.value("name", "");
                     rec.entry.steamAppId      = item.value("steam_app_id", 0u);
@@ -1498,7 +1512,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         const std::string cKey = "dir:" + dirKey;
         const int64_t dirMt = get_mtime_ticks(subDir);
         auto it = oldCache.find(cKey);
-        if (it != oldCache.end() && it->second.dirMtime == dirMt &&
+        if (it != oldCache.end() && it->second.dirMtime == dirMt && exe_unchanged(it->second) &&
             fs::is_regular_file(it->second.entry.executablePath, lec) &&
             !is_helper_exe_name(to_lower_ascii(wide_to_utf8(it->second.entry.executablePath.filename().wstring())))) {
             GameEntry g = it->second.entry;
@@ -1506,7 +1520,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             if (!seenExes.insert(normalize_path_key(g.executablePath)).second) return;
             seenInstallDirs.insert(dirKey);
             ensure_unique_id(g);
-            newCache[cKey] = CachedRec{0, dirMt, g};
+            newCache[cKey] = make_rec(0, dirMt, g);
             if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
             ++cacheHits;
             return;
@@ -1537,7 +1551,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         detect_network_hints(g);
         seenInstallDirs.insert(dirKey);
         ensure_unique_id(g);
-        newCache[cKey] = CachedRec{0, dirMt, g};
+        newCache[cKey] = make_rec(0, dirMt, g);
         if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
         ++cacheMisses;
         cacheDirty = true;
@@ -1556,14 +1570,14 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                 const std::string cKey = "acf:" + normalize_path_key(entry.path());
                 const int64_t acfMt = get_mtime_ticks(entry.path());
                 auto it = oldCache.find(cKey);
-                if (it != oldCache.end() && it->second.acfMtime == acfMt &&
+                if (it != oldCache.end() && it->second.acfMtime == acfMt && exe_unchanged(it->second) &&
                     fs::is_regular_file(it->second.entry.executablePath, ec) &&
                     get_mtime_ticks(it->second.entry.installDir) == it->second.dirMtime) {
                     GameEntry g = it->second.entry;
                     seenInstallDirs.insert(normalize_path_key(g.installDir));
                     seenExes.insert(normalize_path_key(g.executablePath));
                     ensure_unique_id(g);
-                    newCache[cKey] = CachedRec{acfMt, it->second.dirMtime, g};
+                    newCache[cKey] = make_rec(acfMt, it->second.dirMtime, g);
                     if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
                     ++cacheHits;
                     continue;
@@ -1575,7 +1589,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                     seenInstallDirs.insert(normalize_path_key(g.installDir));
                     seenExes.insert(normalize_path_key(g.executablePath));
                     ensure_unique_id(g);
-                    newCache[cKey] = CachedRec{acfMt, dirMt, g};
+                    newCache[cKey] = make_rec(acfMt, dirMt, g);
                     if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
                     ++cacheMisses;
                     cacheDirty = true;
@@ -1763,17 +1777,17 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         const std::string cKey = "exe:" + exeKey;
         const int64_t dirMt = get_mtime_ticks(exe.parent_path());
         auto it = oldCache.find(cKey);
-        if (it != oldCache.end() && it->second.dirMtime == dirMt) {
+        if (it != oldCache.end() && it->second.dirMtime == dirMt && exe_unchanged(it->second)) {
             GameEntry g = it->second.entry;
             ensure_unique_id(g);
-            newCache[cKey] = CachedRec{0, dirMt, g};
+            newCache[cKey] = make_rec(0, dirMt, g);
             if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
             ++cacheHits;
             continue;
         }
         GameEntry g = build_entry_from_exe(exe, GameSource::Manual);
         ensure_unique_id(g);
-        newCache[cKey] = CachedRec{0, dirMt, g};
+        newCache[cKey] = make_rec(0, dirMt, g);
         if (!hiddenIds.count(g.id)) games.push_back(std::move(g));
         ++cacheMisses;
         cacheDirty = true;
@@ -1789,6 +1803,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                 {"key",            k},
                 {"acf_mtime",      rec.acfMtime},
                 {"dir_mtime",      rec.dirMtime},
+                {"exe_stamp",      rec.exeStamp},
                 {"id",             rec.entry.id},
                 {"name",           rec.entry.name},
                 {"steam_app_id",   rec.entry.steamAppId},
