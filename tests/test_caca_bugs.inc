@@ -876,6 +876,28 @@ void bug22_vdf_escape_e_profundidade(const fs::path&) {
     SF_CHECK(!aceitou && !err.empty(), "bug22: VDF aninhado demais é recusado sem derrubar o programa");
 }
 
+// Bug 23: um perfil de jogo com UM campo de tipo errado (ex. "launch_delay_ms": "500" escrito à mão, ou um número
+// dentro de launch_args) era descartado inteiro; e "listen_port_base": 70000 virava a porta 4464 sem aviso.
+void bug23_perfil_com_campo_de_tipo_errado(const fs::path& root) {
+    const fs::path f = root / L"bug23_perfil.json";
+    {
+        std::ofstream o(f, std::ios::binary);
+        o << R"({"id":"jogo_x","name":"Jogo X","executable_name":"x.exe","launch_delay_ms":"500",)"
+             R"("launch_args":["-windowed", 2, "-nosplash"],"hooks":{"strip_borders":"sim","window_guardian":false},)"
+             R"("steam_emu":{"enabled":true,"listen_port_base":70000}})";
+    }
+    sf::GameProfile p;
+    std::string err;
+    const bool ok = sf::ProfileManager::load_profile_file(f, p, &err);
+    SF_CHECK(ok && p.id == "jogo_x" && p.executableName == "x.exe",
+             "bug23: perfil com um campo de tipo errado ainda é carregado (" + err + ")");
+    SF_CHECK(ok && !p.hooks.windowGuardian && p.steamEmu.enabled, "bug23: os campos certos do perfil são mantidos");
+    SF_CHECK(ok && p.launchArgs.size() == 2 && p.launchArgs[1] == "-nosplash",
+             "bug23: argumentos de texto mantidos, item de tipo errado ignorado");
+    SF_CHECK(ok && p.steamEmu.listenPortBase == 47584,
+             "bug23: porta fora do intervalo volta ao padrão (" + std::to_string(p.steamEmu.listenPortBase) + ")");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -903,4 +925,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug20_argumento_vazio_some(tempRoot);
     caca_detail::bug21_steam_appid_com_bom_ou_negativo(tempRoot);
     caca_detail::bug22_vdf_escape_e_profundidade(tempRoot);
+    caca_detail::bug23_perfil_com_campo_de_tipo_errado(tempRoot);
 }
