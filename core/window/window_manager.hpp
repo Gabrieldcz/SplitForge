@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <cstdint>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -15,6 +17,18 @@ struct ManagedWindow {
     SharedRect targetRect{};
     bool       stripBorders = true;
     bool       coverTaskbar = true;
+};
+
+// Freio do guardião de janelas: quantas correções seguidas uma janela pode levar antes de o guardião desistir por um
+// tempo (jogo com tamanho mínimo maior que o pedaço da tela: cada correção gera outro "moveu" e vira laço infinito)
+class GuardianBrake {
+public:
+    bool should_correct(uintptr_t windowKey, uint64_t nowMs) {
+        (void)windowKey;
+        (void)nowMs;
+        return true;
+    }
+    void reset() {}
 };
 
 class WindowManager {

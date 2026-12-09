@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include <set>
+#include "core/window/window_manager.hpp"
 #include "ui/texture_manager.hpp"
 #include "ui/ui_logic.hpp"
 
@@ -1287,6 +1288,23 @@ void bug36_fragmentos_reenviados_executam_de_novo(const fs::path&) {
     srv.stop();
 }
 
+// Bug 37: o guardião de janelas recolocava a janela no lugar a cada evento de "moveu". Com um jogo que tem tamanho
+// mínimo maior que o pedaço da tela (WM_GETMINMAXINFO), cada SetWindowPos gerava outro "moveu" fora do lugar: laço
+// infinito de correções, CPU alta e a janela piscando enquanto durasse a sessão.
+void bug37_guardiao_em_laco_sem_freio(const fs::path&) {
+    sf::GuardianBrake brake;
+    const uintptr_t janela = 0x1234;
+    uint64_t t = 100000;
+    int correcoes = 0;
+    for (int i = 0; i < 1000; ++i, t += 2) {  // 1000 eventos de "moveu" em 2 s
+        if (brake.should_correct(janela, t)) ++correcoes;
+    }
+    SF_CHECK(correcoes <= 10, "bug37: janela que não aceita o tamanho não é corrigida sem parar (" +
+                                  std::to_string(correcoes) + " correções em 2 s)");
+    SF_CHECK(brake.should_correct(janela, t + 60000), "bug37: depois de um tempo o guardião tenta de novo");
+    SF_CHECK(brake.should_correct(0x5678, t), "bug37: o freio de uma janela não trava as outras");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1328,4 +1346,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug34_retangulo_volta_ao_do_lancamento(tempRoot);
     caca_detail::bug35_pasta_redirecionada_truncada_ou_real(tempRoot);
     caca_detail::bug36_fragmentos_reenviados_executam_de_novo(tempRoot);
+    caca_detail::bug37_guardiao_em_laco_sem_freio(tempRoot);
 }
