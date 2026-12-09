@@ -119,8 +119,11 @@ struct CloseState {
     bool artFetch          = false;
 };
 
+// Tudo que o shutdown() junta precisa ter terminado; senão o laço sai com a janela visível e ela congela no join.
+// (Se passar do tempo limite, o main esconde a janela antes de esperar.)
 inline bool close_ready(const CloseState& s) {
-    return s.netTasksPending == 0 && !s.busyOverlay && !s.sessionRunning;
+    return s.netTasksPending == 0 && !s.busyOverlay && !s.sessionRunning && !s.startupScan && !s.retrobatSync &&
+           !s.preflight && !s.artFetch;
 }
 
 // ---------------------------------------------------------------------------------------------
