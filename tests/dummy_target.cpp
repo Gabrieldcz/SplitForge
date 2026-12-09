@@ -353,15 +353,21 @@ int run_identity_vip_proof(const std::wstring& outFile, uint16_t hostTcpPort, ui
         }
 
         // 2c. Listener UDP com bind via VirtualLoopbackIp (127.0.0.2) recebe o broadcast LAN espelhado!
-        const uint16_t bcastPort = static_cast<uint16_t>(sharedBindPort + 1);
+        uint16_t bcastPort = static_cast<uint16_t>(sharedBindPort + 1);
         SOCKET su = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         SOCKET st = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (su != INVALID_SOCKET && st != INVALID_SOCKET) {
             sockaddr_in ua{};
             ua.sin_family      = AF_INET;
             ua.sin_addr.s_addr = htonl(INADDR_ANY);
-            ua.sin_port        = htons(bcastPort);
-            if (bind(su, reinterpret_cast<const sockaddr*>(&ua), sizeof(ua)) == 0) {
+            // A porta vizinha da porta TCP efêmera às vezes já está em uso por outro programa (UDP): procura uma livre
+            bool bound = false;
+            for (int tries = 0; tries < 64 && !bound; ++tries, ++bcastPort) {
+                ua.sin_port = htons(bcastPort);
+                bound = bind(su, reinterpret_cast<const sockaddr*>(&ua), sizeof(ua)) == 0;
+                if (bound) break;
+            }
+            if (bound) {
                 DWORD rto = 600;
                 setsockopt(su, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rto), sizeof(rto));
                 BOOL bc = TRUE;
