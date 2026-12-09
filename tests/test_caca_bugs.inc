@@ -538,6 +538,49 @@ void bug11_entrar_duas_vezes_cria_fantasma(const fs::path&) {
     srv.stop();
 }
 
+// Bug 12: qualquer cliente podia trocar o MasterClient da sala para um número de ator que não existe (ou que já
+// saiu). A sala ficava sem dono: ninguém mais rodava a lógica de MasterClient (inimigos, fim de fase, etc.).
+void bug12_master_client_inexistente(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48468;
+    pc.masterServerPort = 48465;
+    pc.gameServerPort   = 48466;
+    pc.enableTcp        = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug12: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const int32_t a1 = photon_entrar(c, 48466, "76561197960200002", "SALA_B12");
+    sf::photon::OperationRequest sp;
+    sp.opCode = 252;
+    sf::photon::PhotonValue props = sf::photon::PhotonValue::make_hashtable();
+    props.entries.emplace_back(sf::photon::PhotonValue::make_byte(248), sf::photon::PhotonValue::make_i32(99));
+    sp.params[251] = props;
+    c.send_op(2, sp);
+    sf::photon::OperationResponse r;
+    for (int i = 0; i < 4; ++i) {
+        if (c.recv_op_response(r) && r.opCode == 252) break;
+    }
+    sf::photon::OperationRequest gp;
+    gp.opCode = 251;
+    c.send_op(2, gp);
+    int32_t master = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (!c.recv_op_response(r) || r.opCode != 251) continue;
+        for (const auto& [k, v] : r.params[248].entries) {
+            if (k.as_int(-1) == 248) master = v.as_int(-1);
+        }
+        break;
+    }
+    SF_CHECK(a1 == 1 && master == 1,
+             "bug12: MasterClient não muda para um ator que não existe (ficou " + std::to_string(master) + ")");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -554,4 +597,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug09_contador_unico_estreita_janela_anti_replay(tempRoot);
     caca_detail::bug10_chave_publica_dh_fraca(tempRoot);
     caca_detail::bug11_entrar_duas_vezes_cria_fantasma(tempRoot);
+    caca_detail::bug12_master_client_inexistente(tempRoot);
 }
