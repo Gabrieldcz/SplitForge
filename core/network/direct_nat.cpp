@@ -719,6 +719,21 @@ std::string DirectNat::encode_direct_invite(const DirectInvite& inv) {
            std::to_string(inv.gamePort) + "|" + std::to_string(inv.accountOffset);
 }
 
+namespace {
+// Campo de porta do convite: 1 a 5 dígitos, sem sinal nem lixo no fim, no máximo 65535 (0 = "não tem")
+bool parse_port_field(const std::string& s, uint16_t& out) {
+    if (s.empty() || s.size() > 5) return false;
+    uint32_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + static_cast<uint32_t>(c - '0');
+    }
+    if (v > 65535) return false;
+    out = static_cast<uint16_t>(v);
+    return true;
+}
+}  // namespace
+
 bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out) {
     return decode_direct_invite(raw, out, nullptr);
 }
@@ -751,13 +766,14 @@ bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out, 
     DirectInvite inv;
     inv.hostIpv6      = unopt(parts[1]);
     inv.hostIpv4      = unopt(parts[2]);
-    inv.v6Port        = static_cast<uint16_t>(std::atoi(parts[3].c_str()));
-    inv.v4Port        = static_cast<uint16_t>(std::atoi(parts[4].c_str()));
     inv.hostLanIpv4   = unopt(parts[5]);
     inv.sessionKeyHex = to_lower_ascii(parts[6]);
-    inv.steamPort     = static_cast<uint16_t>(std::atoi(parts[7].c_str()));
-    inv.photonPort    = static_cast<uint16_t>(std::atoi(parts[8].c_str()));
-    inv.gamePort      = static_cast<uint16_t>(std::atoi(parts[9].c_str()));
+    // Portas: só dígitos e até 65535. Antes o atoi deixava "70000" virar 4464 e "-1" virar 65535 sem nenhum aviso.
+    if (!parse_port_field(parts[3], inv.v6Port) || !parse_port_field(parts[4], inv.v4Port) ||
+        !parse_port_field(parts[7], inv.steamPort) || !parse_port_field(parts[8], inv.photonPort) ||
+        !parse_port_field(parts[9], inv.gamePort)) {
+        return fail("O convite tem uma porta inválida (o código pode ter sido alterado). Copie o código inteiro de novo.");
+    }
     inv.accountOffset = std::clamp(std::atoi(parts[10].c_str()), 0, 1000);
 
     if (inv.hostIpv6.empty() && inv.hostIpv4.empty() && inv.hostLanIpv4.empty()) {
@@ -787,8 +803,7 @@ bool DirectNat::decode_punch_return(const std::string& raw, PunchReturnCode& out
     PunchReturnCode pr;
     pr.guestIpv6    = unopt(parts[1]);
     pr.guestIpv4    = unopt(parts[2]);
-    pr.v6Port       = static_cast<uint16_t>(std::atoi(parts[3].c_str()));
-    pr.v4Port       = static_cast<uint16_t>(std::atoi(parts[4].c_str()));
+    if (!parse_port_field(parts[3], pr.v6Port) || !parse_port_field(parts[4], pr.v4Port)) return false;
     pr.guestLanIpv4 = unopt(parts[5]);
     if (pr.guestIpv6.empty() && pr.guestIpv4.empty() && pr.guestLanIpv4.empty()) return false;
     out = std::move(pr);

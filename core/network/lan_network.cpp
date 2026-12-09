@@ -160,8 +160,10 @@ bool LanNetwork::decode_invite_code(std::string_view raw, InviteCode& out) {
     if (!is_valid_ipv4(parts[1])) return false;
 
     try {
-        const int port   = std::stoi(parts[2]);
-        const int offset = std::stoi(parts[3]);
+        size_t used1 = 0, used2 = 0;
+        const int port   = std::stoi(parts[2], &used1);
+        const int offset = std::stoi(parts[3], &used2);
+        if (used1 != parts[2].size() || used2 != parts[3].size()) return false;  // "47584abc" não é porta
         if (port < 1024 || port > 65535 || offset < 0 || offset > 1000) return false;
         out.hostIp        = parts[1];
         out.port          = static_cast<uint16_t>(port);
