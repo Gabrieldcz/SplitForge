@@ -898,6 +898,51 @@ void bug23_perfil_com_campo_de_tipo_errado(const fs::path& root) {
              "bug23: porta fora do intervalo volta ao padrão (" + std::to_string(p.steamEmu.listenPortBase) + ")");
 }
 
+// Bug 24: o RetroBat guarda tempo de jogo, vezes jogadas e favorito no gamelist.xml. Na sincronização seguinte o
+// SplitForge mantinha esses dados procurando pelo caminho do jogo, mas lia o caminho ESCAPADO do XML
+// ("Tom &amp; Jerry") e procurava o nome real ("Tom & Jerry"): jogos com & ou ' perdiam o histórico a cada sync.
+void bug24_historico_retrobat_com_e_comercial(const fs::path& root) {
+    std::error_code ec;
+    const fs::path rb = root / L"bug24_rb";
+    fs::remove_all(rb, ec);
+    fs::create_directories(rb / L"emulationstation" / L".emulationstation", ec);
+    const fs::path exe = root / L"bug24_jogo" / L"jogo.exe";
+    fs::create_directories(exe.parent_path(), ec);
+    write_minimal_pe_exe(exe, true, 16384);
+    sf::GameEntry g{};
+    g.id             = "custom_tj";
+    g.name           = "Tom & Jerry's Party";
+    g.installDir     = exe.parent_path();
+    g.executablePath = exe;
+    g.arch           = sf::PeArch::X64;
+    const auto r1 = sf::RetroBatSync::sync_games_to_drive(rb, {g}, {}, false);
+    // O usuário joga: o RetroBat grava o histórico no gamelist
+    std::string xml;
+    {
+        std::ifstream in(r1.gamelistPath, std::ios::binary);
+        xml.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    const size_t fim = xml.find("</game>");
+    if (!r1.ok || fim == std::string::npos) {
+        SF_CHECK(false, "bug24: primeira sincronização gerou o gamelist");
+        return;
+    }
+    xml.insert(fim, "<playcount>7</playcount><favorite>true</favorite>");
+    { std::ofstream(r1.gamelistPath, std::ios::binary | std::ios::trunc) << xml; }
+    g.name = "Tom & Jerry's Party";  // mesma lista, sincroniza de novo (ex. jogo novo instalado)
+    sf::GameEntry outro = g;
+    outro.id   = "custom_outro";
+    outro.name = "Outro Jogo";
+    const auto r2 = sf::RetroBatSync::sync_games_to_drive(rb, {g, outro}, {}, false);
+    std::ifstream in2(r2.gamelistPath, std::ios::binary);
+    const std::string xml2((std::istreambuf_iterator<char>(in2)), std::istreambuf_iterator<char>());
+    SF_CHECK(xml2.find("<playcount>7</playcount>") != std::string::npos &&
+                 xml2.find("<favorite>true</favorite>") != std::string::npos,
+             "bug24: histórico do jogo com & e ' sobrevive à sincronização seguinte");
+    in2.close();
+    fs::remove_all(rb, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -926,4 +971,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug21_steam_appid_com_bom_ou_negativo(tempRoot);
     caca_detail::bug22_vdf_escape_e_profundidade(tempRoot);
     caca_detail::bug23_perfil_com_campo_de_tipo_errado(tempRoot);
+    caca_detail::bug24_historico_retrobat_com_e_comercial(tempRoot);
 }
