@@ -956,6 +956,11 @@ struct DirectTunnel::Impl {
                     for (uint16_t gp : dynamicPorts) ensure_host_peer_udp_ingress(np, gp);
                 }
                 peer = &np;
+                {
+                    // Um amigo entrou: avisos antigos do anfitrião (sala cheia, versão diferente) não valem mais
+                    std::lock_guard<std::mutex> lk(statusMu);
+                    status.problemMessage.clear();
+                }
                 Logger::instance().info("DirectNet", "Amigo conectado direto (sem VPN) como " +
                                                          DirectTunnel::virtual_ip_for_slot(slot) + " vindo de " +
                                                          from.to_string());
