@@ -1815,6 +1815,34 @@ void bug51_patch_perde_codificacao(const fs::path& root) {
     fs::remove_all(dir, ec);
 }
 
+// Bug 52: no patch de INI, um cabeçalho de seção com comentário no fim ("[Video] ; gráficos") não era reconhecido.
+// As chaves dele ficavam "sem seção", o patch criava um segundo [Video] no fim do arquivo e o jogo continuava lendo o
+// valor antigo (o primeiro [Video] vence na maioria dos leitores de INI).
+void bug52_secao_ini_com_comentario(const fs::path& root) {
+    const fs::path dir = root / L"bug52";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const fs::path ini = dir / L"game.ini";
+    {
+        std::ofstream f(ini, std::ios::binary | std::ios::trunc);
+        f << "[Video] ; graficos\r\nWidth=800\r\n[Audio]\r\nVol=5\r\n";
+    }
+    sf::PatchOperation op;
+    op.section  = "Video";
+    op.key      = "Width";
+    op.iniValue = "1280";
+    std::string err;
+    sf::ConfigPatcher::patch_ini_file(ini, {op}, sf::TemplateVars{}, &err);
+    std::ifstream f(ini, std::ios::binary);
+    const std::string out((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    size_t secoes = 0;
+    for (size_t p = out.find("[Video]"); p != std::string::npos; p = out.find("[Video]", p + 1)) ++secoes;
+    SF_CHECK(secoes == 1 && out.find("Width=800") == std::string::npos && out.find("Width=1280") != std::string::npos,
+             "bug52: seção com comentário no cabeçalho recebe o valor novo, sem [Video] duplicado");
+    f.close();
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1871,4 +1899,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug49_winmm_varre_a_cada_leitura(tempRoot);
     caca_detail::bug50_foto_de_processos_a_cada_segundo(tempRoot);
     caca_detail::bug51_patch_perde_codificacao(tempRoot);
+    caca_detail::bug52_secao_ini_com_comentario(tempRoot);
 }
