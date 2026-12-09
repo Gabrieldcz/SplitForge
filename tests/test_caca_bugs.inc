@@ -2058,6 +2058,21 @@ void bug57_pastas_recusadas_reescaneadas(const fs::path& root) {
     fs::remove(cache, ec);
 }
 
+// Bug 58: a tela rápida do RetroBat lia os controles mesmo com o SplitForge em segundo plano. Com o EmulationStation
+// ou outro programa na frente, apertar B fechava o SplitForge e apertar A começava uma sessão sem ninguém ver.
+// E um botão já segurado ao voltar o foco disparava na hora.
+void bug58_tela_rapida_aceita_controle_sem_foco(const fs::path&) {
+    namespace ul = sf::ui_logic;
+    constexpr uint16_t A = 0x1000;
+    uint16_t prev = 0;
+    SF_CHECK(ul::quick_pad_edges(false, A, prev) == 0, "bug58: sem foco, apertar A não faz nada");
+    ul::quick_pad_edges(false, 0, prev);
+    ul::quick_pad_edges(false, A, prev);  // segura A enquanto o foco volta
+    SF_CHECK(ul::quick_pad_edges(true, A, prev) == 0, "bug58: botão já segurado ao voltar o foco não dispara");
+    ul::quick_pad_edges(true, 0, prev);
+    SF_CHECK(ul::quick_pad_edges(true, A, prev) == A, "bug58: com foco, apertar A funciona");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -2120,4 +2135,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug55_confiaveis_fora_de_ordem(tempRoot);
     caca_detail::bug56_cache_eventos_sem_limite_de_memoria(tempRoot);
     caca_detail::bug57_pastas_recusadas_reescaneadas(tempRoot);
+    caca_detail::bug58_tela_rapida_aceita_controle_sem_foco(tempRoot);
 }

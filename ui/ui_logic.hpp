@@ -138,6 +138,15 @@ inline bool toast_needs_full_rate(uint64_t now, uint64_t shownTick, uint64_t unt
     return untilTick - now < 550;
 }
 
+// Botões do controle que acabaram de ser apertados na tela rápida do RetroBat (borda de subida).
+// appFocused: a janela do SplitForge está em primeiro plano.
+inline uint16_t quick_pad_edges(bool appFocused, uint16_t cur, uint16_t& prev) {
+    (void)appFocused;
+    const uint16_t edge = static_cast<uint16_t>(cur & ~prev);
+    prev = cur;
+    return edge;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Modo econômico: renderizar ou não quando o MsgWaitForMultipleObjects estoura o tempo
 // ---------------------------------------------------------------------------------------------
