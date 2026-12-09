@@ -212,6 +212,11 @@ void SplitForgeApp::tick_background_session() {
     if (now - lastSessionTick_ >= 250) {
         lastSessionTick_ = now;
         sessionMgr_.tick();
+        if (sessionMgr_.natural_end_pending()) {
+            // Todos os jogos fecharam: encerra em segundo plano (antes rodava aqui e congelava a janela)
+            begin_async_stop();
+            return;
+        }
         if (!sessionMgr_.is_running() && sessionWasRunning_) {
             sessionWasRunning_ = false;
             if (retrobatAutoExitAfterSession_) {

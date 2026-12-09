@@ -702,6 +702,7 @@ bool SessionManager::start_session(const GameEntry& game,
 
     report("Sessao iniciada com sucesso.", 1.0f);
     running_          = true;
+    naturalEndPending_ = false;
     sessionStartTick_ = GetTickCount64();
     lastEnforceTick_  = 0;
     return true;
@@ -747,7 +748,7 @@ void SessionManager::detach_ui_thread_hooks(HWND hostHwnd) {
 }
 
 void SessionManager::tick() {
-    if (!running_) return;
+    if (!running_ || naturalEndPending_) return;
 
     bool anyAlive = false;
     bool managedChanged = false;
@@ -887,10 +888,12 @@ void SessionManager::tick() {
     }
 
     if (!anyAlive && !instances_.empty()) {
+        // Só sinaliza: restaurar backups e limpar leva segundos e o tick roda na thread da interface (congelava a
+        // janela). A interface chama o mesmo encerramento em segundo plano do botão Encerrar.
         Logger::instance().info("Session", "All game instances exited; restoring backups and cleaning up.");
         windowMgr_.destroy_backdrops();
-        backdropShown_ = false;
-        stop_session();
+        backdropShown_     = false;
+        naturalEndPending_ = true;
     }
 }
 
@@ -1024,6 +1027,7 @@ void SessionManager::stop_session() {
 
 void SessionManager::stop_session_internal(DWORD graceMs) {
     Logger::instance().info("Session", "Stopping session and restoring state...");
+    naturalEndPending_ = false;
     minimized_ = false;
     windowMgr_.set_guardian_paused(false);
     photonServer_.stop();

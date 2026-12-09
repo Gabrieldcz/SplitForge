@@ -148,7 +148,7 @@ public:
     void test_set_instances(std::vector<ActiveInstance> v) { instances_ = std::move(v); }
     void test_set_running(bool r) { running_ = r; }
     // Todos os jogos fecharam sozinhos: quem chama o tick() deve encerrar a sessão (em segundo plano)
-    bool natural_end_pending() const { return false; }
+    bool natural_end_pending() const { return running_ && naturalEndPending_; }
     void test_apply_hid_list(const std::vector<HidGamepadInfo>& pads) { apply_hid_device_list(pads); }
 
 private:
@@ -163,6 +163,7 @@ private:
     void       rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& pads);
 
     bool                        running_          = false;
+    bool                        naturalEndPending_ = false;  // todos saíram; o encerramento fica com quem chama o tick
     bool                        keepSaves_        = true;
     bool                        useGuardian_      = true;
     bool                        topmostActive_    = true;
