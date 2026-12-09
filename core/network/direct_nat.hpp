@@ -74,6 +74,7 @@ struct PunchReturnCode {
 
 // Porta para o Host tentar o Convidado pelo IP da LAN
 inline uint16_t punch_return_lan_port(const PunchReturnCode& pr) {
+    if (pr.lanPort != 0) return pr.lanPort;  // a pública do STUN pode ter sido trocada pelo NAT
     return pr.v4Port ? pr.v4Port : pr.v6Port;
 }
 

@@ -2126,6 +2126,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     pr.v6Port       = probe.hasPublicIpv6 ? probe.publicIpv6Port : impl->boundV6Port;
     pr.v4Port       = probe.hasPublicIpv4 ? probe.publicIpv4Port : impl->boundV4Port;
     pr.guestLanIpv4 = probe.localLanIpv4;
+    pr.lanPort      = impl->boundV4Port;
 
     impl->status.mode            = DirectTunnelMode::Guest;
     impl->status.running         = true;
@@ -2151,7 +2152,7 @@ bool DirectTunnel::add_guest_punch_return(const PunchReturnCode& pr) {
     EndpointAddr ep{};
     if (EndpointAddr::make_v6(pr.guestIpv6, pr.v6Port, ep)) eps.push_back(ep);
     if (EndpointAddr::make_v4(pr.guestIpv4, pr.v4Port, ep)) eps.push_back(ep);
-    if (EndpointAddr::make_v4(pr.guestLanIpv4, pr.v4Port ? pr.v4Port : pr.v6Port, ep)) eps.push_back(ep);
+    if (EndpointAddr::make_v4(pr.guestLanIpv4, punch_return_lan_port(pr), ep)) eps.push_back(ep);
     if (eps.empty()) return false;
 
     std::lock_guard<std::mutex> lk(impl_->cmdMu);

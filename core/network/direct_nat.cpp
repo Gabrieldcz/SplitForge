@@ -795,13 +795,13 @@ std::string DirectNat::encode_punch_return(const PunchReturnCode& pr) {
     auto opt = [](const std::string& s) -> std::string { return s.empty() ? "-" : s; };
     return "SFP|" + opt(pr.guestIpv6) + "|" + opt(pr.guestIpv4) + "|" +
            std::to_string(pr.v6Port) + "|" + std::to_string(pr.v4Port) + "|" +
-           opt(pr.guestLanIpv4);
+           opt(pr.guestLanIpv4) + (pr.lanPort ? "|" + std::to_string(pr.lanPort) : std::string());
 }
 
 bool DirectNat::decode_punch_return(const std::string& raw, PunchReturnCode& out) {
     const std::string s = trim_ws(raw);
     const auto parts = split_pipe(s);
-    if (parts.size() != 6 || parts[0] != "SFP") return false;
+    if ((parts.size() != 6 && parts.size() != 7) || parts[0] != "SFP") return false;  // 7º: porta local na LAN
     auto unopt = [](const std::string& p) -> std::string { return (p == "-") ? "" : p; };
 
     PunchReturnCode pr;
@@ -809,6 +809,7 @@ bool DirectNat::decode_punch_return(const std::string& raw, PunchReturnCode& out
     pr.guestIpv4    = unopt(parts[2]);
     if (!parse_port_field(parts[3], pr.v6Port) || !parse_port_field(parts[4], pr.v4Port)) return false;
     pr.guestLanIpv4 = unopt(parts[5]);
+    if (parts.size() == 7 && !parse_port_field(parts[6], pr.lanPort)) return false;
     if (pr.guestIpv6.empty() && pr.guestIpv4.empty() && pr.guestLanIpv4.empty()) return false;
     out = std::move(pr);
     return true;
