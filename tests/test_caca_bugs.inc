@@ -830,6 +830,26 @@ void bug20_argumento_vazio_some(const fs::path&) {
     SF_CHECK(ok, "bug20: argumento vazio continua na posição dele (" + std::to_string(n) + " argumentos)");
 }
 
+// Bug 21: steam_appid.txt salvo pelo Bloco de Notas com BOM (UTF-8 ou UTF-16) era ignorado (stoul falhava) e "-1"
+// virava o appid 4294967295 (o stoul aceita sinal e dá a volta). O jogo ficava sem appid ou com um appid absurdo.
+void bug21_steam_appid_com_bom_ou_negativo(const fs::path& root) {
+    std::error_code ec;
+    auto testa = [&](const char* nome, const std::string& bytes) -> uint32_t {
+        const fs::path d = root / (std::wstring(L"bug21_") + sf::utf8_to_wide(nome));
+        fs::remove_all(d, ec);
+        fs::create_directories(d, ec);
+        { std::ofstream(d / L"steam_appid.txt", std::ios::binary) << bytes; }
+        const uint32_t v = sf::detect_steam_appid_from_folder(d, {});
+        fs::remove_all(d, ec);
+        return v;
+    };
+    SF_CHECK(testa("bom8", "\xEF\xBB\xBF" "1966720") == 1966720u, "bug21: steam_appid.txt UTF-8 com BOM é lido");
+    SF_CHECK(testa("utf16", std::string("\xFF\xFE" "1\0" "9\0" "6\0" "6\0" "7\0" "2\0" "0\0", 16)) == 1966720u,
+             "bug21: steam_appid.txt UTF-16 é lido");
+    SF_CHECK(testa("neg", "-1") == 0u, "bug21: steam_appid.txt com -1 não vira um appid absurdo");
+    SF_CHECK(testa("ok", "1966720\r\n") == 1966720u, "bug21: steam_appid.txt normal continua lido");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -855,4 +875,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug18_lista_vazia_zera_isolamento_de_controles(tempRoot);
     caca_detail::bug19_retrobat_compara_so_tamanho(tempRoot);
     caca_detail::bug20_argumento_vazio_some(tempRoot);
+    caca_detail::bug21_steam_appid_com_bom_ou_negativo(tempRoot);
 }
