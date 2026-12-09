@@ -195,6 +195,50 @@ void bug04_laco_de_1ms_no_fechamento(const fs::path&) {
     closesocket(c);
 }
 
+// Anfitrião com a chave conhecida dos testes de rede (para os convidados falsos que falam o protocolo na mão)
+bool abrir_host_chave_conhecida(sf::DirectTunnel& host, uint16_t steamPort, uint16_t gamePort, uint16_t& porta) {
+    sf::DirectTunnelConfig c;
+    c.tunnelPort            = 0;
+    c.steamPort             = steamPort;
+    c.photonNamePort = c.photonMasterPort = c.photonGamePort = 0;
+    c.photonTcpNamePort = c.photonTcpMasterPort = c.photonTcpGamePort = 0;
+    c.gamePort              = gamePort;
+    c.probeExternalNat      = false;
+    c.tryUpnpMap            = false;
+    c.deliverLocalBroadcast = false;
+    c.sessionKeyHex         = melhorias_rede_detail::kKeyHex;
+    std::string err;
+    if (!host.start_host(c, &err)) return false;
+    porta = host.get_status().boundV4Port;
+    return true;
+}
+
+// Bug 5: TcpData/TcpAck para um stream que este lado não conhece eram ignorados em silêncio. Se o "reset" (que só
+// ia uma vez) se perdesse, o outro lado ficava com uma conexão fantasma para sempre, ocupando uma das 64 vagas.
+void bug05_dados_de_stream_desconhecido_viram_reset(const fs::path&) {
+    using namespace melhorias_rede_detail;
+    sf::DirectTunnel host;
+    uint16_t porta = 0;
+    if (!abrir_host_chave_conhecida(host, 48341, 0, porta)) {
+        SF_CHECK(false, "bug05: anfitrião abriu");
+        return;
+    }
+    FakePeer g;
+    g.open(porta);
+    std::vector<uint8_t> plain;
+    g.hello(0x5151u, 100);
+    SF_CHECK(g.wait_for(sf::direct_msg::PunchAck, plain, 1500), "bug05: convidado falso entrou");
+    g.send(sf::direct_msg::TcpData, 101, tcp_data_plain(77, 3, "perdido"));
+    bool reset = false;
+    const uint64_t t0 = GetTickCount64();
+    while (!reset && GetTickCount64() - t0 < 1500) {
+        if (!g.wait_for(sf::direct_msg::TcpOpenAck, plain, 300)) continue;
+        reset = plain.size() >= 5 && sf::net::rd32(plain.data()) == 77u && plain[4] == 0;
+    }
+    SF_CHECK(reset, "bug05: dados de um stream desconhecido recebem reset (o outro lado fecha a conexão fantasma)");
+    host.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -205,4 +249,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug02_settings_com_campo_de_tipo_errado(tempRoot);
     caca_detail::bug03_tcp_ocioso_morre_ao_falar(tempRoot);
     caca_detail::bug04_laco_de_1ms_no_fechamento(tempRoot);
+    caca_detail::bug05_dados_de_stream_desconhecido_viram_reset(tempRoot);
 }
