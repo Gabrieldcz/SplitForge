@@ -312,12 +312,21 @@ bool ConfigPatcher::patch_ini_file(const fs::path& filePath,
             const std::string t = trim_ws(lines[i]);
             if (t.empty() || t[0] == ';' || t[0] == '#') continue;
 
-            if (t.front() == '[' && t.back() == ']') {
+            // Cabeçalho de seção, aceitando comentário depois do "]" ("[Video] ; gráficos")
+            size_t close = std::string::npos;
+            if (t.front() == '[') {
+                close = t.find(']');
+                if (close != std::string::npos) {
+                    const std::string rest = trim_ws(t.substr(close + 1));
+                    if (!rest.empty() && rest[0] != ';' && rest[0] != '#') close = std::string::npos;
+                }
+            }
+            if (close != std::string::npos) {
                 if (sectionStartIdx >= 0 && currentSection == wantSection) {
                     sectionEndIdx = static_cast<int>(i);
                     break;
                 }
-                currentSection = to_lower_ascii(trim_ws(t.substr(1, t.size() - 2)));
+                currentSection = to_lower_ascii(trim_ws(t.substr(1, close - 1)));
                 if (currentSection == wantSection) {
                     sectionStartIdx = static_cast<int>(i);
                 }
