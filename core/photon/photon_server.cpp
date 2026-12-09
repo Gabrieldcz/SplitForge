@@ -1098,7 +1098,16 @@ struct PhotonLocalServer::Impl {
 
                 // Verifica se é rejoin ou ator novo
                 int32_t assignedNr = 0;
-                if (joinMode == 2 || joinMode == 3) {
+                // O mesmo cliente pedindo a mesma sala de novo (reenvio do jogo): mantém o ator que ele já tem, em vez
+                // de criar um segundo e deixar o primeiro como fantasma
+                if (peer.roomKey == rKey && peer.actorNr > 0) {
+                    auto self = room.actors.find(peer.actorNr);
+                    if (self != room.actors.end() && self->second.peerEpKey == peer.epKey) {
+                        self->second.inactive = false;
+                        assignedNr            = peer.actorNr;
+                    }
+                }
+                if (assignedNr == 0 && (joinMode == 2 || joinMode == 3)) {
                     for (auto& [nr, a] : room.actors) {
                         if (a.userId == peer.userId && a.inactive) {
                             a.inactive  = false;
