@@ -4,6 +4,8 @@
 #include "shared/layout_math.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <type_traits>
+#include <limits>
 #include <windows.h>
 
 #include <algorithm>
@@ -125,77 +127,114 @@ nlohmann::json profile_to_json(const GameProfile& p) {
     return j;
 }
 
+// Leitura tolerante de um campo do perfil: tipo errado (ex. "500" em vez de 500) ou número fora do intervalo do campo
+// (porta 70000) dá o valor padrão daquele campo, em vez de derrubar o perfil inteiro com uma exceção
+template <class T>
+T pv(const nlohmann::json& o, const char* key, T def) {
+    if (!o.is_object()) return def;
+    const auto it = o.find(key);
+    if (it == o.end() || it->is_null()) return def;
+    const auto& v = *it;
+    if constexpr (std::is_same_v<T, bool>) {
+        return v.is_boolean() ? v.get<bool>() : def;
+    } else if constexpr (std::is_integral_v<T>) {
+        if (v.is_number_unsigned()) {
+            const uint64_t x = v.get<uint64_t>();
+            return x <= static_cast<uint64_t>(std::numeric_limits<T>::max()) ? static_cast<T>(x) : def;
+        }
+        if (v.is_number_integer()) {
+            const int64_t x = v.get<int64_t>();
+            if constexpr (std::is_unsigned_v<T>) {
+                if (x < 0 || static_cast<uint64_t>(x) > static_cast<uint64_t>(std::numeric_limits<T>::max())) return def;
+            } else {
+                if (x < static_cast<int64_t>(std::numeric_limits<T>::min()) ||
+                    x > static_cast<int64_t>(std::numeric_limits<T>::max())) return def;
+            }
+            return static_cast<T>(x);
+        }
+        return def;
+    } else {
+        return v.is_string() ? v.get<std::string>() : def;
+    }
+}
+
+// Lista de textos do perfil: itens que não são texto são ignorados (antes um número no meio derrubava o perfil)
+std::vector<std::string> pstrs(const nlohmann::json& o, const char* key) {
+    std::vector<std::string> out;
+    if (!o.is_object()) return out;
+    const auto it = o.find(key);
+    if (it == o.end() || !it->is_array()) return out;
+    for (const auto& item : *it) {
+        if (item.is_string()) out.push_back(item.get<std::string>());
+    }
+    return out;
+}
+
 GameProfile profile_from_json(const nlohmann::json& j) {
     GameProfile p;
-    p.schemaVersion  = j.value("schema_version", 1);
-    p.id             = j.value("id", "");
-    p.name           = j.value("name", "");
-    p.steamAppId     = j.value("steam_app_id", 0u);
-    p.executableName = j.value("executable_name", "");
-    p.engine         = j.value("engine", "generic");
-    p.launchDelayMs  = j.value("launch_delay_ms", 0);
-    p.checkFirewall  = j.value("check_firewall", true);
-    p.allowWithoutHook = j.value("allow_without_hook", false);
-    p.closeGraceMs     = std::clamp(j.value("close_grace_ms", 15000), 0, 120000);
+    p.schemaVersion  = pv(j, "schema_version", 1);
+    p.id             = pv(j, "id", std::string(""));
+    p.name           = pv(j, "name", std::string(""));
+    p.steamAppId     = pv(j, "steam_app_id", 0u);
+    p.executableName = pv(j, "executable_name", std::string(""));
+    p.engine         = pv(j, "engine", std::string("generic"));
+    p.launchDelayMs  = pv(j, "launch_delay_ms", 0);
+    p.checkFirewall  = pv(j, "check_firewall", true);
+    p.allowWithoutHook = pv(j, "allow_without_hook", false);
+    p.closeGraceMs     = std::clamp(pv(j, "close_grace_ms", 15000), 0, 120000);
 
-    if (j.contains("launch_args") && j["launch_args"].is_array()) {
-        p.launchArgs = j["launch_args"].get<std::vector<std::string>>();
-    }
+    p.launchArgs = pstrs(j, "launch_args");
 
     if (j.contains("hooks") && j["hooks"].is_object()) {
         const auto& h = j["hooks"];
-        p.hooks.enableXInputIsolation   = h.value("enable_xinput_isolation", true);
-        p.hooks.enableRawInputFilter    = h.value("enable_rawinput_filter", false);
-        p.hooks.blockKbmForGamepadSlots = h.value("block_kbm_for_gamepad", true);
-        p.hooks.enableFakeFocus         = h.value("enable_fake_focus", true);
-        p.hooks.enableWindowClamp       = h.value("enable_window_clamp", true);
-        p.hooks.enableCursorClipClamp   = h.value("enable_cursor_clip_clamp", true);
-        p.hooks.enablePathRedirect      = h.value("enable_path_redirect", true);
-        p.hooks.enableAudioRoute        = h.value("enable_audio_route", true);
-        p.hooks.enableCrashHandler      = h.value("enable_crash_handler", true);
-        p.hooks.enableMutexIsolate      = h.value("enable_mutex_isolate", true);
-        p.hooks.enableGameRegIsolate    = h.value("enable_game_reg_isolate", true);
-        p.hooks.enableDxgiNoFullscreen  = h.value("enable_dxgi_no_fullscreen", true);
-        p.hooks.enableLanSocketBridge   = h.value("enable_lan_socket_bridge", true);
-        p.hooks.enableVirtualLoopbackIp = h.value("enable_virtual_loopback_ip", false);
-        p.hooks.enableIdentityIsolate   = h.value("enable_identity_isolate", true);
-        p.hooks.stripBorders            = h.value("strip_borders", true);
-        p.hooks.windowGuardian          = h.value("window_guardian", true);
+        p.hooks.enableXInputIsolation   = pv(h, "enable_xinput_isolation", true);
+        p.hooks.enableRawInputFilter    = pv(h, "enable_rawinput_filter", false);
+        p.hooks.blockKbmForGamepadSlots = pv(h, "block_kbm_for_gamepad", true);
+        p.hooks.enableFakeFocus         = pv(h, "enable_fake_focus", true);
+        p.hooks.enableWindowClamp       = pv(h, "enable_window_clamp", true);
+        p.hooks.enableCursorClipClamp   = pv(h, "enable_cursor_clip_clamp", true);
+        p.hooks.enablePathRedirect      = pv(h, "enable_path_redirect", true);
+        p.hooks.enableAudioRoute        = pv(h, "enable_audio_route", true);
+        p.hooks.enableCrashHandler      = pv(h, "enable_crash_handler", true);
+        p.hooks.enableMutexIsolate      = pv(h, "enable_mutex_isolate", true);
+        p.hooks.enableGameRegIsolate    = pv(h, "enable_game_reg_isolate", true);
+        p.hooks.enableDxgiNoFullscreen  = pv(h, "enable_dxgi_no_fullscreen", true);
+        p.hooks.enableLanSocketBridge   = pv(h, "enable_lan_socket_bridge", true);
+        p.hooks.enableVirtualLoopbackIp = pv(h, "enable_virtual_loopback_ip", false);
+        p.hooks.enableIdentityIsolate   = pv(h, "enable_identity_isolate", true);
+        p.hooks.stripBorders            = pv(h, "strip_borders", true);
+        p.hooks.windowGuardian          = pv(h, "window_guardian", true);
     }
 
     if (j.contains("workspace") && j["workspace"].is_object()) {
         const auto& w = j["workspace"];
-        if (w.contains("copy_files") && w["copy_files"].is_array())
-            p.workspace.copyFiles = w["copy_files"].get<std::vector<std::string>>();
-        if (w.contains("copy_dirs") && w["copy_dirs"].is_array())
-            p.workspace.copyDirs = w["copy_dirs"].get<std::vector<std::string>>();
-        if (w.contains("exclude_names") && w["exclude_names"].is_array())
-            p.workspace.excludeNames = w["exclude_names"].get<std::vector<std::string>>();
-        p.workspace.excludeOnlineFix = w.value("exclude_onlinefix", false);
-        p.workspace.launchInPlace    = w.value("launch_in_place", false);
-        p.workspace.autoIsolateSaveDirs = w.value("auto_isolate_save_dirs", true);
+        p.workspace.copyFiles = pstrs(w, "copy_files");
+        p.workspace.copyDirs = pstrs(w, "copy_dirs");
+        p.workspace.excludeNames = pstrs(w, "exclude_names");
+        p.workspace.excludeOnlineFix = pv(w, "exclude_onlinefix", false);
+        p.workspace.launchInPlace    = pv(w, "launch_in_place", false);
+        p.workspace.autoIsolateSaveDirs = pv(w, "auto_isolate_save_dirs", true);
     }
 
     if (j.contains("steam_emu") && j["steam_emu"].is_object()) {
         const auto& s = j["steam_emu"];
-        p.steamEmu.enabled                 = s.value("enabled", false);
-        p.steamEmu.mode                    = s.value("mode", "coldclient");
-        p.steamEmu.allowExternalInternet   = s.value("allow_external_internet", true);
-        p.steamEmu.enableLocalPhotonServer = s.value("enable_local_photon_server", false);
-        p.steamEmu.requireSteamClosed      = s.value("require_steam_closed", false);
-        p.steamEmu.steamApiRelPath    = s.value("steam_api_rel_path", "");
-        p.steamEmu.baseSteamId        = s.value("base_steam_id", 76561197960287930ULL);
-        p.steamEmu.listenPortBase     = s.value("listen_port_base", static_cast<uint16_t>(47584));
-        p.steamEmu.offline            = s.value("offline", false);
-        if (s.contains("custom_broadcasts") && s["custom_broadcasts"].is_array())
-            p.steamEmu.customBroadcasts = s["custom_broadcasts"].get<std::vector<std::string>>();
+        p.steamEmu.enabled                 = pv(s, "enabled", false);
+        p.steamEmu.mode                    = pv(s, "mode", std::string("coldclient"));
+        p.steamEmu.allowExternalInternet   = pv(s, "allow_external_internet", true);
+        p.steamEmu.enableLocalPhotonServer = pv(s, "enable_local_photon_server", false);
+        p.steamEmu.requireSteamClosed      = pv(s, "require_steam_closed", false);
+        p.steamEmu.steamApiRelPath    = pv(s, "steam_api_rel_path", std::string(""));
+        p.steamEmu.baseSteamId        = pv(s, "base_steam_id", 76561197960287930ULL);
+        p.steamEmu.listenPortBase     = pv(s, "listen_port_base", static_cast<uint16_t>(47584));
+        p.steamEmu.offline            = pv(s, "offline", false);
+        p.steamEmu.customBroadcasts = pstrs(s, "custom_broadcasts");
     }
 
     if (j.contains("seed_files") && j["seed_files"].is_array()) {
         for (const auto& item : j["seed_files"]) {
             SeedFileRule sr;
-            sr.scope        = item.value("scope", "redirect_local_low");
-            sr.relativePath = item.value("relative_path", "");
+            sr.scope        = pv(item, "scope", std::string("redirect_local_low"));
+            sr.relativePath = pv(item, "relative_path", std::string(""));
             if (!sr.relativePath.empty()) p.seedFiles.push_back(std::move(sr));
         }
     }
@@ -203,26 +242,26 @@ GameProfile profile_from_json(const nlohmann::json& j) {
     if (j.contains("config_patches") && j["config_patches"].is_array()) {
         for (const auto& rj : j["config_patches"]) {
             ConfigPatchRule rule;
-            rule.type   = rj.value("type", "");
-            rule.scope  = rj.value("scope", "");
-            rule.target = rj.value("target", "");
+            rule.type   = pv(rj, "type", std::string(""));
+            rule.scope  = pv(rj, "scope", std::string(""));
+            rule.target = pv(rj, "target", std::string(""));
             if (rj.contains("operations") && rj["operations"].is_array()) {
                 for (const auto& oj : rj["operations"]) {
                     PatchOperation op;
                     if (rule.type == "json") {
-                        op.path       = oj.value("path", "");
+                        op.path       = pv(oj, "path", std::string(""));
                         if (oj.contains("value")) op.value = oj["value"];
-                        op.arrayPath  = oj.value("array_path", "");
-                        op.matchKey   = oj.value("match_key", "");
-                        op.matchValue = oj.value("match_value", "");
+                        op.arrayPath  = pv(oj, "array_path", std::string(""));
+                        op.matchKey   = pv(oj, "match_key", std::string(""));
+                        op.matchValue = pv(oj, "match_value", std::string(""));
                         if (oj.contains("set_fields")) op.setFields = oj["set_fields"];
                     } else if (rule.type == "ini") {
-                        op.section  = oj.value("section", "");
-                        op.key      = oj.value("key", "");
-                        op.iniValue = oj.value("value", "");
+                        op.section  = pv(oj, "section", std::string(""));
+                        op.key      = pv(oj, "key", std::string(""));
+                        op.iniValue = pv(oj, "value", std::string(""));
                     } else if (rule.type == "registry") {
-                        op.regValueName = oj.value("value_name", "");
-                        op.regValueType = oj.value("value_type", "dword");
+                        op.regValueName = pv(oj, "value_name", std::string(""));
+                        op.regValueType = pv(oj, "value_type", std::string("dword"));
                         if (oj.contains("value")) {
                             op.regValue = oj["value"].is_string() ? oj["value"].get<std::string>() : oj["value"].dump();
                         }
