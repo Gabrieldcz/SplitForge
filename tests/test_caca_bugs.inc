@@ -297,6 +297,53 @@ void bug07_porta_invalida_no_convite(const fs::path&) {
              "bug07: código de resposta com porta inválida recusado");
 }
 
+// Bug 9: o anfitrião numerava os pacotes com UM contador para todos os amigos. Enquanto mandava muito para o amigo B,
+// o amigo A via saltos grandes no contador; com um pouco de variação de atraso, pacotes legítimos de A caíam fora da
+// janela anti-replay de 64 e eram descartados como "repetidos" (UDP do jogo perdido, TCP reenviando).
+void bug09_contador_unico_estreita_janela_anti_replay(const fs::path&) {
+    using namespace campo_detail;
+    const Portas p{48381, 48390};
+    EcoServidor eco(p.jogo);
+    sf::DirectTunnel host, ga, gb;
+    std::string err;
+    if (!host.start_host(cfg_anfitriao(p), &err)) {
+        SF_CHECK(false, "bug09: anfitrião abriu");
+        return;
+    }
+    InternetFalsa net(host.get_status().boundV4Port);
+    Condicoes c;
+    c.atrasoMs   = 15;
+    c.variacaoMs = 40;  // embaralha a ordem de chegada
+    net.condicoes(c);
+    auto ca = cfg_convidado(p, true);
+    auto cb = cfg_convidado(p, true);
+    cb.steamPort = static_cast<uint16_t>(p.steam + 2);
+    ga.start_guest(convite_pela_internet(host, net.porta_externa(), p.jogo), ca, &err);
+    if (!esperar_conexao(ga, 8000)) {
+        SF_CHECK(false, "bug09: amigo A conectou");
+        return;
+    }
+    gb.start_guest(convite_pela_internet(host, net.porta_externa(), p.jogo), cb, &err);
+    if (!esperar_conexao(gb, 8000)) {
+        SF_CHECK(false, "bug09: amigo B conectou");
+        return;
+    }
+    const std::string ipA = "127.10.0." + std::to_string(ga.get_status().localSlot);
+    (void)ipA;
+    // B puxa muitos dados enquanto A troca pacotes UDP do jogo
+    std::thread grande([&] { eco_tcp("127.10.0.1", p.jogo, 3 * 1024 * 1024, 30000, nullptr); });
+    Sleep(200);
+    const uint64_t antesA = ga.get_status().droppedReplayPkts;
+    eco_udp("127.10.0.1", p.jogo, 150, 200, 2000);
+    grande.join();
+    const uint64_t descartadosA = ga.get_status().droppedReplayPkts - antesA;
+    SF_CHECK(descartadosA == 0, "bug09: amigo A não perde pacotes legítimos na janela anti-replay (" +
+                                    std::to_string(descartadosA) + " descartados)");
+    ga.stop();
+    gb.stop();
+    host.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -310,4 +357,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug05_dados_de_stream_desconhecido_viram_reset(tempRoot);
     caca_detail::bug06_aviso_de_sala_cheia_nunca_some(tempRoot);
     caca_detail::bug07_porta_invalida_no_convite(tempRoot);
+    caca_detail::bug09_contador_unico_estreita_janela_anti_replay(tempRoot);
 }
