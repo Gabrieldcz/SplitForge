@@ -166,13 +166,25 @@ inline void write_live_target_rect(HookConfig* cfg, const SharedRect& r) {
 
 inline SharedRect read_live_target_rect(const HookConfig* sharedCfg, const SharedRect& fallback) {
     if (!sharedCfg) return fallback;
+    // Último retângulo ao vivo lido por esta thread: se o SplitForge estiver no meio de uma gravação, fica com ele
+    // (antes voltava ao retângulo do lançamento e a janela pulava para o layout antigo por um instante)
+    thread_local const HookConfig* lastCfg = nullptr;
+    thread_local SharedRect        lastGood{0, 0, 0, 0};
     for (int attempt = 0; attempt < 8; ++attempt) {
         const LONG s1 = InterlockedCompareExchange(const_cast<volatile LONG*>(&sharedCfg->rectSeq), 0, 0);
-        if ((s1 & 1) != 0) continue;
+        if ((s1 & 1) != 0) {
+            YieldProcessor();
+            continue;
+        }
         const SharedRect r = sharedCfg->targetRect;
         const LONG s2 = InterlockedCompareExchange(const_cast<volatile LONG*>(&sharedCfg->rectSeq), 0, 0);
-        if (s1 == s2 && r.valid()) return r;
+        if (s1 == s2 && r.valid()) {
+            lastCfg  = sharedCfg;
+            lastGood = r;
+            return r;
+        }
     }
+    if (lastCfg == sharedCfg && lastGood.valid()) return lastGood;
     return fallback;
 }
 
