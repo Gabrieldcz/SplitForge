@@ -1286,7 +1286,10 @@ void SessionManager::poll_hid_reconnects() {
     hidSignature_ = sig;
 
     DeviceManager dm;
-    const auto pads = dm.enumerate_hid_gamepads();
+    apply_hid_device_list(dm.enumerate_hid_gamepads());
+}
+
+void SessionManager::apply_hid_device_list(const std::vector<HidGamepadInfo>& pads) {
     std::set<std::wstring> present;
     for (const auto& gp : pads) present.insert(to_lower_wide(gp.devicePath));
 

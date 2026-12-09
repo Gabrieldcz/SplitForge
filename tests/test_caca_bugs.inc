@@ -748,6 +748,48 @@ void bug17_photon_desiste_do_reenvio_cedo(const fs::path&) {
     srv.stop();
 }
 
+// Bug 18: se a leitura da lista de controles voltasse vazia por um instante (lista mudando no meio da consulta, ou
+// consulta de propriedades do HID falhando durante a reconexão), as listas de bloqueio de TODOS os jogadores eram
+// zeradas: cada jogador passava a controlar todos os personagens até o próximo plugue.
+void bug18_lista_vazia_zera_isolamento_de_controles(const fs::path&) {
+    auto pad = [](const wchar_t* path, uint16_t pid) {
+        sf::HidGamepadInfo g;
+        g.devicePath = path;
+        g.vid        = 0x045E;
+        g.pid        = pid;
+        return g;
+    };
+    const auto a = pad(L"\\\\?\\hid#vid_045e&pid_0b12#a", 0x0B12);
+    const auto b = pad(L"\\\\?\\hid#vid_045e&pid_0b13#b", 0x0B13);
+    auto cfgA = std::make_unique<sf::HookConfig>();
+    auto cfgB = std::make_unique<sf::HookConfig>();
+    std::vector<sf::ActiveInstance> insts(2);
+    insts[0].slot.xinputSlot = 0;
+    insts[0].allowedHidLower = a.devicePath;
+    insts[0].allowedVid      = a.vid;
+    insts[0].allowedPid      = a.pid;
+    insts[0].sharedCfg       = cfgA.get();
+    insts[1].slot.xinputSlot = 1;
+    insts[1].allowedHidLower = b.devicePath;
+    insts[1].allowedVid      = b.vid;
+    insts[1].allowedPid      = b.pid;
+    insts[1].sharedCfg       = cfgB.get();
+    sf::SessionManager sm;
+    sm.test_set_instances(std::move(insts));
+    sm.test_apply_hid_list({a, b});
+    auto bloqueia = [](const sf::HookConfig& c, const std::wstring& path) {
+        for (uint32_t i = 0; i < c.blockedHidCount; ++i) {
+            if (path == c.blockedHidPaths[i]) return true;
+        }
+        return false;
+    };
+    SF_CHECK(bloqueia(*cfgA, b.devicePath) && bloqueia(*cfgB, a.devicePath), "bug18: cada jogador bloqueia o controle do outro");
+    sm.test_apply_hid_list({});  // leitura falhou por um instante
+    SF_CHECK(bloqueia(*cfgA, b.devicePath) && bloqueia(*cfgB, a.devicePath),
+             "bug18: leitura vazia da lista de controles não zera o isolamento dos jogadores");
+    sm.test_set_instances({});
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -770,4 +812,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug15_remover_do_cache_ignora_filtro(tempRoot);
     caca_detail::bug16_tcp_photon_quadratico(tempRoot);
     caca_detail::bug17_photon_desiste_do_reenvio_cedo(tempRoot);
+    caca_detail::bug18_lista_vazia_zera_isolamento_de_controles(tempRoot);
 }

@@ -143,6 +143,10 @@ public:
     photon::PhotonServerStats      get_photon_stats() const { return photonServer_.get_stats(); }
     std::filesystem::path current_session_log_dir() const { return sessionLogDir_; }
 
+    // Só para os testes: troca as instâncias (sem processos) e aplica uma lista de controles como se viesse do Windows
+    void test_set_instances(std::vector<ActiveInstance> v) { instances_ = std::move(v); }
+    void test_apply_hid_list(const std::vector<HidGamepadInfo>& pads) { apply_hid_device_list(pads); }
+
 private:
     void       cleanup_instance_handles(ActiveInstance& inst);
     SharedRect active_rect_for(const PlayerSlotConfig& slot) const;
@@ -151,6 +155,7 @@ private:
     void       refresh_instance_families();
     void       maybe_hook_child(ActiveInstance& inst, DWORD childPid);
     void       poll_hid_reconnects();
+    void       apply_hid_device_list(const std::vector<HidGamepadInfo>& pads);
     void       rewrite_hid_block_lists(const std::vector<HidGamepadInfo>& pads);
 
     bool                        running_          = false;
