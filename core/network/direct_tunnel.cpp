@@ -56,8 +56,6 @@ constexpr uint64_t kTcpRtoMinMs        = 100;
 constexpr uint64_t kTcpRtoMaxMs        = 1500;
 constexpr uint64_t kTcpRtoBackoffCapMs = 3000;
 constexpr uint64_t kTcpRttUnknownMs    = 250;
-// Sem nenhum progresso (ACK novo, abertura ou fechamento confirmados) por este tempo, o stream é dado como morto.
-constexpr uint64_t kTcpStallMs         = 30000;
 // Maior conteúdo UDP que cabe num pacote do túnel (65507 do UDP - cabeçalho 29 - tag 16 - padding até 16 - 5 do UdpPacket)
 constexpr size_t   kMaxUdpPayload      = 65507 - 29 - 16 - 16 - 5;
 constexpr size_t   kRxBufSize          = 65536;
@@ -1633,7 +1631,7 @@ struct DirectTunnel::Impl {
     }
 
     // Reenvia o que se perdeu (abertura, blocos de dados e fechamento) no tempo do ping medido e descarta streams
-    // sem nenhum progresso por kTcpStallMs (antes eram 3 s fixos: um soluço do Wi-Fi derrubava a conexão do jogo)
+    // sem nenhum progresso por cfg.tcpStallMs (antes eram 3 s fixos: um soluço do Wi-Fi derrubava a conexão do jogo)
     void retransmit_streams(uint64_t tickMs) {
         for (auto it = tcpStreams.begin(); it != tcpStreams.end(); ) {
             auto& st = it->second;
@@ -1643,7 +1641,7 @@ struct DirectTunnel::Impl {
                 dead = true;
             }
             if (!dead && st.isOpener && !st.remoteReady) {
-                if (tickMs - st.createdMs > kTcpConnectTimeoutMs + kTcpStallMs / 2) {
+                if (tickMs - st.createdMs > kTcpConnectTimeoutMs + cfg.tcpStallMs / 2) {
                     dead = true;
                 } else if (tickMs - st.openSentMs >= rto_for(st.peerSlot, st.openRetries)) {
                     st.openSentMs = tickMs;
@@ -1660,7 +1658,7 @@ struct DirectTunnel::Impl {
                         send_tcp_chunk(st, seq, pc.data);
                     }
                 }
-                if (!st.inFlight.empty() && tickMs - st.lastProgressMs > kTcpStallMs) dead = true;
+                if (!st.inFlight.empty() && tickMs - st.lastProgressMs > cfg.tcpStallMs) dead = true;
             }
             if (!dead && st.closeSent && !st.closeAcked && st.inFlight.empty()) {
                 if (st.closeRetries >= 12) {
@@ -1672,7 +1670,7 @@ struct DirectTunnel::Impl {
                 }
             }
             if (!dead && st.remoteClosed && st.nextRecvSeq >= st.remoteFinalSeq && st.localTxBuf.empty() &&
-                tickMs - st.lastActivityMs > kTcpStallMs) {
+                tickMs - st.lastActivityMs > cfg.tcpStallMs) {
                 dead   = true;  // fechou dos dois lados e ficou parado: limpeza
                 notify = false;
             }

@@ -39,6 +39,7 @@ struct DirectTunnelConfig {
     std::string sessionKeyHex;                   // Vazio no Host = gera automaticamente uma chave aleatória de 128 bits
     uint32_t    peerTimeoutMs          = 15000;  // Par sem nenhum pacote autenticado por esse tempo = desconectado (slot liberado)
     uint32_t    keepaliveMs            = 2500;   // Intervalo do PING de keepalive (bem menor que peerTimeoutMs)
+    uint32_t    tcpStallMs             = 30000;  // Stream TCP sem nenhum progresso por esse tempo é dado como morto
 };
 
 struct DirectPeerSummary {

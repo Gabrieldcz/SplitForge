@@ -76,10 +76,67 @@ void bug02_settings_com_campo_de_tipo_errado(const fs::path& root) {
              "bug02: com arquivo ilegível o ColdClient ainda é detectado sozinho");
 }
 
+// Manda `msg` por um socket TCP já conectado e espera o eco completo (bloqueante com timeout)
+bool eco_no_socket(SOCKET c, const std::string& msg, uint32_t limiteMs) {
+    if (send(c, msg.data(), static_cast<int>(msg.size()), 0) != static_cast<int>(msg.size())) return false;
+    std::string volta;
+    const uint64_t t0 = GetTickCount64();
+    char b[4096];
+    while (volta.size() < msg.size() && GetTickCount64() - t0 < limiteMs) {
+        const int r = recv(c, b, sizeof(b), 0);
+        if (r > 0) volta.append(b, b + r);
+        else if (r == 0) return false;
+        else if (WSAGetLastError() != WSAETIMEDOUT) return false;
+    }
+    return volta == msg;
+}
+
+// Bug 3 (regressão de 08/12): uma conexão TCP do jogo que ficava parada mais que o limite de travamento era
+// derrubada no PRIMEIRO byte que mandava depois (lastProgressMs velho + bloco novo em voo = "sem progresso").
+void bug03_tcp_ocioso_morre_ao_falar(const fs::path&) {
+    using namespace campo_detail;
+    const Portas p{48301, 48310};
+    sf::DirectTunnel host, guest;
+    std::string err;
+    EcoServidor eco(p.jogo);
+    auto hc = cfg_anfitriao(p);
+    hc.tcpStallMs = 1500;
+    if (!host.start_host(hc, &err)) {
+        SF_CHECK(false, "bug03: anfitrião abriu: " + err);
+        return;
+    }
+    InternetFalsa net(host.get_status().boundV4Port);
+    auto gc = cfg_convidado(p, true);
+    gc.tcpStallMs = 1500;
+    guest.start_guest(convite_pela_internet(host, net.porta_externa(), p.jogo), gc, &err);
+    if (!esperar_conexao(guest, 8000)) {
+        SF_CHECK(false, "bug03: convidado conectou");
+        return;
+    }
+    SOCKET c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    DWORD to = 300;
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port   = htons(p.jogo);
+    inet_pton(AF_INET, "127.10.0.1", &a.sin_addr);
+    const bool conectou = connect(c, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+    SF_CHECK(conectou && eco_no_socket(c, "oi", 3000),
+             "bug03: primeira troca pela conexão TCP (erro " + std::to_string(WSAGetLastError()) + ")");
+    Sleep(2500);  // mais que o limite de travamento, sem tráfego
+    SF_CHECK(eco_no_socket(c, "de novo", 3000), "bug03: conexão parada volta a falar sem ser derrubada");
+    closesocket(c);
+    guest.stop();
+    host.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
     std::cout << "-- Caça a bugs (09/12) --\n";
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
     caca_detail::bug01_nome_latin1_no_manifesto(tempRoot);
     caca_detail::bug02_settings_com_campo_de_tipo_errado(tempRoot);
+    caca_detail::bug03_tcp_ocioso_morre_ao_falar(tempRoot);
 }
