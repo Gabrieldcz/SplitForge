@@ -86,12 +86,21 @@ bool write_text_atomic(const fs::path& path, const std::string& content) {
     const fs::path tmp = path.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
                          std::to_wstring(GetCurrentThreadId());
     {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs << content;
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
+        // WriteFile + FlushFileBuffers: os bytes chegam ao disco ANTES da troca de nome. Sem isso, uma queda de
+        // energia logo depois podia deixar o arquivo novo cheio de zeros (e o app recomeçava sem configurações).
+        HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        bool ok = true;
+        size_t off = 0;
+        while (ok && off < content.size()) {
+            DWORD wrote = 0;
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(content.size() - off, 1u << 20));
+            ok = WriteFile(h, content.data() + off, chunk, &wrote, nullptr) && wrote == chunk;
+            off += wrote;
+        }
+        ok = ok && FlushFileBuffers(h);
+        CloseHandle(h);
+        if (!ok) {
             fs::remove(tmp, ec);
             return false;
         }
@@ -1022,10 +1031,25 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
         return false;
     }
 
+    // Arquivo ilegível: guarda uma cópia (.bad) antes de o app recomeçar com o padrão e gravar por cima
+    auto keep_bad_copy = [&]() {
+        std::error_code cec;
+        fs::copy_file(settingsPath, settingsPath.wstring() + L".bad", fs::copy_options::overwrite_existing, cec);
+    };
     try {
         auto j = nlohmann::json::parse(read_text_file(settingsPath));
+        if (!j.is_object()) throw std::runtime_error("a raiz do settings.json não é um objeto");
         bool migrated = false;
         const fs::path ownColdClient = autodetect_coldclient_dir();
+        // Um campo com tipo errado (editado à mão) fica no padrão sem derrubar a leitura dos outros
+        auto get_bool = [&](const char* key, bool def) {
+            auto it = j.find(key);
+            return (it != j.end() && it->is_boolean()) ? it->get<bool>() : def;
+        };
+        auto get_int = [&](const char* key, int64_t def) -> int64_t {
+            auto it = j.find(key);
+            return (it != j.end() && it->is_number_integer()) ? it->get<int64_t>() : def;
+        };
 
         if (j.contains("coldclient_dir") && j["coldclient_dir"].is_string()) {
             outSettings.coldClientDir = utf8_to_wide(j["coldclient_dir"].get<std::string>());
@@ -1055,13 +1079,13 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
         if (j.contains("custom_instance_root") && j["custom_instance_root"].is_string()) {
             outSettings.customInstanceRoot = utf8_to_wide(j["custom_instance_root"].get<std::string>());
         }
-        outSettings.keepPlayerSaves = j.value("keep_player_saves", true);
-        outSettings.steamAccountOffset        = std::clamp(j.value("steam_account_offset", 0), 0, 1000);
-        outSettings.autoBroadcastLocalSubnets = j.value("auto_broadcast_local_subnets", true);
-        outSettings.aspectFitMode             = std::clamp(j.value("aspect_fit_mode", 0), 0, 4);
-        outSettings.simultaneousLaunch        = j.value("simultaneous_launch", true);
-        outSettings.lowPowerMode              = j.value("low_power_mode", true);
-        outSettings.uiScalePercent            = std::clamp(j.value("ui_scale_percent", 0), 0, 175);
+        outSettings.keepPlayerSaves           = get_bool("keep_player_saves", true);
+        outSettings.steamAccountOffset        = static_cast<int>(std::clamp<int64_t>(get_int("steam_account_offset", 0), 0, 1000));
+        outSettings.autoBroadcastLocalSubnets = get_bool("auto_broadcast_local_subnets", true);
+        outSettings.aspectFitMode             = static_cast<int>(std::clamp<int64_t>(get_int("aspect_fit_mode", 0), 0, 4));
+        outSettings.simultaneousLaunch        = get_bool("simultaneous_launch", true);
+        outSettings.lowPowerMode              = get_bool("low_power_mode", true);
+        outSettings.uiScalePercent            = static_cast<int>(std::clamp<int64_t>(get_int("ui_scale_percent", 0), 0, 175));
         if (j.contains("remote_peer_ips") && j["remote_peer_ips"].is_array()) {
             for (const auto& s : j["remote_peer_ips"]) {
                 if (s.is_string() && !s.get<std::string>().empty()) {
@@ -1069,10 +1093,10 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
                 }
             }
         }
-        outSettings.repositionMod   = j.value("reposition_mod", 0x0002u);
-        outSettings.repositionVk    = j.value("reposition_vk", static_cast<uint32_t>('R'));
-        outSettings.stopAllMod      = j.value("stop_all_mod", 0x0002u);
-        outSettings.stopAllVk       = j.value("stop_all_vk", static_cast<uint32_t>('Q'));
+        outSettings.repositionMod   = static_cast<uint32_t>(std::clamp<int64_t>(get_int("reposition_mod", 0x0002), 0, 0xFFFF));
+        outSettings.repositionVk    = static_cast<uint32_t>(std::clamp<int64_t>(get_int("reposition_vk", 'R'), 1, 0xFE));
+        outSettings.stopAllMod      = static_cast<uint32_t>(std::clamp<int64_t>(get_int("stop_all_mod", 0x0002), 0, 0xFFFF));
+        outSettings.stopAllVk       = static_cast<uint32_t>(std::clamp<int64_t>(get_int("stop_all_vk", 'Q'), 1, 0xFE));
 
         if (j.contains("extra_steam_libraries") && j["extra_steam_libraries"].is_array()) {
             for (const auto& s : j["extra_steam_libraries"]) {
@@ -1096,15 +1120,18 @@ bool GameLibrary::load_settings(const fs::path& settingsPath, AppSettings& outSe
                 }
             }
         }
-        outSettings.autoScanExternalGames = j.value("auto_scan_external_games", true);
+        outSettings.autoScanExternalGames = get_bool("auto_scan_external_games", true);
         if (migrated) {
             save_settings(settingsPath, outSettings);
             Logger::instance().info("Library", "Migrated settings.json to SplitForge's self-contained runtime\\steam.");
         }
         return true;
     } catch (const std::exception& e) {
-        Logger::instance().warn("Library", std::string("Failed parsing settings.json: ") + e.what());
-        outSettings.goldbergDir = autodetect_goldberg_dir();
+        Logger::instance().warn("Library", std::string("settings.json ilegível (cópia guardada em .bad): ") + e.what());
+        keep_bad_copy();
+        outSettings = AppSettings{};
+        outSettings.coldClientDir = autodetect_coldclient_dir();
+        outSettings.goldbergDir   = autodetect_goldberg_dir();
         return false;
     }
 }
