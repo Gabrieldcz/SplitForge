@@ -3648,10 +3648,21 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 #include "test_melhorias_ui.inc"
 #include "test_revisao_dez.inc"
 #include "test_directnet_campo.inc"
+#include "test_caca_bugs.inc"
 int main(int argc, char** argv) {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
     // --rede: só os testes de campo do DirectNet (rápido para repetir enquanto mexe no túnel)
+    if (argc > 1 && std::string(argv[1]) == "--caca") {
+        const fs::path cacaRoot = fs::temp_directory_path() / L"SplitForgeCacaTests";
+        sf::WorkspaceBuilder::safe_remove_tree(cacaRoot);
+        std::error_code cec;
+        fs::create_directories(cacaRoot, cec);
+        test_caca_bugs(cacaRoot);
+        sf::WorkspaceBuilder::safe_remove_tree(cacaRoot);
+        std::cout << "SUMARIO " << g_passed << " ok, " << g_failed << " falhas\n";
+        return (g_failed == 0) ? 0 : 1;
+    }
     if (argc > 1 && std::string(argv[1]) == "--rede") {
         test_directnet_campo();
         std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
@@ -3688,6 +3699,7 @@ int main(int argc, char** argv) {
     test_melhorias_ui(tempRoot);
     test_revisao_dez(tempRoot);
     test_directnet_campo();
+    test_caca_bugs(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
