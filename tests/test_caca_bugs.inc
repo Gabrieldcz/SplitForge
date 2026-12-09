@@ -1762,6 +1762,59 @@ void bug50_foto_de_processos_a_cada_segundo(const fs::path&) {
     sm.test_set_instances({});
 }
 
+// Bug 51: o patch de INI/JSON regravava o arquivo sem a marca UTF-8 (BOM) que ele tinha, e o JSON em UTF-16 virava
+// UTF-8. Jogos que leem o arquivo do jeito em que o gravaram (UTF-16 no .NET, BOM obrigatório em alguns motores)
+// passavam a ler lixo ou voltavam a configuração ao padrão.
+void bug51_patch_perde_codificacao(const fs::path& root) {
+    const fs::path dir = root / L"bug51";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    auto ler = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+    auto gravar = [](const fs::path& p, const std::string& b) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << b;
+    };
+    const std::string bom = "\xEF\xBB\xBF";
+    // INI com BOM
+    const fs::path ini = dir / L"video.ini";
+    gravar(ini, bom + "[Video]\r\nWidth=800\r\n");
+    sf::PatchOperation op;
+    op.section  = "Video";
+    op.key      = "Width";
+    op.iniValue = "1280";
+    std::string err;
+    SF_CHECK(sf::ConfigPatcher::patch_ini_file(ini, {op}, sf::TemplateVars{}, &err), "bug51: patch do INI: " + err);
+    const std::string iniOut = ler(ini);
+    SF_CHECK(iniOut.rfind(bom, 0) == 0 && iniOut.find("Width=1280") != std::string::npos,
+             "bug51: INI continua com o BOM UTF-8 depois do patch");
+    // JSON com BOM
+    const fs::path js = dir / L"cfg.json";
+    gravar(js, bom + "{\"res\": 1}");
+    sf::PatchOperation jop;
+    jop.path  = "res";
+    jop.value = 2;
+    SF_CHECK(sf::ConfigPatcher::patch_json_file(js, {jop}, sf::TemplateVars{}, &err), "bug51: patch do JSON: " + err);
+    const std::string jsOut = ler(js);
+    SF_CHECK(jsOut.rfind(bom, 0) == 0, "bug51: JSON continua com o BOM UTF-8 depois do patch");
+    // JSON em UTF-16
+    const fs::path js16 = dir / L"cfg16.json";
+    {
+        const std::wstring w = L"{\"res\": 1}";
+        std::string b = "\xFF\xFE";
+        b.append(reinterpret_cast<const char*>(w.data()), w.size() * sizeof(wchar_t));
+        gravar(js16, b);
+    }
+    SF_CHECK(sf::ConfigPatcher::patch_json_file(js16, {jop}, sf::TemplateVars{}, &err), "bug51: patch do JSON UTF-16: " + err);
+    const std::string js16Out = ler(js16);
+    SF_CHECK(js16Out.size() >= 2 && static_cast<unsigned char>(js16Out[0]) == 0xFF &&
+                 static_cast<unsigned char>(js16Out[1]) == 0xFE,
+             "bug51: JSON em UTF-16 continua em UTF-16 depois do patch");
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1817,4 +1870,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug48_reconexao_mesma_porta_photon(tempRoot);
     caca_detail::bug49_winmm_varre_a_cada_leitura(tempRoot);
     caca_detail::bug50_foto_de_processos_a_cada_segundo(tempRoot);
+    caca_detail::bug51_patch_perde_codificacao(tempRoot);
 }
