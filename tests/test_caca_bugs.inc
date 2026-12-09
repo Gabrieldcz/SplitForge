@@ -1092,6 +1092,22 @@ void bug28_fechar_nao_espera_tarefas_de_fundo(const fs::path&) {
     SF_CHECK(!com(&CloseState::artFetch), "bug28: espera o download de capas terminar antes de fechar");
 }
 
+// Bug 29: a tela de Configurações chamava validate_coldclient_files a cada quadro: até 9 pastas conferidas, cabeçalho PE e
+// tabela de exports da steamclient64.dll (vários MB) lidos do disco 60 vezes por segundo enquanto a tela estava aberta.
+void bug29_config_le_dll_todo_quadro(const fs::path& root) {
+    const fs::path d = root / L"bug29_vazio";
+    const uint64_t antes = sf::SteamEmuManager::coldclient_scan_count();
+    for (int quadro = 0; quadro < 60; ++quadro) {
+        sf::SteamEmuManager::validate_coldclient_files_cached(d, d, 10000 + static_cast<uint64_t>(quadro) * 16);
+    }
+    const uint64_t varreduras = sf::SteamEmuManager::coldclient_scan_count() - antes;
+    SF_CHECK(varreduras == 1, "bug29: 1 segundo de tela aberta faz 1 varredura no disco (fez " + std::to_string(varreduras) + ")");
+    sf::SteamEmuManager::validate_coldclient_files_cached(d, d, 10000 + 5000);
+    SF_CHECK(sf::SteamEmuManager::coldclient_scan_count() - antes == 2, "bug29: depois do prazo confere o disco de novo");
+    sf::SteamEmuManager::validate_coldclient_files_cached(root / L"bug29_outro", d, 15001);
+    SF_CHECK(sf::SteamEmuManager::coldclient_scan_count() - antes == 3, "bug29: pasta trocada confere na hora");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1125,4 +1141,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug26_textura_liberada_no_meio_do_quadro(tempRoot);
     caca_detail::bug27_controles_acordam_o_app_em_segundo_plano(tempRoot);
     caca_detail::bug28_fechar_nao_espera_tarefas_de_fundo(tempRoot);
+    caca_detail::bug29_config_le_dll_todo_quadro(tempRoot);
 }

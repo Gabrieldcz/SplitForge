@@ -7,7 +7,9 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <fstream>
+#include <mutex>
 #include <vector>
 
 namespace sf {
@@ -144,8 +146,21 @@ bool SteamEmuManager::pe_exports_symbol(const fs::path& dllPath, const char* sym
     return proc != nullptr;
 }
 
+static std::atomic<uint64_t> g_coldScanCount{0};
+
+uint64_t SteamEmuManager::coldclient_scan_count() { return g_coldScanCount.load(); }
+
+SteamEmuValidation SteamEmuManager::validate_coldclient_files_cached(const fs::path& coldClientDir,
+                                                                     const fs::path& goldbergDir, uint64_t nowMs,
+                                                                     uint64_t ttlMs) {
+    (void)nowMs;
+    (void)ttlMs;
+    return validate_coldclient_files(coldClientDir, goldbergDir);
+}
+
 SteamEmuValidation SteamEmuManager::validate_coldclient_files(const fs::path& coldClientDir,
                                                               const fs::path& goldbergDir) {
+    g_coldScanCount.fetch_add(1);
     SteamEmuValidation res;
     res.isColdClient = true;
     std::error_code ec;
