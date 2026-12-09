@@ -2022,6 +2022,42 @@ void bug56_cache_eventos_sem_limite_de_memoria(const fs::path&) {
     srv.stop();
 }
 
+// Bug 57: na busca de jogos, as pastas que NÃO são jogo (Downloads, Mods, ferramentas dentro da pasta de jogos)
+// eram abertas e vasculhadas de novo a cada busca: só o resultado "é jogo" ia para o cache. Com uma pasta de jogos
+// cheia de outras coisas, abrir o app ou atualizar a lista lia o disco inteiro de novo toda vez.
+void bug57_pastas_recusadas_reescaneadas(const fs::path& root) {
+    std::error_code ec;
+    const fs::path lib = root / L"bug57_lib";
+    fs::remove_all(lib, ec);
+    for (int i = 0; i < 4; ++i) {
+        const fs::path d = lib / (L"NaoEJogo" + std::to_wstring(i));
+        fs::create_directories(d / L"docs", ec);
+        std::ofstream(d / L"leia.txt") << "nada aqui";
+    }
+    sf::GameLibrary glib;
+    sf::AppSettings st;
+    st.autoScanExternalGames = false;
+    st.customScanFolders.push_back(lib);
+    const fs::path cache = root / L"bug57_cache.json";
+    fs::remove(cache, ec);
+    glib.scan_all_games(st, cache, true);
+    const uint64_t antes = sf::GameLibrary::folder_probe_count();
+    glib.scan_all_games(st, cache, false);
+    const uint64_t abertas = sf::GameLibrary::folder_probe_count() - antes;
+    SF_CHECK(abertas == 0, "bug57: pastas que não mudaram e já foram recusadas não são vasculhadas de novo (" +
+                               std::to_string(abertas) + " abertas)");
+    // Pasta recusada que ganhou um jogo volta a ser conferida
+    Sleep(30);
+    fs::create_directories(lib / L"NaoEJogo0" / L"bin", ec);
+    write_minimal_pe_exe(lib / L"NaoEJogo0" / L"Jogo57.exe", true, 1024 * 1024);
+    const auto jogos = glib.scan_all_games(st, cache, false);
+    bool achou = false;
+    for (const auto& g : jogos) achou = achou || g.installDir == lib / L"NaoEJogo0";
+    SF_CHECK(achou, "bug57: pasta que ganhou um .exe é conferida de novo e o jogo aparece");
+    fs::remove_all(lib, ec);
+    fs::remove(cache, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -2083,4 +2119,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug54_ator_inativo_nunca_expira(tempRoot);
     caca_detail::bug55_confiaveis_fora_de_ordem(tempRoot);
     caca_detail::bug56_cache_eventos_sem_limite_de_memoria(tempRoot);
+    caca_detail::bug57_pastas_recusadas_reescaneadas(tempRoot);
 }

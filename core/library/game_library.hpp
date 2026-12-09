@@ -112,6 +112,8 @@ public:
     // Procura em locais comuns as DLLs do Goldberg/gbe_fork (só uma dica, somente leitura)
     static std::filesystem::path autodetect_goldberg_dir();
     static std::filesystem::path autodetect_coldclient_dir();
+    // Quantas vezes a busca abriu uma pasta para procurar o .exe e a assinatura de jogo (o caro da varredura)
+    static uint64_t folder_probe_count();
 
 private:
     // Lembrado em load_settings/save_settings: a varredura usa a pasta do settings.json para a migração única dos

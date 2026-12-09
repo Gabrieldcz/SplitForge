@@ -5,6 +5,7 @@
 #include "core/workspace/workspace_builder.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <atomic>
 #include <nlohmann/json.hpp>
 #include <windows.h>
 
@@ -924,6 +925,8 @@ std::string find_steam_api_relative(const fs::path& installDir) {
     return {};
 }
 
+std::atomic<uint64_t> g_folderProbes{0};
+
 fs::path pick_main_executable(const fs::path& gameDir) {
     std::error_code ec;
     if (!fs::exists(gameDir, ec)) return {};
@@ -1020,6 +1023,8 @@ fs::path GameLibrary::autodetect_goldberg_dir() {
     }
     return {};
 }
+
+uint64_t GameLibrary::folder_probe_count() { return g_folderProbes.load(); }
 
 fs::path GameLibrary::autodetect_coldclient_dir() {
     wchar_t exeBuf[MAX_PATH * 2]{};
@@ -1528,6 +1533,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             return;
         }
 
+        g_folderProbes.fetch_add(1);
         fs::path exe;
         if (!explicitExeHint.empty() && fs::is_regular_file(explicitExeHint, lec) &&
             detect_pe_arch(explicitExeHint) != PeArch::Unknown) {
