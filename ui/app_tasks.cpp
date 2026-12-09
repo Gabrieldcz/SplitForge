@@ -272,7 +272,11 @@ bool SplitForgeApp::needs_active_rendering() const {
     if (closing_) return true;  // Anima o "Fechando conexões..."
     if (windowMinimized_) return false;
     if (!startupComplete_.load() || startupInProgress_.load() || busyOverlayActive_.load()) return true;
-    if (bindingPlayerIdx_ >= 0 || retrobatQuickMode_) return true;
+    if (bindingPlayerIdx_ >= 0) return true;
+    if (ui_logic::quick_mode_needs_full_rate(retrobatQuickMode_, GetForegroundWindow() == hostHwnd_,
+                                             sessionMgr_.is_running())) {
+        return true;
+    }
     const uint64_t now = GetTickCount64();
     if (!toastMessage_.empty() && ui_logic::toast_needs_full_rate(now, toastShownTick_, toastUntilTick_)) return true;
     if (now - lastActivityTick_ < 1200) return true;

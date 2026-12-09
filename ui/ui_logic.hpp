@@ -148,6 +148,13 @@ inline uint16_t quick_pad_edges(bool appFocused, uint16_t cur, uint16_t& prev) {
     return edge;
 }
 
+// Tela rápida do RetroBat: precisa de quadros na taxa cheia para ler o controle a cada quadro?
+inline bool quick_mode_needs_full_rate(bool quickMode, bool appFocused, bool sessionRunning) {
+    (void)appFocused;
+    (void)sessionRunning;
+    return quickMode;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Modo econômico: renderizar ou não quando o MsgWaitForMultipleObjects estoura o tempo
 // ---------------------------------------------------------------------------------------------

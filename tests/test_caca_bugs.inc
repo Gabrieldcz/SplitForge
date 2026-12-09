@@ -2073,6 +2073,17 @@ void bug58_tela_rapida_aceita_controle_sem_foco(const fs::path&) {
     SF_CHECK(ul::quick_pad_edges(true, A, prev) == A, "bug58: com foco, apertar A funciona");
 }
 
+// Bug 59: aberto pelo RetroBat (tela rápida), o SplitForge desenhava na taxa cheia do monitor o tempo todo, inclusive
+// com os jogos da sessão rodando na frente: GPU e CPU disputadas com os jogos à toa (a tela rápida nem lê o controle
+// sem foco, e não lê nada durante a sessão).
+void bug59_tela_rapida_desenha_na_taxa_cheia(const fs::path&) {
+    namespace ul = sf::ui_logic;
+    SF_CHECK(ul::quick_mode_needs_full_rate(true, true, false), "bug59: tela rápida em foco continua fluida");
+    SF_CHECK(!ul::quick_mode_needs_full_rate(true, false, false), "bug59: tela rápida em segundo plano economiza");
+    SF_CHECK(!ul::quick_mode_needs_full_rate(true, true, true), "bug59: durante a sessão a tela rápida não força quadros");
+    SF_CHECK(!ul::quick_mode_needs_full_rate(false, true, false), "bug59: fora da tela rápida nada muda");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -2136,4 +2147,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug56_cache_eventos_sem_limite_de_memoria(tempRoot);
     caca_detail::bug57_pastas_recusadas_reescaneadas(tempRoot);
     caca_detail::bug58_tela_rapida_aceita_controle_sem_foco(tempRoot);
+    caca_detail::bug59_tela_rapida_desenha_na_taxa_cheia(tempRoot);
 }
