@@ -367,6 +367,177 @@ void bug10_chave_publica_dh_fraca(const fs::path&) {
     SF_CHECK(srv.init_from_client_public_key(pubCli, pubSrv) && srv.is_ready(), "bug10: chave normal aceita");
 }
 
+// Cliente Photon mínimo (cópia do MiniClient do teste do servidor embutido)
+struct PhotonMini {
+    SOCKET sock = INVALID_SOCKET;
+    sockaddr_in dst{};
+    uint16_t peerId = 0xFFFF;
+    uint32_t seq    = 0;
+    std::array<uint8_t, 32> aesKey{};
+    bool encrypted = false;
+
+    bool open(uint16_t port) {
+        sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock == INVALID_SOCKET) return false;
+        DWORD timeoutMs = 1200;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+        dst.sin_family = AF_INET;
+        dst.sin_port   = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+        return true;
+    }
+    void close() { if (sock != INVALID_SOCKET) { closesocket(sock); sock = INVALID_SOCKET; } }
+
+    void send_cmd(uint8_t cmdType, uint8_t chan, const std::vector<uint8_t>& body, uint32_t totalCmdLen = 0) {
+        const uint32_t clen = totalCmdLen ? totalCmdLen : static_cast<uint32_t>(12 + body.size());
+        std::vector<uint8_t> pkt(12 + clen, 0);
+        pkt[0] = static_cast<uint8_t>(peerId >> 8); pkt[1] = static_cast<uint8_t>(peerId & 0xFF);
+        pkt[3] = 1;
+        pkt[12] = cmdType; pkt[13] = chan; pkt[14] = 1;
+        pkt[16] = static_cast<uint8_t>(clen >> 24); pkt[17] = static_cast<uint8_t>(clen >> 16);
+        pkt[18] = static_cast<uint8_t>(clen >> 8);  pkt[19] = static_cast<uint8_t>(clen & 0xFF);
+        const uint32_t s = ++seq;
+        pkt[20] = static_cast<uint8_t>(s >> 24); pkt[21] = static_cast<uint8_t>(s >> 16);
+        pkt[22] = static_cast<uint8_t>(s >> 8);  pkt[23] = static_cast<uint8_t>(s & 0xFF);
+        if (!body.empty()) std::memcpy(pkt.data() + 24, body.data(), body.size());
+        sendto(sock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
+               reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    }
+
+    // Espera o próximo payload de comando ENet que não seja ACK (ou CT_VERIFYCONNECT)
+    bool recv_next(uint8_t& outCmdType, std::vector<uint8_t>& outPayload) {
+        uint8_t rx[4096]{};
+        for (int tries = 0; tries < 10; ++tries) {
+            const int n = recvfrom(sock, reinterpret_cast<char*>(rx), sizeof(rx), 0, nullptr, nullptr);
+            if (n < 24) return false;
+            const uint8_t ct = rx[12];
+            const uint32_t clen = (uint32_t(rx[16])<<24)|(uint32_t(rx[17])<<16)|(uint32_t(rx[18])<<8)|rx[19];
+            if (ct == 1) continue;  // pula CT_ACK
+            outCmdType = ct;
+            if (clen >= 12 && static_cast<int>(12 + clen) <= n) {
+                outPayload.assign(rx + 24, rx + 12 + clen);
+            } else {
+                outPayload.clear();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool connect_and_init() {
+        std::vector<uint8_t> connectBody(32, 0);
+        send_cmd(2, 255, connectBody, 44);
+        uint8_t ct = 0; std::vector<uint8_t> p;
+        if (!recv_next(ct, p) || ct != 3 || p.size() < 2) return false;
+        peerId = static_cast<uint16_t>((p[0] << 8) | p[1]);
+        // Envia Init (V18, appId="peak-test")
+        std::vector<uint8_t> init(41, 0);
+        init[0] = 0xF3; init[1] = 0x00; init[2] = 1; init[3] = 8;
+        std::memcpy(init.data() + 9, "peak-test", 9);
+        send_cmd(6, 0, init);
+        if (!recv_next(ct, p) || ct != 6 || p.size() < 3 || p[0] != 0xF3 || p[1] != 0x01) return false;
+        return true;
+    }
+
+    bool send_op(uint8_t msgType, const sf::photon::OperationRequest& req, bool enc = false) {
+        auto body = sf::photon::serialize_operation_request(sf::photon::ProtocolVersion::V18, req);
+        uint8_t mt = msgType;
+        if (enc && encrypted) {
+            std::vector<uint8_t> c;
+            if (!sf::photon::aes256_cbc_encrypt(aesKey, body.data(), body.size(), c)) return false;
+            body = std::move(c);
+            mt |= 0x80;
+        }
+        std::vector<uint8_t> msg(2 + body.size());
+        msg[0] = 0xF3; msg[1] = mt;
+        std::memcpy(msg.data() + 2, body.data(), body.size());
+        send_cmd(6, 0, msg);
+        return true;
+    }
+
+    bool recv_op_response(sf::photon::OperationResponse& resp) {
+        uint8_t ct = 0; std::vector<uint8_t> p;
+        for (int i = 0; i < 6; ++i) {
+            if (!recv_next(ct, p)) return false;
+            if (ct != 6 || p.size() < 3 || p[0] != 0xF3) continue;
+            const bool isEnc = (p[1] & 0x80) != 0;
+            const uint8_t mt = p[1] & 0x7F;
+            if (mt != 3 && mt != 7) continue;
+            const uint8_t* ptr = p.data() + 2;
+            size_t len = p.size() - 2;
+            std::vector<uint8_t> dec;
+            if (isEnc && encrypted) {
+                if (!sf::photon::aes256_cbc_decrypt(aesKey, ptr, len, dec)) return false;
+                ptr = dec.data(); len = dec.size();
+            }
+            return sf::photon::deserialize_operation_response(sf::photon::ProtocolVersion::V18, ptr, len, resp);
+        }
+        return false;
+    }
+
+    bool recv_event(sf::photon::EventData& ev) {
+        uint8_t ct = 0; std::vector<uint8_t> p;
+        for (int i = 0; i < 8; ++i) {
+            if (!recv_next(ct, p)) return false;
+            if (ct != 6 || p.size() < 3 || p[0] != 0xF3 || (p[1] & 0x7F) != 4) continue;
+            return sf::photon::deserialize_event_data(sf::photon::ProtocolVersion::V18, p.data() + 2, p.size() - 2, ev);
+        }
+        return false;
+    }
+};
+
+// Conecta, autentica e entra na sala; devolve o número do ator (0 se falhou)
+int32_t photon_entrar(PhotonMini& c, uint16_t porta, const std::string& uid, const std::string& sala) {
+    if (!c.open(porta) || !c.connect_and_init()) return 0;
+    sf::photon::OperationRequest a;
+    a.opCode    = 230;
+    a.params[224] = sf::photon::PhotonValue::make_string("peak-test");
+    a.params[220] = sf::photon::PhotonValue::make_string("3.1");
+    a.params[225] = sf::photon::PhotonValue::make_string(uid);
+    c.send_op(2, a);
+    sf::photon::OperationResponse r;
+    if (!c.recv_op_response(r) || r.returnCode != 0) return 0;
+    sf::photon::OperationRequest jg;
+    jg.opCode     = 226;
+    jg.params[255] = sf::photon::PhotonValue::make_string(sala);
+    jg.params[215] = sf::photon::PhotonValue::make_byte(1);  // JoinOrCreate
+    c.send_op(2, jg);
+    if (!c.recv_op_response(r) || r.returnCode != 0) return 0;
+    return r.params[254].as_int();
+}
+
+// Bug 11: o mesmo cliente pedindo para entrar de novo na MESMA sala (reenvio do jogo depois de um atraso) ganhava um
+// segundo ator; o primeiro ficava fantasma na lista, recebendo eventos e às vezes preso como MasterClient.
+void bug11_entrar_duas_vezes_cria_fantasma(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48458;
+    pc.masterServerPort = 48455;
+    pc.gameServerPort   = 48456;
+    pc.enableTcp        = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug11: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const int32_t a1 = photon_entrar(c, 48456, "76561197960200001", "SALA_B11");
+    sf::photon::OperationRequest jg;
+    jg.opCode     = 226;
+    jg.params[255] = sf::photon::PhotonValue::make_string("SALA_B11");
+    c.send_op(2, jg);
+    sf::photon::OperationResponse r;
+    bool ok = false;
+    for (int i = 0; i < 4 && !ok; ++i) ok = c.recv_op_response(r) && r.opCode == 226;
+    SF_CHECK(a1 == 1 && ok && r.returnCode == 0, "bug11: segundo pedido de entrada respondido");
+    const auto lista = r.params[252].i32Arr;
+    SF_CHECK(r.params[254].as_int() == a1 && lista.size() == 1,
+             "bug11: repetir a entrada mantém o mesmo ator, sem fantasma (ator " + std::to_string(r.params[254].as_int()) +
+                 ", " + std::to_string(lista.size()) + " na sala)");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -382,4 +553,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug07_porta_invalida_no_convite(tempRoot);
     caca_detail::bug09_contador_unico_estreita_janela_anti_replay(tempRoot);
     caca_detail::bug10_chave_publica_dh_fraca(tempRoot);
+    caca_detail::bug11_entrar_duas_vezes_cria_fantasma(tempRoot);
 }
