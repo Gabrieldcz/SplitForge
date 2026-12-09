@@ -1880,6 +1880,63 @@ void bug53_dword_hex_vira_zero(const fs::path& root) {
     fs::remove_all(root / L"bug53_journal", ec);
 }
 
+// Bug 54: numa sala com PlayerTTL (o jogador que cai fica "inativo" por um tempo para poder voltar), o ator inativo
+// nunca expirava. O Photon de verdade manda o Leave definitivo quando o TTL acaba e os outros jogadores apagam o
+// personagem dele; aqui o boneco do amigo que saiu ficava parado no mapa até a sala acabar.
+void bug54_ator_inativo_nunca_expira(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48858;
+    pc.masterServerPort = 48855;
+    pc.gameServerPort   = 48856;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug54: servidor Photon abriu: " + err);
+        return;
+    }
+    // A cria a sala com PlayerTTL de 400 ms
+    PhotonMini a;
+    bool okA = a.open(48856) && a.connect_and_init();
+    if (okA) {
+        sf::photon::OperationRequest au;
+        au.opCode      = 230;
+        au.params[224] = sf::photon::PhotonValue::make_string("peak-test");
+        au.params[220] = sf::photon::PhotonValue::make_string("3.1");
+        au.params[225] = sf::photon::PhotonValue::make_string("76561197960200541");
+        a.send_op(2, au);
+        sf::photon::OperationResponse r;
+        okA = a.recv_op_response(r) && r.returnCode == 0;
+        sf::photon::OperationRequest jg;
+        jg.opCode      = 226;
+        jg.params[255] = sf::photon::PhotonValue::make_string("SALA_B54");
+        jg.params[215] = sf::photon::PhotonValue::make_byte(1);
+        jg.params[235] = sf::photon::PhotonValue::make_i32(400);
+        a.send_op(2, jg);
+        okA = okA && a.recv_op_response(r) && r.returnCode == 0;
+    }
+    PhotonMini b;
+    const int32_t nrB = photon_entrar(b, 48856, "76561197960200542", "SALA_B54");
+    SF_CHECK(okA && nrB == 2, "bug54: os dois entraram na sala com PlayerTTL");
+    // B sai sem voltar (Disconnect): vira inativo; depois do TTL, A precisa receber o Leave definitivo
+    b.send_cmd(4, 255, {});
+    bool definitivo = false;
+    const uint64_t ate = GetTickCount64() + 3000;
+    while (!definitivo && GetTickCount64() < ate) {
+        sf::photon::EventData ev;
+        if (!a.recv_event(ev)) continue;
+        if (ev.code != 254) continue;
+        const auto it = ev.params.find(233);
+        const bool inativo = it != ev.params.end() && it->second.as_bool(false);
+        if (!inativo && ev.params[254].as_int() == nrB) definitivo = true;
+    }
+    SF_CHECK(definitivo, "bug54: depois do PlayerTTL o jogador inativo sai de vez (Leave sem IsInactive)");
+    a.close();
+    b.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1938,4 +1995,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug51_patch_perde_codificacao(tempRoot);
     caca_detail::bug52_secao_ini_com_comentario(tempRoot);
     caca_detail::bug53_dword_hex_vira_zero(tempRoot);
+    caca_detail::bug54_ator_inativo_nunca_expira(tempRoot);
 }
