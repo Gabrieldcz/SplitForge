@@ -616,6 +616,36 @@ std::string read_reg_string(HKEY hKey, const wchar_t* valueName) {
 
 }  // namespace
 
+// Conteúdo de um steam_appid.txt: aceita BOM UTF-8, UTF-16 LE (Bloco de Notas) e espaços/quebras; só dígitos.
+// "-1" ou lixo dão 0 (o stoul aceitava sinal e "-1" virava 4294967295).
+static uint32_t parse_appid_text(const std::string& raw) {
+    std::string t;
+    if (raw.size() >= 2 && static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) {
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
+            if (raw[i + 1] != '\0') return 0;  // fora do ASCII: não é um número
+            t.push_back(raw[i]);
+        }
+    } else if (raw.size() >= 3 && static_cast<uint8_t>(raw[0]) == 0xEF && static_cast<uint8_t>(raw[1]) == 0xBB &&
+               static_cast<uint8_t>(raw[2]) == 0xBF) {
+        t = raw.substr(3);
+    } else {
+        t = raw;
+    }
+    size_t i = 0;
+    while (i < t.size() && std::isspace(static_cast<unsigned char>(t[i]))) ++i;
+    uint64_t v = 0;
+    size_t digits = 0;
+    while (i < t.size() && t[i] >= '0' && t[i] <= '9') {
+        v = v * 10 + static_cast<uint64_t>(t[i] - '0');
+        if (v > 0xFFFFFFFFull) return 0;
+        ++i;
+        ++digits;
+    }
+    while (i < t.size() && std::isspace(static_cast<unsigned char>(t[i]))) ++i;
+    if (digits == 0 || i != t.size()) return 0;
+    return static_cast<uint32_t>(v);
+}
+
 uint32_t detect_steam_appid_from_folder(const fs::path& installDir, const fs::path& exePath) {
     std::error_code ec;
     std::vector<fs::path> probeDirs;
@@ -642,10 +672,8 @@ uint32_t detect_steam_appid_from_folder(const fs::path& installDir, const fs::pa
     for (const auto& dir : probeDirs) {
         for (const fs::path& cand : {dir / L"steam_appid.txt", dir / L"steam_settings" / L"steam_appid.txt"}) {
             if (!fs::is_regular_file(cand, ec)) continue;
-            try {
-                const unsigned long v = std::stoul(read_text_file(cand));
-                if (v > 0 && v != 480) return static_cast<uint32_t>(v);
-            } catch (...) {}
+            const uint32_t v = parse_appid_text(read_text_file(cand));
+            if (v > 0 && v != 480) return v;
         }
     }
 
