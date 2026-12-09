@@ -1108,6 +1108,20 @@ void bug29_config_le_dll_todo_quadro(const fs::path& root) {
     SF_CHECK(sf::SteamEmuManager::coldclient_scan_count() - antes == 3, "bug29: pasta trocada confere na hora");
 }
 
+// Bug 30: a aba Logs copiava as até 2000 entradas (com 3 strings cada) a cada quadro, mesmo sem log novo, e ainda
+// contava como "atividade ao vivo": o modo econômico nunca deixava a tela descansar com a aba aberta.
+void bug30_aba_logs_copia_tudo_todo_quadro(const fs::path&) {
+    auto& lg = sf::Logger::instance();
+    lg.info("bug30", "linha");
+    uint64_t rev = 0;
+    std::vector<sf::LogEntry> v;
+    SF_CHECK(lg.snapshot_if_changed(rev, v) && !v.empty(), "bug30: primeira leitura copia os logs");
+    const bool copiou = lg.snapshot_if_changed(rev, v);
+    SF_CHECK(!copiou, "bug30: sem log novo a aba não copia tudo de novo");
+    lg.info("bug30", "outra");
+    SF_CHECK(lg.snapshot_if_changed(rev, v) && v.back().message == "outra", "bug30: log novo aparece");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1142,4 +1156,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug27_controles_acordam_o_app_em_segundo_plano(tempRoot);
     caca_detail::bug28_fechar_nao_espera_tarefas_de_fundo(tempRoot);
     caca_detail::bug29_config_le_dll_todo_quadro(tempRoot);
+    caca_detail::bug30_aba_logs_copia_tudo_todo_quadro(tempRoot);
 }

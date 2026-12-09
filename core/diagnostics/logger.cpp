@@ -100,6 +100,13 @@ std::vector<LogEntry> Logger::snapshot() const {
     return {entries_.begin(), entries_.end()};
 }
 
+bool Logger::snapshot_if_changed(uint64_t& revision, std::vector<LogEntry>& out) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    out.assign(entries_.begin(), entries_.end());
+    ++revision;
+    return true;
+}
+
 void Logger::clear_memory() {
     std::lock_guard<std::mutex> lock(mu_);
     entries_.clear();

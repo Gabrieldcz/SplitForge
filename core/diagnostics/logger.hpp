@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -39,6 +40,8 @@ public:
     void error(const std::string& cat, const std::string& msg) { log(LogLevel::Error, cat, msg); }
 
     std::vector<LogEntry> snapshot() const;
+    // Para a tela de Logs: só copia quando chegou algo desde "revision" (que é atualizado). Devolve se copiou.
+    bool snapshot_if_changed(uint64_t& revision, std::vector<LogEntry>& out) const;
     void clear_memory();
 
     static std::filesystem::path default_app_data_root();
