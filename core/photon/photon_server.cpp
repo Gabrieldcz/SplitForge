@@ -31,6 +31,7 @@ namespace {
 constexpr uint8_t kCmdAck                      = 1;
 // Teto do cache de eventos de uma sala (cada jogador novo recebe tudo de novo ao entrar)
 constexpr size_t  kMaxCachedEventsPerRoom      = 10000;
+constexpr uint64_t kReliableGiveUpMs           = 10000;  // Comando confiável sem ACK por mais que isso desliga o par
 constexpr uint8_t kCmdConnect                  = 2;
 constexpr uint8_t kCmdVerifyConnect            = 3;
 constexpr uint8_t kCmdDisconnect               = 4;
@@ -211,6 +212,7 @@ struct PendingReliable {
     std::vector<uint8_t> commandBytes;
     uint64_t             lastSentTick = 0;
     int                  retries      = 0;
+    uint64_t             firstSentTick = 0;  // 0 = usa lastSentTick do primeiro envio
 };
 
 struct PeerState {
@@ -1762,16 +1764,28 @@ struct PhotonLocalServer::Impl {
                     if (now - peer->lastRecvTick > 60000) staleKeys.push_back(k);
                     continue;
                 }
-                // Reenvia comandos UDP confiáveis sem ACK a cada 220ms
+                // Reenvia comandos UDP confiáveis sem ACK com intervalo crescente (220 ms até 1 s). Jogar o comando fora
+                // deixava o cliente esperando aquela sequência para sempre (jogo congelado sem cair); se passar de
+                // kReliableGiveUpMs sem ACK, o par é desligado como o Photon faz no DisconnectTimeout.
+                bool desistiu = false;
                 for (auto& pr : peer->resendQueue) {
-                    if (now - pr.lastSentTick >= 220 && pr.retries < 12) {
+                    if (pr.firstSentTick == 0) pr.firstSentTick = pr.lastSentTick;
+                    if (now - pr.firstSentTick > kReliableGiveUpMs) {
+                        desistiu = true;
+                        break;
+                    }
+                    const uint64_t intervalo = std::min<uint64_t>(220 + 80 * static_cast<uint64_t>(pr.retries), 1000);
+                    if (now - pr.lastSentTick >= intervalo) {
                         send_raw_datagram(*peer, pr.commandBytes, 1);
                         pr.lastSentTick = now;
                         ++pr.retries;
                     }
                 }
-                while (!peer->resendQueue.empty() && peer->resendQueue.front().retries >= 12) {
-                    peer->resendQueue.pop_front();
+                if (desistiu) {
+                    Logger::instance().warn("Photon", "Cliente sem confirmar pacotes há " +
+                                                          std::to_string(kReliableGiveUpMs / 1000) + " s: desligado");
+                    staleKeys.push_back(k);
+                    continue;
                 }
                 // Descarta montagens de fragmentos incompletas com mais de 15s (evita vazamento quando rajadas UDP se perdem)
                 for (auto fit = peer->fragments.begin(); fit != peer->fragments.end(); ) {
