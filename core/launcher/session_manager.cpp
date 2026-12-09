@@ -1135,6 +1135,12 @@ std::vector<DWORD> SessionManager::query_job_pids() const {
     return out;
 }
 
+namespace {
+std::atomic<uint64_t> g_processSnapshots{0};
+}
+
+uint64_t SessionManager::process_snapshot_count() { return g_processSnapshots.load(); }
+
 void SessionManager::refresh_instance_families() {
     const std::vector<DWORD> jobPids = query_job_pids();
     const std::set<DWORD> jobSet(jobPids.begin(), jobPids.end());
@@ -1142,6 +1148,7 @@ void SessionManager::refresh_instance_families() {
     // PID -> PID do pai (o Windows guarda o PPID mesmo depois que o pai saiu)
     std::map<DWORD, DWORD> parentOf;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    g_processSnapshots.fetch_add(1);
     if (snap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W pe{};
         pe.dwSize = sizeof(pe);

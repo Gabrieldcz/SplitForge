@@ -150,6 +150,9 @@ public:
     // Todos os jogos fecharam sozinhos: quem chama o tick() deve encerrar a sessão (em segundo plano)
     bool natural_end_pending() const { return running_ && naturalEndPending_; }
     void test_apply_hid_list(const std::vector<HidGamepadInfo>& pads) { apply_hid_device_list(pads); }
+    void test_refresh_families() { refresh_instance_families(); }
+    // Quantas fotos de todos os processos do Windows (CreateToolhelp32Snapshot) a sessão já tirou
+    static uint64_t process_snapshot_count();
 
 private:
     void       cleanup_instance_handles(ActiveInstance& inst);

@@ -1744,6 +1744,24 @@ void bug49_winmm_varre_a_cada_leitura(const fs::path&) {
     SF_CHECK(t2.allow(500), "bug49: a primeira nova varredura acontece na hora");
 }
 
+// Bug 50: durante a sessão, a cada segundo o SplitForge tirava uma foto de TODOS os processos do Windows
+// (CreateToolhelp32Snapshot, centenas de processos) só para descobrir filhos novos dos jogos, mesmo quando o job da
+// sessão não tinha nenhum processo novo. Custo de CPU constante e à toa enquanto se joga.
+void bug50_foto_de_processos_a_cada_segundo(const fs::path&) {
+    std::vector<sf::ActiveInstance> insts(1);
+    insts[0].pid   = GetCurrentProcessId();
+    insts[0].alive = true;
+    insts[0].familyPids.insert(insts[0].pid);
+    sf::SessionManager sm;
+    sm.test_set_instances(std::move(insts));
+    const uint64_t antes = sf::SessionManager::process_snapshot_count();
+    for (int i = 0; i < 5; ++i) sm.test_refresh_families();
+    const uint64_t fotos = sf::SessionManager::process_snapshot_count() - antes;
+    SF_CHECK(fotos == 0, "bug50: sem processo novo no job, nenhuma foto dos processos do Windows (" +
+                             std::to_string(fotos) + " em 5 rodadas)");
+    sm.test_set_instances({});
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1798,4 +1816,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug47_tokens_photon_sem_limite(tempRoot);
     caca_detail::bug48_reconexao_mesma_porta_photon(tempRoot);
     caca_detail::bug49_winmm_varre_a_cada_leitura(tempRoot);
+    caca_detail::bug50_foto_de_processos_a_cada_segundo(tempRoot);
 }
