@@ -1568,6 +1568,69 @@ void bug45_restauracao_deixa_chave_vazia(const fs::path& root) {
     fs::remove_all(root / L"bug45_journal2", ec);
 }
 
+// Bug 46: no servidor Photon, a fila de envio TCP de um cliente crescia sem limite. Um jogo travado (ou que parou
+// de ler o socket) continuava recebendo eventos e pongs, e a memória do SplitForge subia até acabar.
+void bug46_fila_tcp_photon_sem_limite(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig cfg;
+    cfg.nameServerPort   = 0;
+    cfg.masterServerPort = 0;
+    cfg.gameServerPort   = 0;
+    cfg.enableTcp        = true;
+    cfg.tcpNamePort      = 24733;
+    cfg.tcpMasterPort    = 24730;
+    cfg.tcpGamePort      = 24731;
+    cfg.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(cfg, &err)) {
+        SF_CHECK(false, "bug46: servidor Photon com TCP subiu: " + err);
+        return;
+    }
+    SOCKET c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int rcv = 4096;
+    setsockopt(c, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcv), sizeof(rcv));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(24733);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const bool conectou = connect(c, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+    SF_CHECK(conectou, "bug46: cliente TCP conectou no servidor Photon");
+    if (conectou) {
+        // 12 MB de pings (5 bytes cada) sem nunca ler os pongs (9 bytes cada): ~21 MB de resposta parada
+        u_long nb = 1;
+        ioctlsocket(c, FIONBIO, &nb);
+        std::vector<uint8_t> pings(64 * 1024);
+        for (size_t i = 0; i + 5 <= pings.size(); i += 5) pings[i] = 0xF0;
+        const size_t chunk = pings.size() - pings.size() % 5;
+        size_t enviado = 0;
+        const uint64_t ate = GetTickCount64() + 8000;
+        while (enviado < 12u * 1024 * 1024 && GetTickCount64() < ate) {
+            const int n = send(c, reinterpret_cast<const char*>(pings.data()), static_cast<int>(chunk), 0);
+            if (n > 0) {
+                enviado += static_cast<size_t>(n);
+                if (n % 5 != 0) {  // completa o ping cortado para o enquadramento continuar certo
+                    int falta = 5 - n % 5;
+                    while (falta > 0 && GetTickCount64() < ate) {
+                        const int m = send(c, reinterpret_cast<const char*>(pings.data()) + (n % 5), falta, 0);
+                        if (m > 0) falta -= m; else Sleep(1);
+                    }
+                }
+            } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                Sleep(1);
+            } else {
+                break;  // conexão derrubada pelo servidor: também resolve
+            }
+        }
+        Sleep(400);
+    }
+    const auto st = srv.get_stats();
+    SF_CHECK(st.tcpTxBacklogPeak <= 5u * 1024 * 1024,
+             "bug46: fila de envio TCP de um cliente que não lê fica limitada (pico " +
+                 std::to_string(st.tcpTxBacklogPeak / 1024) + " KB)");
+    closesocket(c);
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1618,4 +1681,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug43_candidato_lan_com_porta_publica(tempRoot);
     caca_detail::bug44_retorno_sfp_lan_com_porta_publica(tempRoot);
     caca_detail::bug45_restauracao_deixa_chave_vazia(tempRoot);
+    caca_detail::bug46_fila_tcp_photon_sem_limite(tempRoot);
 }

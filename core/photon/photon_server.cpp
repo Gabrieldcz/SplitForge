@@ -392,6 +392,7 @@ struct PhotonLocalServer::Impl {
 
     // Proteções contra abuso (peers sem limite, fragmentos e eco refletor)
     uint64_t refusedDatagrams   = 0;
+    uint64_t tcpTxBacklogPeak   = 0;
     double   echoTokens         = 0.0;
     uint64_t echoLastRefillMs   = 0;
 
@@ -521,6 +522,7 @@ struct PhotonLocalServer::Impl {
     void queue_tcp_bytes(PeerState& peer, const uint8_t* data, size_t len) {
         if (!peer.isTcp || peer.sock == INVALID_SOCKET || !data || len == 0) return;
         peer.tcpTxBuf.insert(peer.tcpTxBuf.end(), data, data + len);
+        if (peer.tcpTxBuf.size() > tcpTxBacklogPeak) tcpTxBacklogPeak = peer.tcpTxBuf.size();
         // Durante a leitura de uma rajada as respostas se acumulam e saem num send() só no fim
         if (!peer.tcpBatching) flush_tcp_tx(peer);
     }
@@ -2165,6 +2167,7 @@ void PhotonLocalServer::server_loop_body() {
             stats_.packetsOut     = impl_->packetsOut;
             stats_.fragmentBytesInUse = impl_->fragmentBytesInUse;
             stats_.refusedDatagrams   = impl_->refusedDatagrams;
+            stats_.tcpTxBacklogPeak   = impl_->tcpTxBacklogPeak;
         }
     }
 }
