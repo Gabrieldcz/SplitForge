@@ -153,9 +153,21 @@ uint64_t SteamEmuManager::coldclient_scan_count() { return g_coldScanCount.load(
 SteamEmuValidation SteamEmuManager::validate_coldclient_files_cached(const fs::path& coldClientDir,
                                                                      const fs::path& goldbergDir, uint64_t nowMs,
                                                                      uint64_t ttlMs) {
-    (void)nowMs;
-    (void)ttlMs;
-    return validate_coldclient_files(coldClientDir, goldbergDir);
+    static std::mutex         mu;
+    static bool               have = false;
+    static fs::path           lastCold, lastGold;
+    static uint64_t           lastMs = 0;
+    static SteamEmuValidation last;
+    std::lock_guard<std::mutex> lock(mu);
+    if (have && lastCold == coldClientDir && lastGold == goldbergDir && nowMs >= lastMs && nowMs - lastMs < ttlMs) {
+        return last;
+    }
+    last     = validate_coldclient_files(coldClientDir, goldbergDir);
+    lastCold = coldClientDir;
+    lastGold = goldbergDir;
+    lastMs   = nowMs;
+    have     = true;
+    return last;
 }
 
 SteamEmuValidation SteamEmuManager::validate_coldclient_files(const fs::path& coldClientDir,

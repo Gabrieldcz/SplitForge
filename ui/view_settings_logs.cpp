@@ -69,7 +69,8 @@ void SplitForgeApp::draw_settings_view() {
     ImGui::Text("Arquivos de multijogador (já vêm com o SplitForge)");
     if (fonts_.bold) ImGui::PopFont();
     {
-        const auto rtVal = SteamEmuManager::validate_coldclient_files(settings_.coldClientDir, settings_.goldbergDir);
+        const auto rtVal = SteamEmuManager::validate_coldclient_files_cached(settings_.coldClientDir, settings_.goldbergDir,
+                                                                           GetTickCount64());
         if (rtVal.ok) {
             ImGui::TextColored(ImVec4(0.32f, 0.85f, 0.50f, 1.0f), "Pronto: %s", rtVal.message.c_str());
         } else {
