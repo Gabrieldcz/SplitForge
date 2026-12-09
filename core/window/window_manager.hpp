@@ -23,12 +23,41 @@ struct ManagedWindow {
 // tempo (jogo com tamanho mínimo maior que o pedaço da tela: cada correção gera outro "moveu" e vira laço infinito)
 class GuardianBrake {
 public:
-    bool should_correct(uintptr_t windowKey, uint64_t nowMs) {
-        (void)windowKey;
-        (void)nowMs;
+    static constexpr uint64_t kWindowMs  = 2000;   // janela de contagem
+    static constexpr int      kMaxInWin  = 6;      // correções permitidas nela
+    static constexpr uint64_t kBackoffMs = 10000;  // pausa depois de estourar
+
+    // true = pode corrigir agora. Estourou: desiste por kBackoffMs (justBraked fica true na primeira vez, para o log)
+    bool should_correct(uintptr_t windowKey, uint64_t nowMs, bool* justBraked = nullptr) {
+        if (justBraked) *justBraked = false;
+        if (entries_.size() > 64) {
+            for (auto it = entries_.begin(); it != entries_.end();) {
+                it = (nowMs - it->second.windowStart > 60000 && nowMs >= it->second.blockedUntil) ? entries_.erase(it) : std::next(it);
+            }
+        }
+        Entry& e = entries_[windowKey];
+        if (nowMs < e.blockedUntil) return false;
+        if (e.windowStart == 0 || nowMs - e.windowStart >= kWindowMs) {
+            e.windowStart = nowMs;
+            e.count       = 0;
+        }
+        if (++e.count > kMaxInWin) {
+            e.blockedUntil = nowMs + kBackoffMs;
+            e.windowStart  = 0;
+            if (justBraked) *justBraked = true;
+            return false;
+        }
         return true;
     }
-    void reset() {}
+    void reset() { entries_.clear(); }
+
+private:
+    struct Entry {
+        uint64_t windowStart  = 0;
+        int      count        = 0;
+        uint64_t blockedUntil = 0;
+    };
+    std::map<uintptr_t, Entry> entries_;
 };
 
 class WindowManager {
@@ -91,6 +120,7 @@ private:
     std::vector<BackdropWindow> backdrops_;
     HWINEVENTHOOK               eventHook_         = nullptr;
     bool                        guardianPaused_    = false;
+    GuardianBrake               guardianBrake_;  // protegido por mu_
     bool                        hotkeysRegistered_ = false;
     static WindowManager*       s_guardianInstance_;
 };

@@ -232,6 +232,7 @@ void WindowManager::send_fake_focus_wakeup(HWND hwnd) {
 void WindowManager::set_managed_windows(const std::vector<ManagedWindow>& windows) {
     std::lock_guard<std::mutex> lock(mu_);
     managed_ = windows;
+    guardianBrake_.reset();  // layout novo: corrige na hora
 }
 
 void WindowManager::clear_managed_windows() {
@@ -271,6 +272,19 @@ void WindowManager::on_window_moved(HWND hwnd) {
 
     RECT actual{};
     if (GetWindowRect(hwnd, &actual) && rect_drifted(actual, match.targetRect)) {
+        // Freio: jogo com tamanho mínimo maior que o pedaço da tela recusa o retângulo e cada correção gera outro
+        // "moveu" (antes era um laço infinito de SetWindowPos, CPU alta e janela piscando)
+        bool justBraked = false;
+        bool allowed    = false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            allowed = guardianBrake_.should_correct(reinterpret_cast<uintptr_t>(hwnd), GetTickCount64(), &justBraked);
+        }
+        if (justBraked) {
+            Logger::instance().warn("Window", "Janela do jogo recusa o tamanho do layout (tamanho mínimo?); o guardião "
+                                              "pausa as correções dela por alguns segundos.");
+        }
+        if (!allowed) return;
         apply_window_layout(hwnd, match.targetRect, match.stripBorders, match.coverTaskbar);
     }
 }
