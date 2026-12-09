@@ -666,6 +666,57 @@ void bug15_remover_do_cache_ignora_filtro(const fs::path&) {
     srv.stop();
 }
 
+// Bug 16: a leitura TCP do Photon apagava cada quadro do começo do buffer (memmove do resto a cada quadro) e mandava
+// um send() por resposta: uma rajada de quadros pequenos custava tempo quadrático e travava o servidor.
+void bug16_tcp_photon_quadratico(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48488;
+    pc.masterServerPort = 48485;
+    pc.gameServerPort   = 48486;
+    pc.enableTcp        = true;
+    pc.tcpNamePort      = 48493;
+    pc.tcpMasterPort    = 48490;
+    pc.tcpGamePort      = 48491;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug16: servidor Photon abriu: " + err);
+        return;
+    }
+    SOCKET c = conectar_tcp("127.0.0.1", 48493, 3000);
+    if (c == INVALID_SOCKET) {
+        SF_CHECK(false, "bug16: conectou no TCP do Photon");
+        srv.stop();
+        return;
+    }
+    constexpr int kPings = 200000;
+    std::vector<uint8_t> rajada(static_cast<size_t>(kPings) * 5);
+    for (int i = 0; i < kPings; ++i) rajada[static_cast<size_t>(i) * 5] = 0xF0;
+    std::atomic<size_t> recebido{0};
+    std::thread leitor([&] {
+        char b[65536];
+        while (recebido.load() < static_cast<size_t>(kPings) * 9) {
+            const int n = recv(c, b, sizeof(b), 0);
+            if (n <= 0) break;
+            recebido += static_cast<size_t>(n);
+        }
+    });
+    const uint64_t t0 = GetTickCount64();
+    size_t off = 0;
+    while (off < rajada.size()) {
+        const int n = send(c, reinterpret_cast<const char*>(rajada.data() + off), static_cast<int>(rajada.size() - off), 0);
+        if (n <= 0) break;
+        off += static_cast<size_t>(n);
+    }
+    leitor.join();
+    const uint64_t ms = GetTickCount64() - t0;
+    std::cout << "  [bug16] " << kPings << " pings em " << ms << " ms\n";
+    SF_CHECK(recebido.load() == static_cast<size_t>(kPings) * 9 && ms < 500,
+             "bug16: 200 mil pings TCP respondidos em menos de 0,5 s (" + std::to_string(ms) + " ms)");
+    closesocket(c);
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -686,4 +737,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug13_chave_int64_truncada(tempRoot);
     caca_detail::bug14_array_aninhado_muda_de_tipo(tempRoot);
     caca_detail::bug15_remover_do_cache_ignora_filtro(tempRoot);
+    caca_detail::bug16_tcp_photon_quadratico(tempRoot);
 }
