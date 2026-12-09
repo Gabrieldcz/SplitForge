@@ -363,23 +363,38 @@ void upnp_keeper_thread(std::shared_ptr<UpnpKeeper> k) {
 }  // namespace
 
 DirectReplayWindow::Verdict DirectReplayWindow::check_and_update(uint64_t counter) {
+    auto bit_of = [](uint64_t c) -> std::pair<size_t, uint64_t> {
+        const uint64_t idx = c % kSize;
+        return {static_cast<size_t>(idx / 64), 1ull << (idx % 64)};
+    };
     if (!initialized) {
         initialized = true;
         maxSeen     = counter;
-        bitmap      = 1;
+        ring.fill(0);
+        const auto [w, b] = bit_of(counter);
+        ring[w] |= b;
         return Verdict::AcceptNewMax;
     }
     if (counter > maxSeen) {
+        // Avança a janela limpando as posições dos contadores pulados (maxSeen+1 .. counter)
         const uint64_t shift = counter - maxSeen;
-        bitmap  = (shift >= 64) ? 1ull : ((bitmap << shift) | 1ull);
+        if (shift >= kSize) {
+            ring.fill(0);
+        } else {
+            for (uint64_t c = maxSeen + 1; c <= counter; ++c) {
+                const auto [w, b] = bit_of(c);
+                ring[w] &= ~b;
+            }
+        }
         maxSeen = counter;
+        const auto [w, b] = bit_of(counter);
+        ring[w] |= b;
         return Verdict::AcceptNewMax;
     }
-    const uint64_t diff = maxSeen - counter;
-    if (diff >= 64) return Verdict::Reject;
-    const uint64_t bit = 1ull << diff;
-    if (bitmap & bit) return Verdict::Reject;
-    bitmap |= bit;
+    if (maxSeen - counter >= kSize) return Verdict::Reject;
+    const auto [w, b] = bit_of(counter);
+    if (ring[w] & b) return Verdict::Reject;
+    ring[w] |= b;
     return Verdict::AcceptOld;
 }
 

@@ -138,11 +138,13 @@ bool direct_crypto_open_ex(const std::array<uint8_t, 32>& encKey,
                            uint64_t& outCounter,
                            std::vector<uint8_t>& outPlain);
 
-// Janela anti-replay de 64 pacotes (estilo IPsec/WireGuard). Exposta para os testes.
+// Janela anti-replay de 1024 pacotes (estilo WireGuard, anel de bits). Exposta para os testes.
+// Era de 64: em alta vazão com variação de atraso, pacotes legítimos chegavam mais de 64 atrás e eram descartados.
 struct DirectReplayWindow {
-    bool     initialized = false;
-    uint64_t maxSeen     = 0;
-    uint64_t bitmap      = 0;  // bit i = (maxSeen - i) já visto
+    static constexpr uint64_t kSize = 1024;
+    bool                      initialized = false;
+    uint64_t                  maxSeen     = 0;
+    std::array<uint64_t, kSize / 64> ring{};  // bit (contador % kSize) = já visto
 
     enum class Verdict { Reject, AcceptOld, AcceptNewMax };
     Verdict check_and_update(uint64_t counter);

@@ -196,10 +196,14 @@ void test_melhorias_rede(const fs::path& tempRoot) {
         ok = ok && w.check_and_update(98) == V::AcceptOld;      // atrasado mas inédito
         ok = ok && w.check_and_update(98) == V::Reject;
         ok = ok && w.check_and_update(105) == V::AcceptNewMax;
-        ok = ok && w.check_and_update(40) == V::Reject;         // fora da janela de 64
-        ok = ok && w.check_and_update(1000) == V::AcceptNewMax;
+        ok = ok && w.check_and_update(40) == V::AcceptOld;      // atrasado, inédito e dentro da janela
+        ok = ok && w.check_and_update(5000) == V::AcceptNewMax;
+        ok = ok && w.check_and_update(5000 - sf::DirectReplayWindow::kSize) == V::Reject;  // fora da janela
+        ok = ok && w.check_and_update(5000 - sf::DirectReplayWindow::kSize + 1) == V::AcceptOld;
         ok = ok && w.check_and_update(105) == V::Reject;
-        SF_CHECK(ok, "Janela anti-replay de 64 pacotes aceita atrasados inéditos e recusa repetidos/antigos");
+        ok = ok && w.check_and_update(4990) == V::AcceptOld;
+        ok = ok && w.check_and_update(4990) == V::Reject;
+        SF_CHECK(ok, "Janela anti-replay aceita atrasados inéditos e recusa repetidos/antigos");
     }
 
     // 19B. Convite SF3 e recusa clara de convite SF2 antigo
