@@ -337,6 +337,7 @@ private:
     std::string toastMessage_;
     bool        toastIsError_      = false;
     uint64_t    toastUntilTick_    = 0;
+    uint64_t    toastShownTick_    = 0;
     // Toast vindo de thread de trabalho (protegido por asyncMu_), aplicado no poll_async_tasks
     bool        pendingToastReady_ = false;
     std::string pendingToastMessage_;

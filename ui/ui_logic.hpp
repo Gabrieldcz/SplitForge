@@ -127,6 +127,15 @@ inline bool close_ready(const CloseState& s) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Toast: precisa de quadros em taxa cheia?
+// ---------------------------------------------------------------------------------------------
+
+inline bool toast_needs_full_rate(uint64_t now, uint64_t shownTick, uint64_t untilTick) {
+    (void)shownTick;
+    return now < untilTick;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Modo econômico: renderizar ou não quando o MsgWaitForMultipleObjects estoura o tempo
 // ---------------------------------------------------------------------------------------------
 

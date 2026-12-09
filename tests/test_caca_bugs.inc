@@ -1122,6 +1122,17 @@ void bug30_aba_logs_copia_tudo_todo_quadro(const fs::path&) {
     SF_CHECK(lg.snapshot_if_changed(rev, v) && v.back().message == "outra", "bug30: log novo aparece");
 }
 
+// Bug 31: um aviso (toast) de 4 s deixava a interface em taxa cheia (60+ quadros/s) os 4 s inteiros, mesmo parado
+// no meio; só a entrada (~0,22 s) e a saída (~0,25 s) animam. No modo econômico isso é GPU gasta à toa a cada aviso.
+void bug31_toast_mantem_taxa_cheia(const fs::path&) {
+    using sf::ui_logic::toast_needs_full_rate;
+    const uint64_t t0 = 100000, fim = t0 + 4000;
+    SF_CHECK(toast_needs_full_rate(t0 + 50, t0, fim), "bug31: entrada do aviso anima em taxa cheia");
+    SF_CHECK(!toast_needs_full_rate(t0 + 2000, t0, fim), "bug31: aviso parado no meio não força taxa cheia");
+    SF_CHECK(toast_needs_full_rate(fim - 100, t0, fim), "bug31: saída do aviso anima em taxa cheia");
+    SF_CHECK(!toast_needs_full_rate(fim + 1, t0, fim), "bug31: aviso que acabou não força quadros");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1157,4 +1168,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug28_fechar_nao_espera_tarefas_de_fundo(tempRoot);
     caca_detail::bug29_config_le_dll_todo_quadro(tempRoot);
     caca_detail::bug30_aba_logs_copia_tudo_todo_quadro(tempRoot);
+    caca_detail::bug31_toast_mantem_taxa_cheia(tempRoot);
 }

@@ -269,7 +269,7 @@ bool SplitForgeApp::needs_active_rendering() const {
     if (!startupComplete_.load() || startupInProgress_.load() || busyOverlayActive_.load()) return true;
     if (bindingPlayerIdx_ >= 0 || retrobatQuickMode_) return true;
     const uint64_t now = GetTickCount64();
-    if (!toastMessage_.empty() && now < toastUntilTick_) return true;
+    if (!toastMessage_.empty() && ui_logic::toast_needs_full_rate(now, toastShownTick_, toastUntilTick_)) return true;
     if (now - lastActivityTick_ < 1200) return true;
     return false;
 }
