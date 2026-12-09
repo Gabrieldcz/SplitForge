@@ -54,6 +54,7 @@ void TextureManager::init(ID3D11Device* device) {
 }
 
 void TextureManager::shutdown() {
+    end_frame();
     for (auto& [k, entry] : cache_) {
         if (entry.tex.srv) {
             entry.tex.srv->Release();
@@ -69,13 +70,20 @@ void TextureManager::shutdown() {
     device_ = nullptr;
 }
 
+void TextureManager::release_later(ID3D11ShaderResourceView*& srv) {
+    if (srv) pendingRelease_.push_back(srv);
+    srv = nullptr;
+}
+
+void TextureManager::end_frame() {
+    for (ID3D11ShaderResourceView* srv : pendingRelease_) srv->Release();
+    pendingRelease_.clear();
+}
+
 void TextureManager::evict_large_textures() {
     for (auto it = cache_.begin(); it != cache_.end(); ) {
         if (!it->second.pinned) {
-            if (it->second.tex.srv) {
-                it->second.tex.srv->Release();
-                it->second.tex.srv = nullptr;
-            }
+            release_later(it->second.tex.srv);
             it = cache_.erase(it);
         } else {
             ++it;
@@ -123,10 +131,7 @@ void TextureManager::enforce_vram_budget() {
 
         auto it = cache_.find(oldestKey);
         if (it == cache_.end()) break;
-        if (it->second.tex.srv) {
-            it->second.tex.srv->Release();
-            it->second.tex.srv = nullptr;
-        }
+        release_later(it->second.tex.srv);  // o quadro atual pode já ter desenhado com ela
         cache_.erase(it);
     }
 }

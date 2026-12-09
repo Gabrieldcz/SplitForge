@@ -43,8 +43,12 @@ public:
     // Extrai o ícone de aplicativo Win32 32x32 de qualquer .exe via SHGetFileInfoW + WIC (fixado, pequeno, ~4 KB cada)
     LoadedTexture get_or_load_exe_icon(const std::filesystem::path& exePath);
 
-    // Libera na hora todas as texturas hero/logo não fixadas (chamado ao minimizar ou ao iniciar um jogo para liberar VRAM!)
+    // Tira do cache todas as texturas hero/logo não fixadas (chamado ao minimizar ou ao iniciar um jogo para liberar VRAM).
+    // A liberação de fato fica para end_frame(): a lista de desenho do quadro atual ainda pode apontar para elas.
     void evict_large_textures();
+
+    // Chamado depois do Present: libera as texturas que saíram do cache durante o quadro
+    void end_frame();
 
     size_t unpinned_vram_bytes() const;
     size_t total_vram_bytes() const;
@@ -69,11 +73,13 @@ private:
 
     LoadedTexture create_d3d_texture_rgba(const uint8_t* rgba, int w, int h);
     void          enforce_vram_budget();
+    void          release_later(ID3D11ShaderResourceView*& srv);
 
     ID3D11Device*                               device_     = nullptr;
     void*                                       wicFactory_ = nullptr;  // IWICImagingFactory*
     uint64_t                                    lruSeq_     = 0;
     std::unordered_map<std::string, CacheEntry> cache_;
+    std::vector<ID3D11ShaderResourceView*>      pendingRelease_;  // Saíram do cache neste quadro
 };
 
 }  // namespace sf

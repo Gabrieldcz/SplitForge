@@ -79,6 +79,7 @@ public:
     void on_raw_input(LPARAM lParam);
     void on_user_activity();
     void on_window_minimized(bool minimized);
+    void end_frame() { textures_.end_frame(); }  // Depois do Present: libera texturas que saíram do cache no quadro
     void poll_background_tasks();
     void tick_background_session();
     bool needs_active_rendering() const;

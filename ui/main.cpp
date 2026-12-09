@@ -635,7 +635,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             save_backbuffer_png(capturePending);
             capturePending.clear();
         }
-        return g_pSwapChain->Present(syncInterval, 0);
+        const HRESULT presentHr = g_pSwapChain->Present(syncInterval, 0);
+        if (g_app) g_app->end_frame();
+        return presentHr;
     };
 
     // Apresenta o Frame #1 (tela de carregamento escura do SplitForge) ANTES de mostrar a janela -> ZERO flash branco!
@@ -697,6 +699,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (isMinimized || isOccluded) {
             if (isMinimized && !didMinimizeTrim) {
                 app.on_window_minimized(true);
+                app.end_frame();  // entre quadros: pode soltar de fato as texturas tiradas do cache
                 trim_gpu_and_ram_memory();
                 didMinimizeTrim = true;
             }
