@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -180,6 +181,9 @@ private:
     uint64_t                    lastFamilyTick_   = 0;
     uint64_t                    lastHidPollTick_  = 0;
     uint64_t                    hidSignature_     = 0;
+    // Todos os controles já vistos nesta sessão (caminho em minúsculas): as listas de bloqueio saem daqui, para uma
+    // leitura vazia ou incompleta da lista do Windows nunca liberar o controle de um jogador para os outros
+    std::map<std::wstring, HidGamepadInfo> knownHidPads_;
     DWORD                       closeGraceMs_     = 15000;
     bool                        canInjectChildren_ = false;
     std::filesystem::path       hookDllPath_;

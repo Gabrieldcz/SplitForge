@@ -223,6 +223,8 @@ bool SessionManager::start_session(const GameEntry& game,
     lastFamilyTick_    = 0;
     lastHidPollTick_   = 0;
     hidSignature_      = DeviceManager::raw_device_list_signature();
+    knownHidPads_.clear();
+    for (const auto& gp : allConnectedGamepads) knownHidPads_[to_lower_wide(gp.devicePath)] = gp;
     useGuardian_   = profile.hooks.windowGuardian;
     topmostActive_ = coverTaskbar;
     aspectToggled_ = false;
@@ -1290,6 +1292,13 @@ void SessionManager::poll_hid_reconnects() {
 }
 
 void SessionManager::apply_hid_device_list(const std::vector<HidGamepadInfo>& pads) {
+    if (pads.empty() && !knownHidPads_.empty()) {
+        // Lista vazia com controles conhecidos: quase sempre é a leitura que falhou no meio da troca. Não mexe em nada
+        // e força uma nova leitura na próxima consulta.
+        hidSignature_ = 0;
+        return;
+    }
+    for (const auto& gp : pads) knownHidPads_[to_lower_wide(gp.devicePath)] = gp;
     std::set<std::wstring> present;
     for (const auto& gp : pads) present.insert(to_lower_wide(gp.devicePath));
 
@@ -1331,9 +1340,15 @@ void SessionManager::apply_hid_device_list(const std::vector<HidGamepadInfo>& pa
             Logger::instance().warn("Input", "Gamepad of " + inst.slot.nickname + " is disconnected (or ambiguous); waiting for it.");
         }
     }
-    // Mesmo sem reconexão, controles novos precisam entrar na lista de bloqueio dos outros jogadores
+    // Mesmo sem reconexão, controles novos precisam entrar na lista de bloqueio dos outros jogadores. Os que sumiram
+    // continuam bloqueados (bloquear um caminho ausente não custa nada e evita liberar um controle por engano).
     (void)changed;
-    rewrite_hid_block_lists(pads);
+    // Presentes primeiro: se a lista de bloqueio encher, quem fica de fora são os caminhos antigos que sumiram
+    std::vector<HidGamepadInfo> all(pads.begin(), pads.end());
+    for (const auto& [low, gp] : knownHidPads_) {
+        if (!present.count(low)) all.push_back(gp);
+    }
+    rewrite_hid_block_lists(all);
 }
 
 std::vector<InstanceTelemetry> SessionManager::get_telemetry() const {

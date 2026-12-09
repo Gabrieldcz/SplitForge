@@ -170,13 +170,18 @@ std::array<XInputSlotState, 4> DeviceManager::poll_xinput_slots() const {
 std::vector<HidGamepadInfo> DeviceManager::enumerate_hid_gamepads() const {
     std::vector<HidGamepadInfo> list;
     UINT count = 0;
-    if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0 || count == 0) {
-        return list;
-    }
-
-    std::vector<RAWINPUTDEVICELIST> devs(count);
-    if (GetRawInputDeviceList(devs.data(), &count, sizeof(RAWINPUTDEVICELIST)) == static_cast<UINT>(-1)) {
-        return list;
+    std::vector<RAWINPUTDEVICELIST> devs;
+    // A lista pode crescer entre as duas chamadas (controle sendo plugado): tenta de novo em vez de devolver vazio
+    for (int tentativa = 0; tentativa < 4; ++tentativa) {
+        if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0 || count == 0) return list;
+        devs.resize(count + 4);
+        UINT cap = static_cast<UINT>(devs.size());
+        const UINT got = GetRawInputDeviceList(devs.data(), &cap, sizeof(RAWINPUTDEVICELIST));
+        if (got != static_cast<UINT>(-1)) {
+            count = got;
+            break;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || tentativa == 3) return list;
     }
 
     for (UINT i = 0; i < count; ++i) {
