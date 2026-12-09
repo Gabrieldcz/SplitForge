@@ -305,12 +305,10 @@ inline bool should_skip_isolated_name(std::wstring_view rawName, DWORD pid) {
         L"amd_",
         L"ati_",
         L"radeon",
-        L"intel",
         L"igfx",
         L"vulkan",
         L"khronos",
         L"opengl",
-        L"audio",
         L"wasapi",
         L"mmcss",
         L"audioses",
@@ -318,45 +316,25 @@ inline bool should_skip_isolated_name(std::wstring_view rawName, DWORD pid) {
         L"wwise",
         L"xaudio",
         L"openal",
-        L"wave",
         L"midimapper",
         L"wininet",
         L"raspbfile",
         L"winhttp",
         L"winsock",
         L"mswsock",
-        L"afd",
         L"tcpip",
         L"netman",
-        L"nla",
-        L"crypt",
         L"bcrypt",
         L"ncrypt",
-        L"cng",
         L"schannel",
         L"lsass",
-        L"rpc",
-        L"ole",
         L"complus",
-        L"scm",
-        L"wmi",
-        L"etw",
-        L"perf",
-        L"gdi",
         L"user32",
-        L"imm",
-        L"shell",
-        L"explorer",
-        L"zones",
-        L"shim",
         L"apphelp",
-        L"wer",
         L"crashpad",
         L"breakpad",
         L"sentry",
         L"unitycrashhandler",
-        L"eos",
-        L"epic",
         L"easyanticheat",
         L"battleye",
         L"clr_",
@@ -369,12 +347,56 @@ inline bool should_skip_isolated_name(std::wstring_view rawName, DWORD pid) {
         L"session\\",
         L"basenamedobjects\\",
         L"__",
+        // Formas longas de nomes do sistema que começam com uma das palavras curtas abaixo
+        L"werreport",
+        L"werfault",
+        L"wersvc",
+        L"werkernel",
+        L"epicgames",
+        L"epiconline",
+        L"eosoverlay",
+        L"eossdk",
+        L"oledfroot",
+        L"olechannel",
+        L"perflib",
+        L"perfmon",
+        L"perfproc",
+        L"shellexperience",
+        L"shellhw",
+        L"intelgfx",
+        L"audiosrv",
+        L"audioendpoint",
+        L"imm32",
+        L"rpcss",
+        L"wmiprv",
+        L"shimcache",
+        L"gdiplus",
+        L"cryptsvc",
+        L"cryptnet",
+        L"cryptprotect",
+        L"explorerstartup",
     };
 
     for (const auto& pfx : kSkipPrefixes) {
         if (starts_with_ci(body, pfx)) {
             return true;
         }
+    }
+
+    // Palavras curtas do sistema só contam como palavra inteira ("Wave_mapper", "WER-..."): como prefixo solto elas
+    // pegavam o mutex de instância única de jogos ("WereworldMutex", "EpicLootGame", "ShellShockLive"), que ficava
+    // compartilhado entre os jogadores e fazia a segunda cópia se recusar a abrir
+    static constexpr std::wstring_view kSkipWords[] = {
+        L"wave", L"wer",  L"ole",  L"epic", L"eos",   L"perf",  L"shell", L"intel", L"audio",    L"imm",
+        L"scm",  L"nla",  L"afd",  L"cng",  L"rpc",   L"etw",   L"wmi",   L"zones", L"shim",     L"gdi",
+        L"crypt", L"explorer",
+    };
+    for (const auto& w : kSkipWords) {
+        if (!starts_with_ci(body, w)) continue;
+        if (body.size() == w.size()) return true;
+        const wchar_t next = body[w.size()];
+        const bool letra = (next >= L'a' && next <= L'z') || (next >= L'A' && next <= L'Z');
+        if (!letra) return true;
     }
 
     // Objetos já com escopo de PID (ex.: CrashHandler_<PID>, EngineIPC_<PID>) nunca colidem entre instâncias
