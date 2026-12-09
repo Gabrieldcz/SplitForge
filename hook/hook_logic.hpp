@@ -544,4 +544,14 @@ inline std::string wide_to_acp(std::wstring_view w) {
     return out;
 }
 
+// Freio da nova varredura do WinMM quando o controle do jogador some (JOYERR_UNPLUGGED): diz se pode varrer agora.
+struct JoyRescanThrottle {
+    unsigned long long lastMs = 0;
+    bool               any    = false;
+    bool allow(unsigned long long nowMs) {
+        (void)nowMs;
+        return true;
+    }
+};
+
 }  // namespace sf::hook::logic

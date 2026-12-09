@@ -1728,6 +1728,22 @@ void bug48_reconexao_mesma_porta_photon(const fs::path&) {
     srv.stop();
 }
 
+// Bug 49: com o controle do jogador desligado (ou a pilha acabou), cada joyGetPosEx do jogo (60 a 250 vezes por
+// segundo) refazia a varredura inteira dos 16 joyIDs com joyGetDevCaps, que é lenta: o jogo engasgava sem parar até
+// o controle voltar.
+void bug49_winmm_varre_a_cada_leitura(const fs::path&) {
+    sf::hook::logic::JoyRescanThrottle t;
+    int varreduras = 0;
+    for (unsigned long long ms = 10000; ms < 11000; ms += 16) {  // 1 s de leituras a 60 Hz
+        if (t.allow(ms)) ++varreduras;
+    }
+    SF_CHECK(varreduras <= 2, "bug49: controle desligado varre os joysticks no máximo ~1x por segundo (" +
+                                  std::to_string(varreduras) + " varreduras em 1 s)");
+    // Logo que o controle some, a primeira tentativa vale na hora (troca de joyID por hot-plug)
+    sf::hook::logic::JoyRescanThrottle t2;
+    SF_CHECK(t2.allow(500), "bug49: a primeira nova varredura acontece na hora");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1781,4 +1797,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug46_fila_tcp_photon_sem_limite(tempRoot);
     caca_detail::bug47_tokens_photon_sem_limite(tempRoot);
     caca_detail::bug48_reconexao_mesma_porta_photon(tempRoot);
+    caca_detail::bug49_winmm_varre_a_cada_leitura(tempRoot);
 }
