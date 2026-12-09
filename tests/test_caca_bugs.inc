@@ -1671,6 +1671,63 @@ void bug47_tokens_photon_sem_limite(const fs::path&) {
     srv.stop();
 }
 
+// Bug 48: jogo que fecha sem avisar e abre de novo saindo pela MESMA porta (comum em loopback) mandava um Connect novo
+// e o servidor Photon continuava a sessão velha: as sequências confiáveis 1, 2, 3... da sessão nova eram tomadas
+// como "repetidas" e descartadas, e o jogo ficava preso em "Conectando..." até o servidor expirar o par (60 s).
+void bug48_reconexao_mesma_porta_photon(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48758;
+    pc.masterServerPort = 48755;
+    pc.gameServerPort   = 48756;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug48: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const int32_t a1 = photon_entrar(c, 48756, "76561197960200048", "SALA_B48");
+    SF_CHECK(a1 == 1, "bug48: primeira sessão entrou na sala");
+    // O jogo "reinicia": mesmo socket (mesma porta de origem), contadores do zero, sem Disconnect
+    c.seq = 0;
+    c.peerId = 0xFFFF;
+    {  // o processo novo não veria o que estava na fila do velho: esvazia o socket
+        DWORD curto = 150;
+        setsockopt(c.sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&curto), sizeof(curto));
+        char lixo[2048];
+        while (recvfrom(c.sock, lixo, sizeof(lixo), 0, nullptr, nullptr) > 0) {}
+        DWORD normal = 1200;
+        setsockopt(c.sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&normal), sizeof(normal));
+    }
+    const bool reabriu = c.connect_and_init();
+    SF_CHECK(reabriu, "bug48: Connect novo pela mesma porta é atendido como sessão nova");
+    if (reabriu) {
+        sf::photon::OperationRequest a;
+        a.opCode      = 230;
+        a.params[224] = sf::photon::PhotonValue::make_string("peak-test");
+        a.params[220] = sf::photon::PhotonValue::make_string("3.1");
+        a.params[225] = sf::photon::PhotonValue::make_string("76561197960200048");
+        c.send_op(2, a);
+        sf::photon::OperationResponse r;
+        bool ok = false;
+        for (int i = 0; i < 4 && !ok; ++i) ok = c.recv_op_response(r) && r.opCode == 230;
+        sf::photon::OperationRequest jg;
+        jg.opCode      = 226;
+        jg.params[255] = sf::photon::PhotonValue::make_string("SALA_B48");
+        jg.params[215] = sf::photon::PhotonValue::make_byte(1);
+        c.send_op(2, jg);
+        bool entrou = false;
+        for (int i = 0; i < 4 && !entrou; ++i) entrou = c.recv_op_response(r) && r.opCode == 226;
+        SF_CHECK(ok && entrou && r.returnCode == 0 && r.params[252].i32Arr.size() == 1,
+                 "bug48: sessão nova entra na sala sem o ator fantasma da velha (" +
+                     std::to_string(r.params[252].i32Arr.size()) + " na sala)");
+    }
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1723,4 +1780,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug45_restauracao_deixa_chave_vazia(tempRoot);
     caca_detail::bug46_fila_tcp_photon_sem_limite(tempRoot);
     caca_detail::bug47_tokens_photon_sem_limite(tempRoot);
+    caca_detail::bug48_reconexao_mesma_porta_photon(tempRoot);
 }
