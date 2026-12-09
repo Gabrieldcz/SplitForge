@@ -1989,6 +1989,7 @@ bool DirectTunnel::start_host(const DirectTunnelConfig& cfg, std::string* outErr
     inv.v6Port        = probe.hasPublicIpv6 ? probe.publicIpv6Port : impl->boundV6Port;
     inv.v4Port        = probe.hasPublicIpv4 ? probe.publicIpv4Port : impl->boundV4Port;
     inv.hostLanIpv4   = probe.localLanIpv4;
+    inv.lanPort       = impl->boundV4Port;  // na LAN vale a porta do socket, não a pública do STUN
     inv.sessionKeyHex = impl->cfg.sessionKeyHex;
     inv.steamPort     = cfg.steamPort;
     inv.photonPort    = cfg.photonNamePort;
@@ -2080,7 +2081,7 @@ bool DirectTunnel::start_guest(const DirectInvite& invite, const DirectTunnelCon
     if (invite.v6Port != invite.v4Port && EndpointAddr::make_v4(invite.hostIpv4, invite.v6Port, ep)) {
         impl->punchTargets.push_back(ep);
     }
-    if (EndpointAddr::make_v4(invite.hostLanIpv4, invite.v6Port ? invite.v6Port : invite.v4Port, ep)) {
+    if (EndpointAddr::make_v4(invite.hostLanIpv4, direct_invite_lan_port(invite), ep)) {
         impl->punchTargets.push_back(ep);
     }
     if (impl->punchTargets.empty()) {

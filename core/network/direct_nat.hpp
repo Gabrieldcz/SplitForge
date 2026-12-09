@@ -54,8 +54,10 @@ struct DirectInvite {
     uint16_t    lanPort       = 0;  // porta local do Host na LAN (0 = convite antigo, sem ela)
 };
 
-// Porta para tentar o Host pelo IP da LAN
+// Porta para tentar o Host pelo IP da LAN: a porta local do socket (a pública do STUN pode ter sido trocada pelo NAT
+// e não existe na LAN). Convite antigo, sem ela: a pública, como antes.
 inline uint16_t direct_invite_lan_port(const DirectInvite& inv) {
+    if (inv.lanPort != 0) return inv.lanPort;
     return inv.v6Port ? inv.v6Port : inv.v4Port;
 }
 

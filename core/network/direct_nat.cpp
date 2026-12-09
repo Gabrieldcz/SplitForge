@@ -716,7 +716,8 @@ std::string DirectNat::encode_direct_invite(const DirectInvite& inv) {
            std::to_string(inv.v6Port) + "|" + std::to_string(inv.v4Port) + "|" +
            opt(inv.hostLanIpv4) + "|" + inv.sessionKeyHex + "|" +
            std::to_string(inv.steamPort) + "|" + std::to_string(inv.photonPort) + "|" +
-           std::to_string(inv.gamePort) + "|" + std::to_string(inv.accountOffset);
+           std::to_string(inv.gamePort) + "|" + std::to_string(inv.accountOffset) +
+           (inv.lanPort ? "|" + std::to_string(inv.lanPort) : std::string());
 }
 
 namespace {
@@ -753,7 +754,7 @@ bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out, 
         return fail("Isto não é um Convite Direto do SplitForge. Peça ao Host para clicar em "
                     "'Copiar Convite Direto' e cole o código inteiro.");
     }
-    if (parts.size() != 11) {
+    if (parts.size() != 11 && parts.size() != 12) {  // 12º campo (opcional): porta local do Host na LAN
         return fail("O convite está incompleto ou foi cortado. Copie o código inteiro de novo.");
     }
     if (parts[6].size() != 32) return fail("O convite tem uma chave de sessão inválida. Peça um convite novo ao Host.");
@@ -775,6 +776,9 @@ bool DirectNat::decode_direct_invite(const std::string& raw, DirectInvite& out, 
         return fail("O convite tem uma porta inválida (o código pode ter sido alterado). Copie o código inteiro de novo.");
     }
     inv.accountOffset = std::clamp(std::atoi(parts[10].c_str()), 0, 1000);
+    if (parts.size() == 12 && !parse_port_field(parts[11], inv.lanPort)) {
+        return fail("O convite tem uma porta inválida (o código pode ter sido alterado). Copie o código inteiro de novo.");
+    }
 
     if (inv.hostIpv6.empty() && inv.hostIpv4.empty() && inv.hostLanIpv4.empty()) {
         return fail("O convite não traz nenhum endereço do Host. Peça um convite novo ao Host.");
