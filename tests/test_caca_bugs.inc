@@ -2,6 +2,7 @@
 // Incluído por test_main.cpp antes de main(): usa SF_CHECK e g_passed/g_failed.
 
 #include <shellapi.h>
+#include "ui/texture_manager.hpp"
 
 namespace caca_detail {
 
@@ -976,6 +977,75 @@ void bug25_nomes_iguais_trocam_de_arquivo(const fs::path& root) {
     fs::remove_all(rb, ec);
 }
 
+// BMP 24 bits simples (o WIC lê sem precisar de codificador)
+void escrever_bmp(const fs::path& f, int w, int h, uint8_t tom) {
+    const int linha = ((w * 3 + 3) / 4) * 4;
+    const uint32_t dados = static_cast<uint32_t>(linha * h);
+    std::vector<uint8_t> b(54 + dados, tom);
+    auto w32 = [&](size_t o, uint32_t v) { std::memcpy(b.data() + o, &v, 4); };
+    auto w16 = [&](size_t o, uint16_t v) { std::memcpy(b.data() + o, &v, 2); };
+    b[0] = 'B';
+    b[1] = 'M';
+    w32(2, 54 + dados);
+    w32(6, 0);
+    w32(10, 54);
+    w32(14, 40);
+    w32(18, static_cast<uint32_t>(w));
+    w32(22, static_cast<uint32_t>(h));
+    w16(26, 1);
+    w16(28, 24);
+    w32(30, 0);
+    w32(34, dados);
+    w32(38, 2835);
+    w32(42, 2835);
+    w32(46, 0);
+    w32(50, 0);
+    std::ofstream(f, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+}
+
+// Bug 26: o limite de VRAM (e o "liberar ao minimizar") soltava a textura NA HORA, no meio do quadro. O ImGui já tinha
+// guardado o ponteiro dela na lista de desenho do quadro atual: ao rolar uma biblioteca grande, o desenho usava uma
+// textura já destruída (uso de memória liberada: tela piscando, erro do D3D ou fechamento do app).
+void bug26_textura_liberada_no_meio_do_quadro(const fs::path& root) {
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr,
+                                 &ctx))) {
+        std::cout << "  [bug26] sem D3D11 WARP, teste pulado\n";
+        return;
+    }
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::error_code ec;
+    const fs::path dir = root / L"bug26_capas";
+    fs::create_directories(dir, ec);
+    std::vector<fs::path> capas;
+    for (int i = 0; i < 9; ++i) {
+        capas.push_back(dir / (L"capa" + std::to_wstring(i) + L".bmp"));
+        escrever_bmp(capas.back(), 512, 512, static_cast<uint8_t>(20 * i));
+    }
+    {
+        sf::TextureManager tm;
+        tm.init(dev);
+        const sf::LoadedTexture primeira = tm.get_or_load_image(capas[0]);
+        if (!primeira.valid()) {
+            SF_CHECK(false, "bug26: capa carregada pelo WIC");
+        } else {
+            primeira.srv->AddRef();  // a "lista de desenho" deste quadro ainda aponta para ela
+            for (size_t i = 1; i < capas.size(); ++i) tm.get_or_load_image(capas[i]);  // passa do limite: descarta a 1ª
+            const ULONG refs = primeira.srv->AddRef();
+            primeira.srv->Release();
+            // refs == 3: o gerenciador ainda segura a textura até o fim do quadro; refs == 2: já soltou
+            SF_CHECK(refs >= 3, "bug26: textura descartada continua viva até o fim do quadro (refs " +
+                                    std::to_string(refs) + ")");
+            tm.shutdown();
+            primeira.srv->Release();
+        }
+    }
+    ctx->Release();
+    dev->Release();
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1006,4 +1076,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug23_perfil_com_campo_de_tipo_errado(tempRoot);
     caca_detail::bug24_historico_retrobat_com_e_comercial(tempRoot);
     caca_detail::bug25_nomes_iguais_trocam_de_arquivo(tempRoot);
+    caca_detail::bug26_textura_liberada_no_meio_do_quadro(tempRoot);
 }

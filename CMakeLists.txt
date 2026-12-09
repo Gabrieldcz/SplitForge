@@ -266,10 +266,18 @@ endif()
 # Suíte de testes unitários e de integração
 add_executable(splitforge_tests
     tests/test_main.cpp
+    ui/texture_manager.cpp
+)
+target_include_directories(splitforge_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui
 )
 target_compile_definitions(splitforge_tests PRIVATE ${SF_COMMON_DEFS})
 target_link_libraries(splitforge_tests PRIVATE
     splitforge_core
+    splitforge_imgui
+    d3d11
+    windowscodecs
 )
 if(MINGW)
     target_link_options(splitforge_tests PRIVATE ${SF_COMMON_LINK_OPTIONS})
