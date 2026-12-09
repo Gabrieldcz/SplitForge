@@ -2179,6 +2179,7 @@ void PhotonLocalServer::server_loop_body() {
             stats_.fragmentBytesInUse = impl_->fragmentBytesInUse;
             stats_.refusedDatagrams   = impl_->refusedDatagrams;
             stats_.tcpTxBacklogPeak   = impl_->tcpTxBacklogPeak;
+            stats_.authTokensCached   = impl_->tokens.size();
         }
     }
 }

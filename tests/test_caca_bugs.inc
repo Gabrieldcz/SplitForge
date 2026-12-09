@@ -1631,6 +1631,46 @@ void bug46_fila_tcp_photon_sem_limite(const fs::path&) {
     srv.stop();
 }
 
+// Bug 47: o servidor Photon guardava todo token que o cliente mandava no Authenticate (qualquer texto, de qualquer
+// tamanho) e só limpava os de mais de 1 hora. Um jogo que reautentica em loop (ou um programa na LAN) fazia a memória
+// crescer sem limite durante a sessão.
+void bug47_tokens_photon_sem_limite(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48658;
+    pc.masterServerPort = 48655;
+    pc.gameServerPort   = 48656;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug47: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const bool ok = c.open(48655) && c.connect_and_init();
+    SF_CHECK(ok, "bug47: cliente conectou");
+    if (ok) {
+        const std::string recheio(600, 'x');  // metade dos tokens enormes, metade curtos e todos diferentes
+        for (int i = 0; i < 1500; ++i) {
+            sf::photon::OperationRequest a;
+            a.opCode      = 230;
+            a.params[224] = sf::photon::PhotonValue::make_string("peak-test");
+            a.params[220] = sf::photon::PhotonValue::make_string("3.1");
+            a.params[221] = sf::photon::PhotonValue::make_string("TOK" + std::to_string(i) + (i % 2 ? recheio : std::string()));
+            c.send_op(2, a);
+            sf::photon::OperationResponse r;
+            c.recv_op_response(r);
+        }
+    }
+    Sleep(300);
+    const auto st = srv.get_stats();
+    SF_CHECK(st.authTokensCached <= 512,
+             "bug47: cache de tokens fica limitado (" + std::to_string(st.authTokensCached) + " guardados)");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1682,4 +1722,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug44_retorno_sfp_lan_com_porta_publica(tempRoot);
     caca_detail::bug45_restauracao_deixa_chave_vazia(tempRoot);
     caca_detail::bug46_fila_tcp_photon_sem_limite(tempRoot);
+    caca_detail::bug47_tokens_photon_sem_limite(tempRoot);
 }
