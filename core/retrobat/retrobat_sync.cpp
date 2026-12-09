@@ -569,6 +569,30 @@ std::string extract_xml_tag(const std::string& block, const std::string& tag) {
     return block.substr(start, b - start);
 }
 
+// Desfaz as entidades XML básicas (o caminho no gamelist vem escapado: "Tom &amp; Jerry")
+std::string xml_unescape_basic(const std::string& s) {
+    static const std::pair<const char*, char> kEnt[] = {
+        {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&#39;", '\''}};
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        bool hit = false;
+        if (s[i] == '&') {
+            for (const auto& [ent, ch] : kEnt) {
+                const size_t len = std::char_traits<char>::length(ent);
+                if (s.compare(i, len, ent) == 0) {
+                    out.push_back(ch);
+                    i += len;
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if (!hit) out.push_back(s[i++]);
+    }
+    return out;
+}
+
 std::map<std::string, PreservedGamelistMeta> parse_existing_gamelist_meta(const fs::path& gamelistPath) {
     std::map<std::string, PreservedGamelistMeta> out;
     std::ifstream ifs(gamelistPath, std::ios::binary);
@@ -584,7 +608,7 @@ std::map<std::string, PreservedGamelistMeta> parse_existing_gamelist_meta(const 
         const size_t gEnd = xml.find("</game>", gStart);
         if (gEnd == std::string::npos) break;
         const std::string block = xml.substr(gStart, gEnd - gStart);
-        const std::string relPath = extract_xml_tag(block, "path");
+        const std::string relPath = xml_unescape_basic(extract_xml_tag(block, "path"));
         if (!relPath.empty()) {
             PreservedGamelistMeta m;
             m.playcount  = extract_xml_tag(block, "playcount");
