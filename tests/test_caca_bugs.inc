@@ -1452,6 +1452,33 @@ void bug41_cache_da_biblioteca_com_flags_velhas(const fs::path& root) {
     fs::remove(cache, ec);
 }
 
+// Bug 42: o servidor Photon abria as portas UDP com SO_REUSEADDR. No Windows isso deixa o bind "dar certo" mesmo com
+// outro programa (outro SplitForge aberto, o servidor Photon de outro app) já na porta: os dois ficavam com a mesma
+// porta e cada pacote ia para um deles ao acaso. Conexões falhando sem explicação, e o aviso "feche o outro programa"
+// nunca aparecia.
+void bug42_servidor_photon_divide_porta_ocupada(const fs::path&) {
+    SOCKET ocupa = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    bind(ocupa, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+    int al = sizeof(a);
+    getsockname(ocupa, reinterpret_cast<sockaddr*>(&a), &al);
+    const uint16_t porta = ntohs(a.sin_port);
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = porta;
+    pc.masterServerPort = 48475;
+    pc.gameServerPort   = 48476;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    const bool abriu = srv.start(pc, &err);
+    SF_CHECK(!abriu && !err.empty(), "bug42: porta UDP já ocupada por outro programa é recusada com aviso");
+    if (abriu) srv.stop();
+    closesocket(ocupa);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1498,4 +1525,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug39_logs_acumulam_sem_limite(tempRoot);
     caca_detail::bug40_capa_offline_ou_cortada(tempRoot);
     caca_detail::bug41_cache_da_biblioteca_com_flags_velhas(tempRoot);
+    caca_detail::bug42_servidor_photon_divide_porta_ocupada(tempRoot);
 }
