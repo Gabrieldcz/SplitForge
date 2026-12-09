@@ -23,7 +23,11 @@ bool PhotonValue::equals_key(const PhotonValue& o) const {
         return k == ValueKind::Byte || k == ValueKind::Int16 || k == ValueKind::Int32 || k == ValueKind::Int64;
     };
     if (is_num(kind) && is_num(o.kind)) {
-        return as_int() == o.as_int();
+        // Compara em 64 bits: truncar para 32 fazia a chave Int64 2^32+1 virar a chave 1
+        auto wide = [](const PhotonValue& v) -> int64_t {
+            return v.kind == ValueKind::Int64 ? v.i64Val : static_cast<int64_t>(v.as_int());
+        };
+        return wide(*this) == wide(o);
     }
     return false;
 }
