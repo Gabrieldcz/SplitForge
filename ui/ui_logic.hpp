@@ -148,6 +148,20 @@ inline uint16_t quick_pad_edges(bool appFocused, uint16_t cur, uint16_t& prev) {
     return edge;
 }
 
+// O que é desenhado por cima da tela no fim do quadro (aviso, progresso, "Fechando...")
+struct FrameOverlays {
+    bool toast   = false;
+    bool busy    = false;
+    bool closing = false;
+};
+inline FrameOverlays overlays_for_frame(bool quickMode, bool busyActive, bool closingPending) {
+    FrameOverlays o;
+    o.busy    = busyActive;
+    o.toast   = !quickMode;
+    o.closing = !quickMode && closingPending && !busyActive;
+    return o;
+}
+
 // Tela rápida do RetroBat: precisa de quadros na taxa cheia para ler o controle a cada quadro?
 // Só em foco e sem sessão: em segundo plano ela ignora o controle, e com a sessão rodando não lê nada (antes desenhava
 // na taxa cheia o tempo todo, disputando GPU com os jogos)

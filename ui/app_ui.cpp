@@ -596,9 +596,10 @@ void SplitForgeApp::render_frame() {
         draw_retrobat_quick_launch();
         ImGui::SetCursorScreenPos(vp->WorkPos);
         draw_title_bar(false);
-        if (busyOverlayActive_.load()) {
-            draw_busy_modal_overlay();
-        }
+        const auto ov = ui_logic::overlays_for_frame(true, busyOverlayActive_.load(), closing_ && !close_ready());
+        if (ov.toast) draw_toast();
+        if (ov.busy) draw_busy_modal_overlay();
+        if (ov.closing) draw_closing_overlay();
         ImGui::End();
         return;
     }
@@ -631,15 +632,11 @@ void SplitForgeApp::render_frame() {
     }
     ImGui::EndChild();
 
-    draw_toast();
-
-    if (busyOverlayActive_.load()) {
-        draw_busy_modal_overlay();
-    }
-    if (closing_ && !close_ready() && !busyOverlayActive_.load()) {
-        // Com a sessão encerrando, o quadro de progresso acima já mostra "Aguardando os jogos salvarem…"
-        draw_closing_overlay();
-    }
+    // Com a sessão encerrando, o quadro de progresso já mostra "Aguardando os jogos salvarem…"
+    const auto ov = ui_logic::overlays_for_frame(false, busyOverlayActive_.load(), closing_ && !close_ready());
+    if (ov.toast) draw_toast();
+    if (ov.busy) draw_busy_modal_overlay();
+    if (ov.closing) draw_closing_overlay();
 
     ImGui::End();
 }

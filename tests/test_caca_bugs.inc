@@ -2084,6 +2084,19 @@ void bug59_tela_rapida_desenha_na_taxa_cheia(const fs::path&) {
     SF_CHECK(!ul::quick_mode_needs_full_rate(false, true, false), "bug59: fora da tela rápida nada muda");
 }
 
+// Bug 60: na tela rápida do RetroBat, o quadro acabava antes de desenhar os avisos: "Não foi possível iniciar",
+// "Resolva os itens em vermelho" e o "Fechando conexões..." nunca apareciam. Quem joga pelo controle apertava A e
+// nada acontecia, sem saber por quê.
+void bug60_tela_rapida_sem_avisos(const fs::path&) {
+    namespace ul = sf::ui_logic;
+    const auto q = ul::overlays_for_frame(true, false, false);
+    SF_CHECK(q.toast, "bug60: tela rápida mostra os avisos (erro ao iniciar etc.)");
+    const auto qc = ul::overlays_for_frame(true, false, true);
+    SF_CHECK(qc.closing, "bug60: tela rápida mostra o \"Fechando conexões...\"");
+    const auto n = ul::overlays_for_frame(false, true, true);
+    SF_CHECK(n.toast && n.busy && !n.closing, "bug60: tela normal continua igual (progresso cobre o fechando)");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -2148,4 +2161,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug57_pastas_recusadas_reescaneadas(tempRoot);
     caca_detail::bug58_tela_rapida_aceita_controle_sem_foco(tempRoot);
     caca_detail::bug59_tela_rapida_desenha_na_taxa_cheia(tempRoot);
+    caca_detail::bug60_tela_rapida_sem_avisos(tempRoot);
 }
