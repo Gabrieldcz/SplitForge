@@ -1153,6 +1153,30 @@ void bug32_mutex_de_jogo_tratado_como_do_sistema(const fs::path&) {
     }
 }
 
+// Bug 33: com dois controles do MESMO modelo (dois controles de Xbox iguais, mesmo VID/PID), o joystick WinMM dos dois
+// jogadores era o primeiro joyID conectado com aquele VID/PID: os dois jogos liam o mesmo controle e o segundo
+// controle não fazia nada nos jogos que usam WinMM (joyGetPosEx).
+void bug33_dois_controles_iguais_mesmo_joystick(const fs::path&) {
+    namespace hl = sf::hook::logic;
+    const std::wstring a = L"\\\\?\\hid#vid_045e&pid_02ff&ig_00#7&aaa&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    const std::wstring b = L"\\\\?\\hid#vid_045e&pid_02ff&ig_01#7&bbb&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    const std::wstring outro = L"\\\\?\\hid#vid_054c&pid_09cc#7&ccc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    const int ordA = hl::same_model_hid_ordinal(a, {b, outro}, 0x045e, 0x02ff);
+    const int ordB = hl::same_model_hid_ordinal(b, {a, outro}, 0x045e, 0x02ff);
+    SF_CHECK(ordA != ordB, "bug33: dois controles iguais ficam com posições diferentes entre os do mesmo modelo");
+    auto probe = [](UINT id, hl::JoyProbeResult& r) {
+        r.capsOk    = true;
+        r.vid       = id < 2 ? 0x045e : 0x054c;
+        r.pid       = id < 2 ? 0x02ff : 0x09cc;
+        r.connected = true;
+    };
+    const int joyA = hl::select_winmm_joy_id(3, 0x045e, 0x02ff, probe, ordA);
+    const int joyB = hl::select_winmm_joy_id(3, 0x045e, 0x02ff, probe, ordB);
+    SF_CHECK(joyA >= 0 && joyB >= 0 && joyA != joyB, "bug33: cada jogador lê um joystick WinMM diferente (" +
+                                                       std::to_string(joyA) + " e " + std::to_string(joyB) + ")");
+    SF_CHECK(hl::select_winmm_joy_id(3, 0x054c, 0x09cc, probe, 0) == 2, "bug33: controle de modelo único continua certo");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1190,4 +1214,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug30_aba_logs_copia_tudo_todo_quadro(tempRoot);
     caca_detail::bug31_toast_mantem_taxa_cheia(tempRoot);
     caca_detail::bug32_mutex_de_jogo_tratado_como_do_sistema(tempRoot);
+    caca_detail::bug33_dois_controles_iguais_mesmo_joystick(tempRoot);
 }

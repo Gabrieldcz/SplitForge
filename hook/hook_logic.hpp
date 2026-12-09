@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sf::hook::logic {
 
@@ -198,8 +199,20 @@ struct JoyProbeResult {
 
 // probe(UINT id, JoyProbeResult&) consulta joyGetDevCaps/joyGetPosEx. Retorna o primeiro joyID conectado com o
 // VID/PID do jogador; se nenhum estiver conectado, o primeiro com VID/PID igual; senão -1.
+// Posição do controle do jogador entre os controles do MESMO modelo (VID/PID no caminho HID) que o SplitForge
+// distribuiu: o próprio (allowed) e os dos outros jogadores (blocked).
+inline int same_model_hid_ordinal(std::wstring_view allowedLower, const std::vector<std::wstring>& blockedLower,
+                                  uint16_t vid, uint16_t pid) {
+    (void)allowedLower;
+    (void)blockedLower;
+    (void)vid;
+    (void)pid;
+    return 0;
+}
+
 template <typename Probe>
-int select_winmm_joy_id(UINT numDevs, uint16_t vid, uint16_t pid, Probe&& probe) {
+int select_winmm_joy_id(UINT numDevs, uint16_t vid, uint16_t pid, Probe&& probe, int sameModelOrdinal = 0) {
+    (void)sameModelOrdinal;
     if (vid == 0) return -1;
     if (numDevs > 16) numDevs = 16;
     int firstMatch = -1;
