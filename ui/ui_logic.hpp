@@ -157,8 +157,10 @@ struct FrameOverlays {
 inline FrameOverlays overlays_for_frame(bool quickMode, bool busyActive, bool closingPending) {
     FrameOverlays o;
     o.busy    = busyActive;
-    o.toast   = !quickMode;
-    o.closing = !quickMode && closingPending && !busyActive;
+    // Valem também na tela rápida do RetroBat: antes ela saía do quadro sem desenhar aviso nem o "Fechando..."
+    (void)quickMode;
+    o.toast   = true;
+    o.closing = closingPending && !busyActive;
     return o;
 }
 
