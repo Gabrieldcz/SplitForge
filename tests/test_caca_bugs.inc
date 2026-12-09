@@ -613,6 +613,59 @@ void bug14_array_aninhado_muda_de_tipo(const fs::path&) {
     SF_CHECK(leu && volta == ev, "bug14: int[][] do protocolo 16 é reenviado byte a byte igual (sem virar object[])");
 }
 
+// Bug 15: RemoveFromRoomCache (cache=6) ignorava o filtro de dados. No PUN2, destruir UM objeto manda "remover o
+// evento 202 com instantiationId X"; o servidor apagava TODAS as criações em cache e quem entrava depois não via
+// nenhum objeto da sala.
+void bug15_remover_do_cache_ignora_filtro(const fs::path&) {
+    using sf::photon::PhotonValue;
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48478;
+    pc.masterServerPort = 48475;
+    pc.gameServerPort   = 48476;
+    pc.enableTcp        = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug15: servidor Photon abriu: " + err);
+        return;
+    }
+    auto filtro = [](int32_t id) {
+        PhotonValue h = PhotonValue::make_hashtable();
+        h.entries.emplace_back(PhotonValue::make_byte(0), PhotonValue::make_i32(id));
+        return h;
+    };
+    PhotonMini c1, c2;
+    photon_entrar(c1, 48476, "76561197960200003", "SALA_B15");
+    for (int32_t id : {1001, 1002, 1003}) {
+        sf::photon::OperationRequest re;
+        re.opCode     = 253;
+        re.params[244] = PhotonValue::make_byte(202);
+        re.params[247] = PhotonValue::make_byte(4);
+        re.params[245] = filtro(id);
+        c1.send_op(2, re);
+    }
+    sf::photon::OperationRequest rm;
+    rm.opCode     = 253;
+    rm.params[244] = PhotonValue::make_byte(202);
+    rm.params[247] = PhotonValue::make_byte(6);
+    rm.params[245] = filtro(1002);
+    c1.send_op(2, rm);
+    Sleep(300);
+    photon_entrar(c2, 48476, "76561197960200004", "SALA_B15");
+    std::set<int32_t> recebidos;
+    sf::photon::EventData ev;
+    while (c2.recv_event(ev)) {
+        if (ev.code != 202) continue;
+        for (const auto& [k, v] : ev.params[245].entries) recebidos.insert(v.as_int());
+    }
+    SF_CHECK(recebidos == std::set<int32_t>({1001, 1003}),
+             "bug15: remover do cache só o objeto 1002 mantém os outros (" + std::to_string(recebidos.size()) +
+                 " recebidos)");
+    c1.close();
+    c2.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -632,4 +685,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug12_master_client_inexistente(tempRoot);
     caca_detail::bug13_chave_int64_truncada(tempRoot);
     caca_detail::bug14_array_aninhado_muda_de_tipo(tempRoot);
+    caca_detail::bug15_remover_do_cache_ignora_filtro(tempRoot);
 }
