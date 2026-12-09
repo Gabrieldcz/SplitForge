@@ -1138,7 +1138,8 @@ bool read_value(ByteReader& r, uint8_t gpType, PhotonValue& out, int depth) {
                 return true;
             }
             if (elemType != Null && cnt > r.remaining()) return false;
-            out.kind = ValueKind::NestedArray;
+            out.kind        = ValueKind::NestedArray;
+            out.p16ElemType = elemType;  // guardado para reenviar com o mesmo tipo (ex. int[][] continua int[][])
             if (!r.take_values(cnt)) return false;
             out.objArr.resize(cnt);
             for (uint16_t i = 0; i < cnt; ++i) {
@@ -1233,8 +1234,39 @@ void write_value(ByteWriter& w, const PhotonValue& val, bool writeType) {
             w.write_u16_be(static_cast<uint16_t>(val.strArr.size()));
             for (const auto& s : val.strArr) write_string_body(w, s);
             break;
-        case ValueKind::ObjectArray:
         case ValueKind::NestedArray:
+            if (val.p16ElemType != 0) {
+                // Array tipado ('y') como chegou: mesmo tipo de elemento, elementos sem o byte de tipo
+                if (writeType) w.write_u8(Array);
+                w.write_u16_be(static_cast<uint16_t>(val.objArr.size()));
+                w.write_u8(val.p16ElemType);
+                for (const auto& el : val.objArr) {
+                    if (val.p16ElemType != Array) {
+                        write_value(w, el, false);
+                        continue;
+                    }
+                    // Elementos 'y': int[], byte[] e string[] têm tipo próprio no topo ('n', 'x', 'a'), mas dentro de
+                    // um 'y' precisam do formato de array tipado (contagem de 16 bits + tipo do elemento)
+                    if (el.kind == ValueKind::Int32Array) {
+                        w.write_u16_be(static_cast<uint16_t>(el.i32Arr.size()));
+                        w.write_u8(Integer);
+                        for (int32_t x : el.i32Arr) w.write_u32_be(static_cast<uint32_t>(x));
+                    } else if (el.kind == ValueKind::ByteArray) {
+                        w.write_u16_be(static_cast<uint16_t>(el.bytes.size()));
+                        w.write_u8(Byte);
+                        w.write_bytes(el.bytes.data(), el.bytes.size());
+                    } else if (el.kind == ValueKind::StringArray) {
+                        w.write_u16_be(static_cast<uint16_t>(el.strArr.size()));
+                        w.write_u8(String);
+                        for (const auto& str : el.strArr) write_string_body(w, str);
+                    } else {
+                        write_value(w, el, false);
+                    }
+                }
+                break;
+            }
+            [[fallthrough]];
+        case ValueKind::ObjectArray:
             if (writeType) w.write_u8(ObjectArray);
             w.write_u16_be(static_cast<uint16_t>(val.objArr.size()));
             for (const auto& el : val.objArr) write_value(w, el, true);

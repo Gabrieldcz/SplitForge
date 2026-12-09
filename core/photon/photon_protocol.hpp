@@ -66,6 +66,7 @@ struct PhotonValue {
     // Entradas de Hashtable / Dictionary (preserva a ordem, aceita qualquer tipo de chave PhotonValue!)
     uint8_t                                        dictKeyType = 0;
     uint8_t                                        dictValType = 0;
+    uint8_t                                        p16ElemType = 0;  // Tipo dos elementos de um NestedArray lido no protocolo 16
     std::vector<std::pair<PhotonValue, PhotonValue>> entries;
 
     // CustomType / CustomTypeArray opacos (repasse sem perdas de qualquer tipo customizado Unity/PUN!)
