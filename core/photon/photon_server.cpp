@@ -31,6 +31,7 @@ namespace {
 constexpr uint8_t kCmdAck                      = 1;
 // Teto do cache de eventos de uma sala (cada jogador novo recebe tudo de novo ao entrar)
 constexpr size_t  kMaxCachedEventsPerRoom      = 10000;
+constexpr size_t  kMaxCachedBytesPerRoom       = 32u * 1024 * 1024;  // além da quantidade, um teto de memória
 constexpr uint64_t kReliableGiveUpMs           = 10000;  // Comando confiável sem ACK por mais que isso desliga o par
 constexpr uint8_t kCmdConnect                  = 2;
 constexpr uint8_t kCmdVerifyConnect            = 3;
@@ -327,6 +328,12 @@ struct PhotonRoom {
     PhotonValue gameProps = PhotonValue::make_hashtable();
     std::map<int32_t, RoomActor> actors;
     std::vector<CachedEvent>     eventCache;
+    size_t                       eventCacheBytes = 0;
+    bool                         cacheFullWarned = false;  // soma de CachedEvent::bytes (limite em kMaxCachedBytesPerRoom)
+    void recount_cache_bytes() {
+        eventCacheBytes = 0;
+        for (const auto& ce : eventCache) eventCacheBytes += ce.bytes;
+    }
     uint64_t    lastActivityTick = 0;
 
     std::vector<int32_t> active_actor_list() const {
@@ -823,6 +830,7 @@ struct PhotonLocalServer::Impl {
                                        return !ce.isGlobal && ce.senderActorNr == leavingNr;
                                    }),
                     room.eventCache.end());
+                room.recount_cache_bytes();
             }
         }
 
@@ -1385,8 +1393,15 @@ struct PhotonLocalServer::Impl {
                     medida.code = evCode;
                     medida.params[kParamData] = dataVal;
                     const size_t bytes = serialize_event_data(ProtocolVersion::V18, medida).size();
-                    room.eventCache.push_back(CachedEvent{
-                        (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal, bytes});
+                    if (room.eventCacheBytes + bytes <= kMaxCachedBytesPerRoom) {
+                        room.eventCache.push_back(CachedEvent{
+                            (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal, bytes});
+                        room.eventCacheBytes += bytes;
+                    } else if (!room.cacheFullWarned) {
+                        room.cacheFullWarned = true;
+                        Logger::instance().warn("Photon", "Cache de eventos da sala " + room.name +
+                                                              " passou de 32 MB; eventos novos não são mais guardados.");
+                    }
                 } else if (cacheOp == 6) {
                     // Remove os eventos em cache correspondentes (filtro por code/sender/data)
                     std::set<int32_t> targetActors;
@@ -1410,6 +1425,7 @@ struct PhotonLocalServer::Impl {
                                            return true;
                                        }),
                         room.eventCache.end());
+                    room.recount_cache_bytes();
                     return;  // Remover do cache não faz broadcast de evento
                 } else if (cacheOp == 7) {
                     room.eventCache.erase(
@@ -1418,6 +1434,7 @@ struct PhotonLocalServer::Impl {
                                            return !ce.isGlobal && room.actors.count(ce.senderActorNr) == 0;
                                        }),
                         room.eventCache.end());
+                    room.recount_cache_bytes();
                     return;
                 }
 
@@ -1993,6 +2010,7 @@ struct PhotonLocalServer::Impl {
                         std::remove_if(room.eventCache.begin(), room.eventCache.end(),
                                        [&](const CachedEvent& ce) { return !ce.isGlobal && ce.senderActorNr == nr; }),
                         room.eventCache.end());
+                    room.recount_cache_bytes();
                 }
                 const auto remaining = room.active_actor_list();
                 if (remaining.empty()) continue;
@@ -2352,7 +2370,7 @@ void PhotonLocalServer::server_loop_body() {
                 uint64_t cacheBytes = 0;
                 for (const auto& [rk, rp] : impl_->rooms) {
                     if (!rp) continue;
-                    for (const auto& ce : rp->eventCache) cacheBytes += ce.bytes;
+                    cacheBytes += rp->eventCacheBytes;
                 }
                 stats_.eventCacheBytes = cacheBytes;
             }
