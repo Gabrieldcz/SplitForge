@@ -160,6 +160,7 @@ private:
     void       stop_session_internal(DWORD graceMs);
     std::vector<DWORD> query_job_pids() const;
     void       refresh_instance_families();
+    std::set<DWORD> seenJobPids_;  // PIDs do job já conferidos na foto de processos (só PID novo pede outra foto)
     void       maybe_hook_child(ActiveInstance& inst, DWORD childPid);
     void       poll_hid_reconnects();
     void       apply_hid_device_list(const std::vector<HidGamepadInfo>& pads);

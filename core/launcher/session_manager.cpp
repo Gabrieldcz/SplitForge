@@ -1117,6 +1117,7 @@ void SessionManager::stop_session_internal(DWORD graceMs) {
     }
 
     running_ = false;
+    seenJobPids_.clear();
     Logger::instance().info("Session", "Session stopped cleanly.");
 }
 
@@ -1146,9 +1147,26 @@ void SessionManager::refresh_instance_families() {
     const std::set<DWORD> jobSet(jobPids.begin(), jobPids.end());
 
     // PID -> PID do pai (o Windows guarda o PPID mesmo depois que o pai saiu)
+    // A foto de todos os processos do Windows só é tirada quando o job tem PID que ainda não foi visto: antes era a
+    // cada segundo, a sessão inteira, mesmo sem nada novo
+    bool temNovo = false;
+    for (DWORD pid : jobPids) {
+        if (seenJobPids_.count(pid)) continue;
+        bool daFamilia = false;
+        for (const auto& inst : instances_) {
+            if (inst.familyPids.count(pid)) daFamilia = true;
+        }
+        if (!daFamilia) temNovo = true;
+    }
+    for (auto it = seenJobPids_.begin(); it != seenJobPids_.end();) {
+        it = jobSet.count(*it) ? std::next(it) : seenJobPids_.erase(it);
+    }
     std::map<DWORD, DWORD> parentOf;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    g_processSnapshots.fetch_add(1);
+    HANDLE snap = temNovo ? CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) : INVALID_HANDLE_VALUE;
+    if (temNovo) {
+        g_processSnapshots.fetch_add(1);
+        seenJobPids_.insert(jobPids.begin(), jobPids.end());
+    }
     if (snap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W pe{};
         pe.dwSize = sizeof(pe);
