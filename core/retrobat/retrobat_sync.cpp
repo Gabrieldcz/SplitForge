@@ -989,8 +989,20 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
     std::ostringstream sigStream;
     sigStream << rep.pcName << "|v" << kRetroBatArtVer << "|";
 
-    // 1. Jogos de 64 bits suportados instalados NESTE PC Windows conectado
-    for (const auto& g : games) {
+    // 1. Jogos de 64 bits suportados instalados NESTE PC Windows conectado.
+    // Em ordem fixa (nome, depois id): com nomes iguais, quem fica com "Nome.splitforge" e quem ganha o sufixo
+    // " (id)" não depende da ordem da lista (antes os arquivos trocavam de jogo e o histórico ia junto)
+    std::vector<const GameEntry*> ordered;
+    ordered.reserve(games.size());
+    for (const auto& g : games) ordered.push_back(&g);
+    std::stable_sort(ordered.begin(), ordered.end(), [](const GameEntry* x, const GameEntry* y) {
+        const std::string nx = to_lower_ascii(sanitize_rom_stem(x->name));
+        const std::string ny = to_lower_ascii(sanitize_rom_stem(y->name));
+        if (nx != ny) return nx < ny;
+        return x->id < y->id;
+    });
+    for (const GameEntry* gp : ordered) {
+        const GameEntry& g = *gp;
         if (g.arch != PeArch::X64) {
             ++rep.skipped32Bit;
             continue;
