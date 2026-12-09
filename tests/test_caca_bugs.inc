@@ -196,7 +196,8 @@ void bug04_laco_de_1ms_no_fechamento(const fs::path&) {
 }
 
 // Anfitrião com a chave conhecida dos testes de rede (para os convidados falsos que falam o protocolo na mão)
-bool abrir_host_chave_conhecida(sf::DirectTunnel& host, uint16_t steamPort, uint16_t gamePort, uint16_t& porta) {
+bool abrir_host_chave_conhecida(sf::DirectTunnel& host, uint16_t steamPort, uint16_t gamePort, uint16_t& porta,
+                                uint32_t peerTimeoutMs = 15000) {
     sf::DirectTunnelConfig c;
     c.tunnelPort            = 0;
     c.steamPort             = steamPort;
@@ -207,6 +208,8 @@ bool abrir_host_chave_conhecida(sf::DirectTunnel& host, uint16_t steamPort, uint
     c.tryUpnpMap            = false;
     c.deliverLocalBroadcast = false;
     c.sessionKeyHex         = melhorias_rede_detail::kKeyHex;
+    c.peerTimeoutMs         = peerTimeoutMs;
+    c.keepaliveMs           = std::min<uint32_t>(2500, peerTimeoutMs / 3);
     std::string err;
     if (!host.start_host(c, &err)) return false;
     porta = host.get_status().boundV4Port;
@@ -239,6 +242,38 @@ void bug05_dados_de_stream_desconhecido_viram_reset(const fs::path&) {
     host.stop();
 }
 
+// Bug 6: o aviso "Sala cheia" (e o de versão diferente) era gravado no anfitrião e nunca mais apagado: depois que
+// um amigo saía e outro entrava normalmente, a tela continuava avisando que a sala estava cheia.
+void bug06_aviso_de_sala_cheia_nunca_some(const fs::path&) {
+    using namespace melhorias_rede_detail;
+    sf::DirectTunnel host;
+    uint16_t porta = 0;
+    if (!abrir_host_chave_conhecida(host, 48351, 0, porta, 1500)) {
+        SF_CHECK(false, "bug06: anfitrião abriu");
+        return;
+    }
+    std::vector<FakePeer> amigos(9);
+    std::vector<uint8_t> plain;
+    for (int i = 0; i < 8; ++i) {
+        amigos[i].open(porta);
+        amigos[i].hello(0x6000u + static_cast<uint32_t>(i), 100);
+        amigos[i].wait_for(sf::direct_msg::PunchAck, plain, 1500);
+    }
+    amigos[8].open(porta);
+    amigos[8].hello(0x6999u, 100);
+    Sleep(300);
+    SF_CHECK(!host.get_status().problemMessage.empty(), "bug06: nono amigo gera o aviso de sala cheia");
+    // Todos ficam em silêncio e expiram; o nono tenta de novo e entra
+    const uint64_t t0 = GetTickCount64();
+    while (!host.get_status().peers.empty() && GetTickCount64() - t0 < 5000) Sleep(50);
+    amigos[8].hello(0x6999u, 101);
+    const bool entrou = amigos[8].wait_for(sf::direct_msg::PunchAck, plain, 1500);
+    SF_CHECK(entrou, "bug06: com vaga livre o nono amigo entra");
+    SF_CHECK(host.get_status().problemMessage.empty(),
+             "bug06: o aviso de sala cheia some quando um amigo entra (estava: " + host.get_status().problemMessage + ")");
+    host.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -250,4 +285,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug03_tcp_ocioso_morre_ao_falar(tempRoot);
     caca_detail::bug04_laco_de_1ms_no_fechamento(tempRoot);
     caca_detail::bug05_dados_de_stream_desconhecido_viram_reset(tempRoot);
+    caca_detail::bug06_aviso_de_sala_cheia_nunca_some(tempRoot);
 }
