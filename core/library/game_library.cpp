@@ -451,10 +451,12 @@ bool is_known_game_exe_name(const std::string& lowerExe) {
 }
 
 int64_t get_mtime_ticks(const fs::path& p) {
-    std::error_code ec;
-    const auto ft = fs::last_write_time(p, ec);
-    if (ec) return 0;
-    return static_cast<int64_t>(ft.time_since_epoch().count());
+    // FILETIME direto (100 ns, vale para pastas): no MinGW o fs::last_write_time tem resolução de 1 s e uma mudança
+    // no mesmo segundo da varredura passava despercebida pelo cache
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    return static_cast<int64_t>((static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                                fad.ftLastWriteTime.dwLowDateTime);
 }
 
 // Leitura em streaming do global-metadata.dat do Unity IL2CPP para detectar SDKs Photon/EOS/LAN mesmo sem nenhum Managed/*.dll!
