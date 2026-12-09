@@ -11,6 +11,7 @@
 #include "core/window/window_manager.hpp"
 #include "shared/layout_math.hpp"
 #include "ui/texture_manager.hpp"
+#include "core/diagnostics/logger.hpp"
 #include "ui/ui_logic.hpp"
 
 #include <d3d11.h>
@@ -353,6 +354,11 @@ private:
     bool        windowMinimized_   = false;
     bool        logAutoScroll_     = true;
     int         logMinLevel_       = 0;  // Nível mínimo exibido na tela de logs (0=Depuração .. 3=Erro)
+    // Cópia dos logs da tela: só é refeita quando chega log novo ou o nível muda (antes, 2000 entradas por quadro)
+    uint64_t              logRevision_      = 0;
+    int                   logShownLevel_    = -1;
+    std::vector<LogEntry> logCache_;
+    std::vector<LogEntry> logFiltered_;
 
     // Integração com o RetroBat e estado do Início Rápido guiado por controle
     RetroBatLaunchRequest              retrobatReq_{};

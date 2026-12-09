@@ -227,7 +227,8 @@ bool SplitForgeApp::has_live_activity() const {
     // no modo econômico continuam atualizando a ~4,5 quadros/s mesmo sem mexer no mouse
     if (sessionMgr_.is_running() || netTasksPending_.load() > 0 || directNetBusy_.load() || retrobatBusy_.load()) return true;
     if (startupInProgress_.load() || busyOverlayActive_.load() || closing_) return true;
-    if (navView_ == MainNavView::Logs) return true;
+    // Aba Logs: só conta como atividade quando chegou log novo desde o último quadro desenhado
+    if (navView_ == MainNavView::Logs && Logger::instance().revision() != logRevision_) return true;
     return directTunnel_.get_status().running;
 }
 

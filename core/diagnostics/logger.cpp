@@ -88,6 +88,7 @@ void Logger::log(LogLevel level, const std::string& category, const std::string&
         entries_.pop_front();
     }
     entries_.push_back(LogEntry{level, ts, category, message});
+    ++revision_;
 
     if (stream_.is_open()) {
         stream_ << "[" << ts << "] [" << tag << "] [" << category << "] " << message << "\n";
@@ -102,14 +103,21 @@ std::vector<LogEntry> Logger::snapshot() const {
 
 bool Logger::snapshot_if_changed(uint64_t& revision, std::vector<LogEntry>& out) const {
     std::lock_guard<std::mutex> lock(mu_);
+    if (revision == revision_) return false;
     out.assign(entries_.begin(), entries_.end());
-    ++revision;
+    revision = revision_;
     return true;
+}
+
+uint64_t Logger::revision() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return revision_;
 }
 
 void Logger::clear_memory() {
     std::lock_guard<std::mutex> lock(mu_);
     entries_.clear();
+    ++revision_;
 }
 
 }  // namespace sf

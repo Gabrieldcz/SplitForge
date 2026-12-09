@@ -309,14 +309,26 @@ void SplitForgeApp::draw_logs_view() {
     ImGui::BeginChild("LogScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PopStyleVar(2);
-    const auto entries = Logger::instance().snapshot();
-    for (const auto& e : entries) {
-        if (static_cast<int>(e.level) < logMinLevel_) continue;
-        ImVec4 col(0.80f, 0.84f, 0.89f, 1.0f);
-        if (e.level == LogLevel::Warn)  col = ImVec4(0.95f, 0.78f, 0.34f, 1.0f);
-        if (e.level == LogLevel::Error) col = ImVec4(0.95f, 0.42f, 0.42f, 1.0f);
-        if (e.level == LogLevel::Debug) col = ImVec4(0.54f, 0.58f, 0.65f, 1.0f);
-        ImGui::TextColored(col, "[%s] [%s] %s", e.timestamp.c_str(), e.category.c_str(), e.message.c_str());
+    const bool novos = Logger::instance().snapshot_if_changed(logRevision_, logCache_);
+    if (novos || logShownLevel_ != logMinLevel_) {
+        logShownLevel_ = logMinLevel_;
+        logFiltered_.clear();
+        for (const auto& e : logCache_) {
+            if (static_cast<int>(e.level) >= logMinLevel_) logFiltered_.push_back(e);
+        }
+    }
+    // Só desenha as linhas visíveis
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(logFiltered_.size()));
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto& e = logFiltered_[static_cast<size_t>(i)];
+            ImVec4 col(0.80f, 0.84f, 0.89f, 1.0f);
+            if (e.level == LogLevel::Warn)  col = ImVec4(0.95f, 0.78f, 0.34f, 1.0f);
+            if (e.level == LogLevel::Error) col = ImVec4(0.95f, 0.42f, 0.42f, 1.0f);
+            if (e.level == LogLevel::Debug) col = ImVec4(0.54f, 0.58f, 0.65f, 1.0f);
+            ImGui::TextColored(col, "[%s] [%s] %s", e.timestamp.c_str(), e.category.c_str(), e.message.c_str());
+        }
     }
     if (logAutoScroll_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
         ImGui::SetScrollHereY(1.0f);

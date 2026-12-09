@@ -42,6 +42,7 @@ public:
     std::vector<LogEntry> snapshot() const;
     // Para a tela de Logs: só copia quando chegou algo desde "revision" (que é atualizado). Devolve se copiou.
     bool snapshot_if_changed(uint64_t& revision, std::vector<LogEntry>& out) const;
+    uint64_t revision() const;  // Muda a cada log novo ou limpeza
     void clear_memory();
 
     static std::filesystem::path default_app_data_root();
@@ -56,6 +57,7 @@ private:
     std::filesystem::path logFile_;
     std::ofstream         stream_;
     std::deque<LogEntry>  entries_;
+    uint64_t              revision_ = 1;
     static constexpr size_t kMaxInMemory = 2000;
 };
 
