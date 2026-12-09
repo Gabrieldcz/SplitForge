@@ -842,6 +842,7 @@ int resolve_player_joy_id(bool force) {
     if (!sf::is_gamepad_input_slot(cfg.assignedXInputSlot)) {
         id = -1;  // Jogador só de teclado e mouse: nenhum joystick
     } else if (hid->vid != 0 && g_origJoyGetNumDevs && g_origJoyGetDevCapsW) {
+        const int ordinal = logic::same_model_hid_ordinal(hid->allowedLower, hid->blockedLower, hid->vid, hid->pid);
         id = logic::select_winmm_joy_id(g_origJoyGetNumDevs(), hid->vid, hid->pid,
                                         [](UINT joyId, logic::JoyProbeResult& r) {
             JOYCAPSW caps{};
@@ -855,7 +856,7 @@ int resolve_player_joy_id(bool force) {
                 ji.dwFlags = JOY_RETURNALL;
                 r.connected = (g_origJoyGetPosEx(joyId, &ji) == JOYERR_NOERROR);
             }
-        });
+        }, ordinal);
     } else if (cfg.assignedXInputSlot >= 0 && cfg.assignedXInputSlot <= 3) {
         // Sem VID/PID conhecido: melhor palpite antigo (joyID = slot XInput)
         id = cfg.assignedXInputSlot;

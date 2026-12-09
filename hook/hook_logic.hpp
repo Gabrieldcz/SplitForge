@@ -203,27 +203,43 @@ struct JoyProbeResult {
 // distribuiu: o próprio (allowed) e os dos outros jogadores (blocked).
 inline int same_model_hid_ordinal(std::wstring_view allowedLower, const std::vector<std::wstring>& blockedLower,
                                   uint16_t vid, uint16_t pid) {
-    (void)allowedLower;
-    (void)blockedLower;
-    (void)vid;
-    (void)pid;
-    return 0;
+    if (vid == 0 || allowedLower.empty()) return 0;
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    std::wstring token = L"vid_xxxx&pid_xxxx";
+    for (int i = 0; i < 4; ++i) {
+        token[4 + i]  = kHex[(vid >> (12 - 4 * i)) & 0xF];
+        token[13 + i] = kHex[(pid >> (12 - 4 * i)) & 0xF];
+    }
+    if (allowedLower.find(token) == std::wstring_view::npos) return 0;
+    // Todos os processos veem o mesmo conjunto (o próprio + os dos outros), então a ordem é a mesma em todos
+    int before = 0;
+    for (const auto& other : blockedLower) {
+        if (other.find(token) == std::wstring::npos || other == allowedLower) continue;
+        if (std::wstring_view(other) < allowedLower) ++before;
+    }
+    return before;
 }
 
 template <typename Probe>
 int select_winmm_joy_id(UINT numDevs, uint16_t vid, uint16_t pid, Probe&& probe, int sameModelOrdinal = 0) {
-    (void)sameModelOrdinal;
     if (vid == 0) return -1;
     if (numDevs > 16) numDevs = 16;
-    int firstMatch = -1;
+    // Com controles do mesmo modelo, cada jogador fica com o joyID da sua posição entre eles (antes todos pegavam o 1º)
+    int connected[16];
+    int all[16];
+    int nConnected = 0, nAll = 0;
     for (UINT id = 0; id < numDevs; ++id) {
         JoyProbeResult r{};
         probe(id, r);
         if (!r.capsOk || r.vid != vid || r.pid != pid) continue;
-        if (r.connected) return static_cast<int>(id);
-        if (firstMatch < 0) firstMatch = static_cast<int>(id);
+        all[nAll++] = static_cast<int>(id);
+        if (r.connected) connected[nConnected++] = static_cast<int>(id);
     }
-    return firstMatch;
+    if (sameModelOrdinal < 0) sameModelOrdinal = 0;
+    if (sameModelOrdinal < nConnected) return connected[sameModelOrdinal];
+    if (sameModelOrdinal < nAll) return all[sameModelOrdinal];
+    if (nConnected > 0) return connected[0];
+    return nAll > 0 ? all[0] : -1;
 }
 
 // ============================================================================
