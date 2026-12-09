@@ -581,6 +581,25 @@ void bug12_master_client_inexistente(const fs::path&) {
     srv.stop();
 }
 
+// Bug 13: chaves numéricas de tipos diferentes eram comparadas truncando para 32 bits: a chave Int64 2^32+1 era
+// tratada como a chave Int32 1 e sobrescrevia a propriedade errada da sala/jogador.
+void bug13_chave_int64_truncada(const fs::path&) {
+    using sf::photon::PhotonValue;
+    PhotonValue ht = PhotonValue::make_hashtable();
+    sf::photon::hashtable_set(ht, PhotonValue::make_i32(1), PhotonValue::make_string("um"));
+    PhotonValue grande;
+    grande.kind   = sf::photon::ValueKind::Int64;
+    grande.i64Val = (int64_t(1) << 32) + 1;
+    sf::photon::hashtable_set(ht, grande, PhotonValue::make_string("grande"));
+    const PhotonValue* v = sf::photon::hashtable_find(ht, PhotonValue::make_i32(1));
+    SF_CHECK(ht.entries.size() == 2 && v && v->as_string() == "um",
+             "bug13: chave Int64 2^32+1 não se confunde com a chave Int32 1");
+    PhotonValue cinco;
+    cinco.kind   = sf::photon::ValueKind::Int64;
+    cinco.i64Val = 5;
+    SF_CHECK(cinco.equals_key(PhotonValue::make_byte(5)), "bug13: Int64 5 continua igual a Byte 5");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -598,4 +617,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug10_chave_publica_dh_fraca(tempRoot);
     caca_detail::bug11_entrar_duas_vezes_cria_fantasma(tempRoot);
     caca_detail::bug12_master_client_inexistente(tempRoot);
+    caca_detail::bug13_chave_int64_truncada(tempRoot);
 }
