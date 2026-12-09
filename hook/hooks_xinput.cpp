@@ -829,6 +829,7 @@ std::atomic<bool> g_winmmHooked{false};
 std::atomic<int>       g_joyPhysicalId{-1};
 std::atomic<ULONGLONG> g_joyResolveMs{0};
 std::atomic<bool>      g_joyResolvedOnce{false};
+logic::JoyRescanThrottle g_joyRescan;  // controle desligado: nova varredura no máximo 1x/s (era a cada leitura)
 
 int resolve_player_joy_id(bool force) {
     const ULONGLONG now = GetTickCount64();
@@ -886,7 +887,7 @@ MMRESULT WINAPI Detour_joyGetPos(UINT uJoyID, LPJOYINFO pji) {
         return JOYERR_UNPLUGGED;
     }
     MMRESULT rc = g_origJoyGetPos(static_cast<UINT>(phys), pji);
-    if (rc == JOYERR_UNPLUGGED) {
+    if (rc == JOYERR_UNPLUGGED && g_joyRescan.allow(GetTickCount64())) {
         // Controle trocou de joyID (hot-plug): refaz o casamento por VID/PID uma vez
         const int again = resolve_player_joy_id(true);
         if (again >= 0 && again != phys) rc = g_origJoyGetPos(static_cast<UINT>(again), pji);
@@ -904,7 +905,7 @@ MMRESULT WINAPI Detour_joyGetPosEx(UINT uJoyID, LPJOYINFOEX pji) {
         return JOYERR_UNPLUGGED;
     }
     MMRESULT rc = g_origJoyGetPosEx(static_cast<UINT>(phys), pji);
-    if (rc == JOYERR_UNPLUGGED) {
+    if (rc == JOYERR_UNPLUGGED && g_joyRescan.allow(GetTickCount64())) {
         const int again = resolve_player_joy_id(true);
         if (again >= 0 && again != phys) rc = g_origJoyGetPosEx(static_cast<UINT>(again), pji);
     }

@@ -3,6 +3,7 @@
 // Lógica pura (sem estado global, sem MinHook) usada pelos hooks da splitforge_hook64.dll.
 // Fica em um header separado para os testes unitários validarem exatamente o mesmo código que roda dentro do jogo.
 
+#include <atomic>
 #include <windows.h>
 
 #include <cstddef>
@@ -545,12 +546,14 @@ inline std::string wide_to_acp(std::wstring_view w) {
 }
 
 // Freio da nova varredura do WinMM quando o controle do jogador some (JOYERR_UNPLUGGED): diz se pode varrer agora.
+// A primeira vale na hora (o controle pode só ter trocado de joyID); depois, no máximo uma por segundo. Seguro entre
+// threads (o jogo pode ler o joystick de mais de uma).
 struct JoyRescanThrottle {
-    unsigned long long lastMs = 0;
-    bool               any    = false;
+    std::atomic<unsigned long long> lastMs{0};  // 0 = nunca varreu
     bool allow(unsigned long long nowMs) {
-        (void)nowMs;
-        return true;
+        unsigned long long last = lastMs.load(std::memory_order_relaxed);
+        if (last != 0 && nowMs - last < 1000) return false;
+        return lastMs.compare_exchange_strong(last, nowMs ? nowMs : 1, std::memory_order_relaxed);
     }
 };
 
