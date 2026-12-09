@@ -754,7 +754,20 @@ struct PhotonLocalServer::Impl {
         if (peer.token.empty()) {
             peer.token = "SFTOK_" + make_guid_like(++nextGuidSeq);
         }
-        tokens[peer.token] = TokenRecord{peer.appId, peer.appVersion, peer.userId, peer.nickName, GetTickCount64()};
+        // Cache limitado: token gigante não é guardado, e com 512 tokens o mais antigo sai para dar lugar ao novo
+        // (antes guardava tudo que o cliente mandasse e só limpava os de mais de 1 hora)
+        constexpr size_t kMaxTokens = 512;
+        constexpr size_t kMaxTokenLen = 256;
+        if (peer.token.size() <= kMaxTokenLen) {
+            if (tokens.find(peer.token) == tokens.end() && tokens.size() >= kMaxTokens) {
+                auto oldest = tokens.begin();
+                for (auto tit = tokens.begin(); tit != tokens.end(); ++tit) {
+                    if (tit->second.createdTick < oldest->second.createdTick) oldest = tit;
+                }
+                tokens.erase(oldest);
+            }
+            tokens[peer.token] = TokenRecord{peer.appId, peer.appVersion, peer.userId, peer.nickName, GetTickCount64()};
+        }
         return peer.token;
     }
 
