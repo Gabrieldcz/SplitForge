@@ -1520,6 +1520,54 @@ void bug44_retorno_sfp_lan_com_porta_publica(const fs::path&) {
              "bug44: código SFP antigo continua aceito");
 }
 
+// Bug 45: patch de registro de um perfil numa chave que não existia (ex.: HKCU\\Software\\Estudio\\Jogo) criava a
+// chave; ao encerrar, a restauração apagava só os valores e deixava as chaves vazias para sempre no registro.
+void bug45_restauracao_deixa_chave_vazia(const fs::path& root) {
+    const std::wstring base = L"Software\\SplitForgeTesteBug45";
+    RegDeleteTreeW(HKEY_CURRENT_USER, base.c_str());
+    std::error_code ec;
+    {
+        sf::BackupJournal journal(root / L"bug45_journal");
+        journal.init_session("bug45");
+        sf::PatchOperation op;
+        op.regValueName = "Resolucao";
+        op.regValue     = "1280";
+        op.regValueType = "dword";
+        std::string err;
+        const bool ok = sf::ConfigPatcher::patch_hkcu_registry("Software\\SplitForgeTesteBug45\\Jogo", {op},
+                                                              sf::TemplateVars{}, journal, &err);
+        SF_CHECK(ok, "bug45: patch de registro aplicado: " + err);
+        journal.restore_all(&err);
+    }
+    HKEY h = nullptr;
+    const bool sobrou = RegOpenKeyExW(HKEY_CURRENT_USER, base.c_str(), 0, KEY_READ, &h) == ERROR_SUCCESS;
+    if (h) RegCloseKey(h);
+    SF_CHECK(!sobrou, "bug45: chave criada pelo SplitForge some na restauração");
+
+    // Chave que já existia (do próprio jogo) continua lá
+    HKEY pre = nullptr;
+    RegCreateKeyExW(HKEY_CURRENT_USER, (base + L"\\Jogo").c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &pre, nullptr);
+    if (pre) RegCloseKey(pre);
+    {
+        sf::BackupJournal journal(root / L"bug45_journal2");
+        journal.init_session("bug45b");
+        sf::PatchOperation op;
+        op.regValueName = "Resolucao";
+        op.regValue     = "720";
+        op.regValueType = "dword";
+        std::string err;
+        sf::ConfigPatcher::patch_hkcu_registry("Software\\SplitForgeTesteBug45\\Jogo", {op}, sf::TemplateVars{}, journal, &err);
+        journal.restore_all(&err);
+    }
+    h = nullptr;
+    const bool ficou = RegOpenKeyExW(HKEY_CURRENT_USER, (base + L"\\Jogo").c_str(), 0, KEY_READ, &h) == ERROR_SUCCESS;
+    if (h) RegCloseKey(h);
+    SF_CHECK(ficou, "bug45: chave que já existia antes da sessão não é apagada");
+    RegDeleteTreeW(HKEY_CURRENT_USER, base.c_str());
+    fs::remove_all(root / L"bug45_journal", ec);
+    fs::remove_all(root / L"bug45_journal2", ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1569,4 +1617,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug42_servidor_photon_divide_porta_ocupada(tempRoot);
     caca_detail::bug43_candidato_lan_com_porta_publica(tempRoot);
     caca_detail::bug44_retorno_sfp_lan_com_porta_publica(tempRoot);
+    caca_detail::bug45_restauracao_deixa_chave_vazia(tempRoot);
 }
