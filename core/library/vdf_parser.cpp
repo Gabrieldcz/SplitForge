@@ -68,9 +68,16 @@ bool tokenize_vdf(std::string_view src, std::vector<Token>& tokens, std::string*
             while (i < n) {
                 if (src[i] == '\\' && i + 1 < n) {
                     const char next = src[i + 1];
+                    // Só os escapes do KeyValues da Valve; qualquer outra barra é literal ("D:\SteamLibrary" escrito sem
+                    // escapar por ferramentas de terceiros virava "D:SteamLibrary")
                     if (next == 'n') s.push_back('\n');
                     else if (next == 't') s.push_back('\t');
-                    else s.push_back(next);
+                    else if (next == '\\' || next == '"') s.push_back(next);
+                    else {
+                        s.push_back('\\');
+                        ++i;
+                        continue;
+                    }
                     i += 2;
                 } else if (src[i] == '"') {
                     ++i;
@@ -101,7 +108,14 @@ bool tokenize_vdf(std::string_view src, std::vector<Token>& tokens, std::string*
     return true;
 }
 
-bool parse_block(const std::vector<Token>& tokens, size_t& pos, VdfNode& node, bool expectRBrace, std::string* err) {
+constexpr int kMaxVdfDepth = 64;  // Arquivos reais da Steam têm 3 ou 4 níveis; mais que isso é arquivo corrompido
+
+bool parse_block(const std::vector<Token>& tokens, size_t& pos, VdfNode& node, bool expectRBrace, std::string* err,
+                 int depth = 0) {
+    if (depth > kMaxVdfDepth) {
+        if (err) *err = "VDF nested too deep (corrupted file?)";
+        return false;
+    }
     while (pos < tokens.size()) {
         if (tokens[pos].type == Token::RBrace) {
             if (expectRBrace) {
@@ -124,7 +138,7 @@ bool parse_block(const std::vector<Token>& tokens, size_t& pos, VdfNode& node, b
         if (tokens[pos].type == Token::LBrace) {
             ++pos;
             VdfNode child;
-            if (!parse_block(tokens, pos, child, true, err)) return false;
+            if (!parse_block(tokens, pos, child, true, err, depth + 1)) return false;
             node.children[key] = std::move(child);
         } else if (tokens[pos].type == Token::String) {
             node.values[key] = tokens[pos++].text;
