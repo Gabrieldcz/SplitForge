@@ -1581,7 +1581,7 @@ struct PhotonLocalServer::Impl {
                     send_ack(*peer, chanId, relSeq, clientTime, isUnseqAck);
                     auto& seen = peer->seenReliableSeq[chanId];
                     if (!seen.insert(relSeq).second) break;  // Retransmissão duplicada
-                    if (seen.size() > 512) seen.erase(seen.begin());
+                    while (seen.size() > 2048) seen.erase(seen.begin());  // cabe uma mensagem de 512 fragmentos
                     dispatch_photon_message(*peer, cmdPtr + 12, cmdLen - 12, chanId, true);
                     break;
                 }
@@ -1596,6 +1596,13 @@ struct PhotonLocalServer::Impl {
                 case kCmdSendFragmentUnsequenced: {
                     send_ack(*peer, chanId, relSeq, clientTime, isUnseqAck);
                     if (cmdLen < 32 || !peer->connected) break;  // Fragmento só de peer já conectado
+                    {
+                        // Fragmento reenviado (o ACK se perdeu) depois da mensagem já montada: antes abria uma
+                        // remontagem nova e a mensagem inteira era executada de novo
+                        auto& seenF = peer->seenReliableSeq[chanId];
+                        if (!seenF.insert(relSeq).second) break;
+                        while (seenF.size() > 2048) seenF.erase(seenF.begin());
+                    }
                     const uint32_t startSeq  = rd_be32(cmdPtr + 12);
                     const uint32_t fragCount = rd_be32(cmdPtr + 16);
                     const uint32_t fragNum   = rd_be32(cmdPtr + 20);
