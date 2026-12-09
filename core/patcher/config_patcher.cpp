@@ -386,6 +386,8 @@ bool ConfigPatcher::patch_hkcu_registry(const std::string& subkey,
         return false;
     }
 
+    // Guarda qual parte do caminho ainda não existia, para a restauração apagar as chaves que criamos
+    const std::string createdRoot = BackupJournal::first_missing_hkcu_key(subkey);
     HKEY hKey = nullptr;
     const std::wstring wSub = utf8_to_wide(subkey);
     DWORD disp = 0;
@@ -399,7 +401,7 @@ bool ConfigPatcher::patch_hkcu_registry(const std::string& subkey,
     bool ok = true;
     for (const auto& op : ops) {
         if (op.regValueName.empty()) continue;
-        if (!journal.record_hkcu_value(subkey, op.regValueName, outErr)) {
+        if (!journal.record_hkcu_value(subkey, op.regValueName, outErr, createdRoot)) {
             ok = false;
             break;
         }

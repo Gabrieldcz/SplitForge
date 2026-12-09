@@ -20,6 +20,7 @@ struct RegBackupEntry {
     bool                 existedBefore = false;
     uint32_t             valueType     = 0;
     std::vector<uint8_t> rawBytes;
+    std::string          createdKeyRoot;  // Chave mais alta criada pelo SplitForge (vazio = já existia): sai na restauração se ficar vazia
 };
 
 class BackupJournal {
@@ -35,7 +36,11 @@ public:
     bool record_file(const std::filesystem::path& targetFile, std::string* outErr = nullptr);
 
     // Tira um snapshot de um valor de registro HKCU antes de modificá-lo (recusa chaves protegidas do Windows/Steam)
-    bool record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr = nullptr);
+    bool record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr = nullptr,
+                           const std::string& createdKeyRoot = {});
+
+    // Primeira chave do caminho (a partir de Software\X) que ainda não existe em HKCU; vazio se a chave já existe
+    static std::string first_missing_hkcu_key(const std::string& subkey);
 
     // Restaura todos os arquivos e valores de registro gravados em ordem inversa e remove o journal se tudo der certo
     bool restore_all(std::string* outErr = nullptr);

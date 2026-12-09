@@ -149,7 +149,29 @@ bool BackupJournal::record_file(const fs::path& targetFile, std::string* outErr)
     return persist_locked(outErr);
 }
 
-bool BackupJournal::record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr) {
+std::string BackupJournal::first_missing_hkcu_key(const std::string& subkey) {
+    std::string k = subkey;
+    for (char& c : k) {
+        if (c == '/') c = '\\';
+    }
+    while (!k.empty() && k.front() == '\\') k.erase(k.begin());
+    while (!k.empty() && k.back() == '\\') k.pop_back();
+    // Começa em Software\X (nunca considera a própria Software) e desce até a chave pedida
+    size_t pos = k.find('\\');
+    if (pos == std::string::npos) return {};
+    pos = k.find('\\', pos + 1);
+    while (true) {
+        const std::string prefix = (pos == std::string::npos) ? k : k.substr(0, pos);
+        HKEY h = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, utf8_to_wide(prefix).c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) return prefix;
+        RegCloseKey(h);
+        if (pos == std::string::npos) return {};
+        pos = k.find('\\', pos + 1);
+    }
+}
+
+bool BackupJournal::record_hkcu_value(const std::string& subkey, const std::string& valueName, std::string* outErr,
+                                      const std::string& createdKeyRoot) {
     if (!is_safe_hkcu_subkey(subkey)) {
         if (outErr) *outErr = "Chave de registro recusada por seguranca (HKCU\\" + subkey + ").";
         return false;
@@ -168,6 +190,14 @@ bool BackupJournal::record_hkcu_value(const std::string& subkey, const std::stri
     RegBackupEntry entry;
     entry.subkey    = subkey;
     entry.valueName = valueName;
+    // Só a primeira entrada da chave leva a raiz criada (as outras viram depois e a chave já existe)
+    if (!createdKeyRoot.empty() && is_safe_hkcu_subkey(createdKeyRoot + "\\x")) {
+        bool jaTem = false;
+        for (const auto& existing : regEntries_) {
+            if (to_lower_ascii(existing.createdKeyRoot) == to_lower_ascii(createdKeyRoot)) jaTem = true;
+        }
+        if (!jaTem) entry.createdKeyRoot = createdKeyRoot;
+    }
 
     HKEY hKey = nullptr;
     const std::wstring wSub = utf8_to_wide(subkey);
@@ -219,6 +249,7 @@ bool BackupJournal::write_journal_file(const fs::path& sessionDir_,
             {"existed",    r.existedBefore},
             {"type",       r.valueType},
             {"hex_bytes",  hex_encode(r.rawBytes)},
+            {"created_root", r.createdKeyRoot},
         });
     }
 
@@ -278,6 +309,7 @@ bool BackupJournal::parse_journal_file(const fs::path& journalFile,
                 r.existedBefore = it.value("existed", false);
                 r.valueType     = it.value("type", 0u);
                 r.rawBytes      = hex_decode(it.value("hex_bytes", ""));
+                r.createdKeyRoot = it.value("created_root", "");
                 outRegs.push_back(std::move(r));
             }
         }
@@ -349,6 +381,32 @@ bool BackupJournal::restore_entries(const std::vector<FileBackupEntry>& files,
             if (RegOpenKeyExW(HKEY_CURRENT_USER, wSub.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
                 RegDeleteValueW(hKey, wVal.c_str());
                 RegCloseKey(hKey);
+            }
+        }
+        // Chaves que o SplitForge criou: apaga da mais funda até a raiz criada, só as que ficaram vazias
+        // (se o jogo gravou algo nelas durante a sessão, ficam)
+        if (!it->createdKeyRoot.empty() && is_safe_hkcu_subkey(it->createdKeyRoot + "\\x")) {
+            std::string k = it->subkey;
+            for (char& c : k) {
+                if (c == '/') c = '\\';
+            }
+            const std::string rootLower = to_lower_ascii(it->createdKeyRoot);
+            while (to_lower_ascii(k).rfind(rootLower, 0) == 0 && k.size() >= it->createdKeyRoot.size()) {
+                HKEY hk = nullptr;
+                const std::wstring wk = utf8_to_wide(k);
+                bool vazia = false;
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, wk.c_str(), 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+                    DWORD nSub = 0, nVal = 0;
+                    vazia = RegQueryInfoKeyW(hk, nullptr, nullptr, nullptr, &nSub, nullptr, nullptr, &nVal, nullptr,
+                                             nullptr, nullptr, nullptr) == ERROR_SUCCESS &&
+                            nSub == 0 && nVal == 0;
+                    RegCloseKey(hk);
+                }
+                if (!vazia || RegDeleteKeyW(HKEY_CURRENT_USER, wk.c_str()) != ERROR_SUCCESS) break;
+                if (k.size() == it->createdKeyRoot.size()) break;
+                const size_t cut = k.rfind('\\');
+                if (cut == std::string::npos) break;
+                k.resize(cut);
             }
         }
     }
