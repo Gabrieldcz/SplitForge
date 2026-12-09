@@ -1843,6 +1843,43 @@ void bug52_secao_ini_com_comentario(const fs::path& root) {
     fs::remove_all(dir, ec);
 }
 
+// Bug 53: no patch de registro de um perfil, o valor DWORD era lido com stoul em base 10. "0x10" (como quase todo
+// tweak de registro é escrito) virava 0, e lixo ("1280px", "abc") gravava 0 ou só o começo, sem nenhum aviso: o jogo
+// abria com a opção desligada ou com resolução 0.
+void bug53_dword_hex_vira_zero(const fs::path& root) {
+    const std::wstring base = L"Software\\SplitForgeTesteBug53";
+    RegDeleteTreeW(HKEY_CURRENT_USER, base.c_str());
+    std::error_code ec;
+    auto ler = [&](const wchar_t* nome) -> DWORD {
+        DWORD v = 0xDEADBEEF, sz = sizeof(v);
+        RegGetValueW(HKEY_CURRENT_USER, (base + L"\\Jogo").c_str(), nome, RRF_RT_REG_DWORD, nullptr, &v, &sz);
+        return v;
+    };
+    {
+        sf::BackupJournal journal(root / L"bug53_journal");
+        journal.init_session("bug53");
+        sf::PatchOperation hex;
+        hex.regValueName = "Flags";
+        hex.regValue     = "0x10";
+        hex.regValueType = "dword";
+        std::string err;
+        const bool ok = sf::ConfigPatcher::patch_hkcu_registry("Software\\SplitForgeTesteBug53\\Jogo", {hex},
+                                                              sf::TemplateVars{}, journal, &err);
+        SF_CHECK(ok && ler(L"Flags") == 16, "bug53: DWORD \"0x10\" gravado como 16 (" + std::to_string(ler(L"Flags")) + ")");
+        sf::PatchOperation lixo;
+        lixo.regValueName = "Largura";
+        lixo.regValue     = "1280px";
+        lixo.regValueType = "dword";
+        err.clear();
+        const bool ok2 = sf::ConfigPatcher::patch_hkcu_registry("Software\\SplitForgeTesteBug53\\Jogo", {lixo},
+                                                               sf::TemplateVars{}, journal, &err);
+        SF_CHECK(!ok2 && !err.empty(), "bug53: valor DWORD inválido no perfil é recusado com aviso");
+        journal.restore_all(&err);
+    }
+    RegDeleteTreeW(HKEY_CURRENT_USER, base.c_str());
+    fs::remove_all(root / L"bug53_journal", ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1900,4 +1937,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug50_foto_de_processos_a_cada_segundo(tempRoot);
     caca_detail::bug51_patch_perde_codificacao(tempRoot);
     caca_detail::bug52_secao_ini_com_comentario(tempRoot);
+    caca_detail::bug53_dword_hex_vira_zero(tempRoot);
 }
