@@ -130,9 +130,12 @@ inline bool close_ready(const CloseState& s) {
 // Toast: precisa de quadros em taxa cheia?
 // ---------------------------------------------------------------------------------------------
 
+// Só a entrada (~0,22 s) e a saída (~0,25 s) animam. A saída começa a contar 550 ms antes do fim porque o modo
+// econômico acorda a cada 220 ms: assim o fade nunca é perdido. No meio, o aviso parado não precisa de quadros.
 inline bool toast_needs_full_rate(uint64_t now, uint64_t shownTick, uint64_t untilTick) {
-    (void)shownTick;
-    return now < untilTick;
+    if (now >= untilTick) return false;
+    if (now < shownTick + 300) return true;
+    return untilTick - now < 550;
 }
 
 // ---------------------------------------------------------------------------------------------
