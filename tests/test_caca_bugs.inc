@@ -344,6 +344,29 @@ void bug09_contador_unico_estreita_janela_anti_replay(const fs::path&) {
     host.stop();
 }
 
+// Bug 10: o servidor Photon aceitava qualquer chave pública DH do cliente. Com 0, 1 ou p-1 o segredo compartilhado
+// vira um valor conhecido (a "criptografia" fica com chave previsível), e um valor gigante faz o servidor gastar
+// CPU reduzindo um número de dezenas de KB a cada pedido.
+void bug10_chave_publica_dh_fraca(const fs::path&) {
+    const auto& p = sf::photon::oakley_prime_768_be();
+    std::vector<uint8_t> pMenos1 = p;
+    pMenos1.back() -= 1;  // termina em 0xFF
+    std::vector<uint8_t> gigante(60000, 0xAB);
+    const std::vector<std::pair<const char*, std::vector<uint8_t>>> ruins = {
+        {"zero", {0}}, {"um", {1}}, {"p-1", pMenos1}, {"p", p}, {"gigante", gigante}};
+    for (const auto& [nome, chave] : ruins) {
+        sf::photon::PhotonCryptoSession s;
+        std::vector<uint8_t> pub;
+        SF_CHECK(!s.init_from_client_public_key(chave, pub) && !s.is_ready(),
+                 std::string("bug10: chave pública DH inválida recusada: ") + nome);
+    }
+    // Uma chave normal (g^x mod p) continua aceita
+    sf::photon::PhotonCryptoSession cli, srv;
+    std::vector<uint8_t> pubCli, pubSrv;
+    cli.init_from_client_public_key({2}, pubCli);  // só para gerar g^x aleatório
+    SF_CHECK(srv.init_from_client_public_key(pubCli, pubSrv) && srv.is_ready(), "bug10: chave normal aceita");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -358,4 +381,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug06_aviso_de_sala_cheia_nunca_some(tempRoot);
     caca_detail::bug07_porta_invalida_no_convite(tempRoot);
     caca_detail::bug09_contador_unico_estreita_janela_anti_replay(tempRoot);
+    caca_detail::bug10_chave_publica_dh_fraca(tempRoot);
 }
