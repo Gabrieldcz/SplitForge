@@ -1937,6 +1937,53 @@ void bug54_ator_inativo_nunca_expira(const fs::path&) {
     srv.stop();
 }
 
+// Bug 55: o servidor Photon executava os comandos confiáveis na ordem em que CHEGAVAM, não na ordem da sequência.
+// Com um pacote perdido (LAN, Radmin, Wi-Fi), o seguinte passava na frente e o reenvio do perdido era executado
+// depois: "pegou o item" antes de "spawnou o item", propriedades velhas por cima das novas, RPCs trocados.
+void bug55_confiaveis_fora_de_ordem(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 48958;
+    pc.masterServerPort = 48955;
+    pc.gameServerPort   = 48956;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug55: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const int32_t nr = photon_entrar(c, 48956, "76561197960200055", "SALA_B55");
+    SF_CHECK(nr == 1, "bug55: entrou na sala");
+    auto evento = [](uint8_t code) {
+        sf::photon::OperationRequest ev;
+        ev.opCode      = 253;
+        ev.params[244] = sf::photon::PhotonValue::make_byte(code);
+        ev.params[246] = sf::photon::PhotonValue::make_byte(1);  // para todos, inclusive quem mandou
+        return ev;
+    };
+    // O comando N+1 se perde no caminho: o N+2 chega primeiro e o N+1 vem depois, no reenvio
+    const uint32_t base = c.seq;
+    c.seq = base + 1;
+    c.send_op(2, evento(102));  // sequência base+2
+    Sleep(60);
+    c.seq = base;
+    c.send_op(2, evento(101));  // sequência base+1 (reenvio do perdido)
+    c.seq = base + 2;
+    std::vector<int> ordem;
+    for (int i = 0; i < 6 && ordem.size() < 2; ++i) {
+        sf::photon::EventData ev;
+        if (c.recv_event(ev) && (ev.code == 101 || ev.code == 102)) ordem.push_back(ev.code);
+    }
+    SF_CHECK(ordem.size() == 2 && ordem[0] == 101 && ordem[1] == 102,
+             "bug55: comandos confiáveis executados na ordem da sequência (" +
+                 (ordem.empty() ? std::string("nada") : std::to_string(ordem[0]) + (ordem.size() > 1 ? "," + std::to_string(ordem[1]) : "")) +
+                 ")");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1996,4 +2043,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug52_secao_ini_com_comentario(tempRoot);
     caca_detail::bug53_dword_hex_vira_zero(tempRoot);
     caca_detail::bug54_ator_inativo_nunca_expira(tempRoot);
+    caca_detail::bug55_confiaveis_fora_de_ordem(tempRoot);
 }
