@@ -146,6 +146,9 @@ public:
 
     // Só para os testes: troca as instâncias (sem processos) e aplica uma lista de controles como se viesse do Windows
     void test_set_instances(std::vector<ActiveInstance> v) { instances_ = std::move(v); }
+    void test_set_running(bool r) { running_ = r; }
+    // Todos os jogos fecharam sozinhos: quem chama o tick() deve encerrar a sessão (em segundo plano)
+    bool natural_end_pending() const { return false; }
     void test_apply_hid_list(const std::vector<HidGamepadInfo>& pads) { apply_hid_device_list(pads); }
 
 private:

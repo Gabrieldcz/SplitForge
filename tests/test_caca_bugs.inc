@@ -1305,6 +1305,21 @@ void bug37_guardiao_em_laco_sem_freio(const fs::path&) {
     SF_CHECK(brake.should_correct(0x5678, t), "bug37: o freio de uma janela não trava as outras");
 }
 
+// Bug 38: quando todos os jogos fechavam sozinhos, o tick() da sessão (chamado pela thread da INTERFACE) rodava o
+// encerramento inteiro ali mesmo: restaurar backups, limpar workspaces e esperar processos. A janela congelava por
+// segundos ("Não está respondendo"); o botão Encerrar já fazia isso em segundo plano.
+void bug38_fim_natural_congela_a_interface(const fs::path&) {
+    sf::SessionManager sm;
+    sf::ActiveInstance inst;
+    inst.alive = false;
+    sm.test_set_instances({inst});
+    sm.test_set_running(true);
+    sm.tick();
+    SF_CHECK(sm.is_running() && sm.natural_end_pending(),
+             "bug38: fim natural só é sinalizado no tick (o encerramento pesado não roda na thread da interface)");
+    sm.test_set_running(false);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1347,4 +1362,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug35_pasta_redirecionada_truncada_ou_real(tempRoot);
     caca_detail::bug36_fragmentos_reenviados_executam_de_novo(tempRoot);
     caca_detail::bug37_guardiao_em_laco_sem_freio(tempRoot);
+    caca_detail::bug38_fim_natural_congela_a_interface(tempRoot);
 }
