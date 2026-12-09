@@ -621,14 +621,18 @@ bool copy_file_if_changed(const fs::path& src, const fs::path& dst, uintmax_t mi
 
     if (fs::is_regular_file(dst, ec)) {
         // Só o tamanho não basta: um perfil editado ("1920" -> "2560") ou um exe novo podem ter o mesmo tamanho.
-        // Mesmo tamanho + mesma data (o copy_file preserva a data) = já sincronizado; senão compara o conteúdo.
+        // Arquivos de até 1 MB têm o conteúdo comparado (a data nem sempre muda numa regravação rápida); nos grandes
+        // (exe, dll, imagens) mesmo tamanho + mesma data (o copy_file preserva a data) conta como sincronizado.
         const auto dstSz = fs::file_size(dst, ec);
         if (!ec && dstSz == srcSz) {
-            std::error_code e1, e2;
-            const auto ts = fs::last_write_time(src, e1);
-            const auto td = fs::last_write_time(dst, e2);
-            if (!e1 && !e2 && ts == td) return true;
-            if (same_file_bytes(src, dst)) return true;
+            if (srcSz <= 1024 * 1024) {
+                if (same_file_bytes(src, dst)) return true;
+            } else {
+                std::error_code e1, e2;
+                const auto ts = fs::last_write_time(src, e1);
+                const auto td = fs::last_write_time(dst, e2);
+                if (!e1 && !e2 && ts == td) return true;
+            }
         }
     }
     fs::create_directories(dst.parent_path(), ec);
