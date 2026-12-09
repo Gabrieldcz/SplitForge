@@ -149,10 +149,10 @@ inline uint16_t quick_pad_edges(bool appFocused, uint16_t cur, uint16_t& prev) {
 }
 
 // Tela rápida do RetroBat: precisa de quadros na taxa cheia para ler o controle a cada quadro?
+// Só em foco e sem sessão: em segundo plano ela ignora o controle, e com a sessão rodando não lê nada (antes desenhava
+// na taxa cheia o tempo todo, disputando GPU com os jogos)
 inline bool quick_mode_needs_full_rate(bool quickMode, bool appFocused, bool sessionRunning) {
-    (void)appFocused;
-    (void)sessionRunning;
-    return quickMode;
+    return quickMode && appFocused && !sessionRunning;
 }
 
 // ---------------------------------------------------------------------------------------------
