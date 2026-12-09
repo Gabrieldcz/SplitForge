@@ -1455,7 +1455,11 @@ struct DirectTunnel::Impl {
         for (const auto& [k, st] : tcpStreams) {
             for (const auto& [seq, pc] : st.inFlight) until(pc.nextDueMs);
             if (st.isOpener && !st.remoteReady) until(st.openSentMs + rto_for(st.peerSlot, st.openRetries));
-            if (st.closeSent && !st.closeAcked) until(st.closeSentMs + rto_for(st.peerSlot, st.closeRetries));
+            // O fechamento só é reenviado depois que os dados em voo forem confirmados (mesma regra do retransmit_streams);
+            // incluir o prazo antes disso deixava o select com 1 ms e o laço girando
+            if (st.closeSent && !st.closeAcked && st.inFlight.empty()) {
+                until(st.closeSentMs + rto_for(st.peerSlot, st.closeRetries));
+            }
         }
         return std::max<uint64_t>(wait, 1);
     }
