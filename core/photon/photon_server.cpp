@@ -1854,10 +1854,26 @@ struct PhotonLocalServer::Impl {
 namespace {
 
 SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* outErr) {
-    // Porta só nossa: com SO_REUSEADDR o bind "dava certo" com outro programa já na porta e os pacotes eram
-    // divididos ao acaso entre os dois (UDP não tem TIME_WAIT, então reabrir logo depois não precisa de reuso)
+    // Com SO_REUSEADDR o bind "dava certo" mesmo com outro programa já na porta, e os jogos (que falam com
+    // 127.0.0.1) acabavam conversando com ele. Antes confere, sem reuso, se a porta está livre no 127.0.0.1 (ocupada
+    // ali ou no curinga = de outro programa). O reuso continua para conviver com os proxies do DirectNet, que usam a
+    // mesma porta em outros endereços de loopback (127.10.0.x).
+    {
+        net::UdpBindOptions probeOpt;
+        int probeErr = 0;
+        SOCKET probe = net::bind_udp_v4("127.0.0.1", port, probeOpt, nullptr, &probeErr);
+        if (probe == INVALID_SOCKET && probeErr == WSAEADDRINUSE) {
+            if (outErr) {
+                *outErr = "Não foi possível abrir a porta UDP " + std::to_string(port) +
+                          " do servidor Photon local: outro programa já está usando essa porta. Feche o outro "
+                          "programa ou jogo que está usando essa porta e tente de novo.";
+            }
+            return INVALID_SOCKET;
+        }
+        if (probe != INVALID_SOCKET) closesocket(probe);
+    }
     net::UdpBindOptions opt;
-    opt.exclusive = true;
+    opt.reuseAddr = true;
     int werr = 0;
     SOCKET s = net::bind_udp_v4(bindIp, port, opt, nullptr, &werr);
     if (s == INVALID_SOCKET && outErr) {

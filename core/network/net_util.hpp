@@ -86,7 +86,6 @@ inline uint16_t local_port_of(SOCKET s) {
 
 struct UdpBindOptions {
     bool reuseAddr   = false;
-    bool exclusive   = false;  // SO_EXCLUSIVEADDRUSE: ninguém mais pega a porta, nem com SO_REUSEADDR
     bool broadcast   = false;
     bool nonBlocking = true;
 };
@@ -103,9 +102,6 @@ inline SOCKET bind_udp_v4(const std::string& bindIp, uint16_t port, const UdpBin
     if (opt.reuseAddr) {
         BOOL reuse = TRUE;
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    } else if (opt.exclusive) {
-        BOOL excl = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
     }
     if (opt.broadcast) {
         BOOL bcast = TRUE;
