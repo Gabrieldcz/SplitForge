@@ -5,6 +5,7 @@
 #include "core/workspace/workspace_builder.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <ctime>
 #include <atomic>
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -1462,6 +1463,25 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                                    : cachePathOverride;
     std::unordered_map<std::string, CachedRec> oldCache;
     std::unordered_map<std::string, CachedRec> newCache;
+    // Pastas recusadas (não são jogo): chave -> {carimbo das datas, quando foi conferida}. Antes não iam para o cache
+    // e eram vasculhadas de novo a cada busca.
+    struct RejectedRec {
+        int64_t stamp = 0;
+        int64_t at    = 0;
+    };
+    std::unordered_map<std::string, RejectedRec> oldRejected;
+    std::unordered_map<std::string, RejectedRec> newRejected;
+    const int64_t nowUnix = static_cast<int64_t>(std::time(nullptr));
+    // Data da pasta + datas das subpastas diretas: um .exe novo em bin\ ou Binaries\ muda o carimbo
+    auto rejected_stamp = [](const fs::path& dir) -> int64_t {
+        int64_t st = get_mtime_ticks(dir);
+        std::error_code sec;
+        for (const auto& e : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, sec)) {
+            std::error_code dec;
+            if (e.is_directory(dec)) st = st * 31 + get_mtime_ticks(e.path());
+        }
+        return st;
+    };
     bool cacheDirty = forceRescan;
 
     if (!forceRescan && fs::exists(cachePath, ec)) {
@@ -1492,6 +1512,12 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                     const std::string key     = item.value("key", "");
                     if (!key.empty() && !rec.entry.executablePath.empty() && rec.entry.arch != PeArch::Unknown) {
                         oldCache[key] = std::move(rec);
+                    }
+                }
+                if (cj.contains("rejected") && cj["rejected"].is_array()) {
+                    for (const auto& item : cj["rejected"]) {
+                        const std::string key = item.value("key", "");
+                        if (!key.empty()) oldRejected[key] = RejectedRec{item.value("stamp", int64_t{0}), item.value("at", int64_t{0})};
                     }
                 }
             } else {
@@ -1533,6 +1559,19 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
             return;
         }
 
+        // Já recusada e nada mudou (vale por 24 h, para pegar mudanças mais fundas)
+        const std::string rKey = std::string("rej:") + (requireFingerprint ? "1" : "0") + (strictFingerprint ? "1" : "0") +
+                                 ":" + dirKey;
+        const int64_t rStamp = rejected_stamp(subDir);
+        if (auto rit = oldRejected.find(rKey); rit != oldRejected.end() && rit->second.stamp == rStamp &&
+                                               nowUnix - rit->second.at < 24 * 3600 && nowUnix >= rit->second.at) {
+            newRejected[rKey] = rit->second;
+            return;
+        }
+        auto recusar = [&]() {
+            newRejected[rKey] = RejectedRec{rStamp, nowUnix};
+            cacheDirty = true;
+        };
         g_folderProbes.fetch_add(1);
         fs::path exe;
         if (!explicitExeHint.empty() && fs::is_regular_file(explicitExeHint, lec) &&
@@ -1541,8 +1580,14 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         } else {
             exe = pick_main_executable(subDir);
         }
-        if (exe.empty()) return;
-        if (requireFingerprint && !has_real_game_fingerprint(subDir, exe, strictFingerprint)) return;
+        if (exe.empty()) {
+            recusar();
+            return;
+        }
+        if (requireFingerprint && !has_real_game_fingerprint(subDir, exe, strictFingerprint)) {
+            recusar();
+            return;
+        }
         if (!seenExes.insert(normalize_path_key(exe)).second) return;
 
         GameEntry g;
@@ -1801,7 +1846,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
         cacheDirty = true;
     }
 
-    if (cacheDirty || newCache.size() != oldCache.size()) {
+    if (cacheDirty || newCache.size() != oldCache.size() || newRejected.size() != oldRejected.size()) {
         fs::create_directories(cachePath.parent_path(), ec);
         nlohmann::json cj;
         cj["schema_version"] = kLibraryCacheSchema;
@@ -1829,6 +1874,10 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                 {"has_direct_lan",    rec.entry.hasDirectLanSdk},
                 {"has_steamstub_drm", rec.entry.hasSteamStubDrm},
             });
+        }
+        cj["rejected"] = nlohmann::json::array();
+        for (const auto& [k, r] : newRejected) {
+            cj["rejected"].push_back({{"key", k}, {"stamp", r.stamp}, {"at", r.at}});
         }
         write_text_atomic(cachePath, cj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     }
