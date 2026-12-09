@@ -1122,6 +1122,9 @@ struct DirectTunnel::Impl {
         }
         if (msgType == direct_msg::TcpAck) {
             st.lastActivityMs = nowMs;
+            // Mesmo um ACK repetido prova que o outro lado está vivo (o app de lá só parou de ler, ex. tela de
+            // carregamento): isso não é travamento do túnel
+            st.lastProgressMs = nowMs;
             const uint32_t ack = v32;
             if (ack > st.ackedSeq && ack <= st.nextSendSeq) {
                 st.ackedSeq       = ack;
@@ -1588,6 +1591,9 @@ struct DirectTunnel::Impl {
                     const int rn = recv(st.sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
                     if (rn > 0) {
                         const uint32_t seq = st.nextSendSeq++;
+                        // Começo de uma rajada nova: o relógio de "sem progresso" conta a partir daqui, não do último
+                        // ACK de minutos atrás (senão uma conexão parada morria no primeiro byte que mandava)
+                        if (st.inFlight.empty()) st.lastProgressMs = tickMs;
                         PendingChunk pc;
                         pc.data.assign(chunk, chunk + rn);
                         pc.lastSentMs = tickMs;
