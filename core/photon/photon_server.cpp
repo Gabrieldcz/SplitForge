@@ -1854,8 +1854,10 @@ struct PhotonLocalServer::Impl {
 namespace {
 
 SOCKET bind_udp_socket(const std::string& bindIp, uint16_t port, std::string* outErr) {
+    // Porta só nossa: com SO_REUSEADDR o bind "dava certo" com outro programa já na porta e os pacotes eram
+    // divididos ao acaso entre os dois (UDP não tem TIME_WAIT, então reabrir logo depois não precisa de reuso)
     net::UdpBindOptions opt;
-    opt.reuseAddr = true;
+    opt.exclusive = true;
     int werr = 0;
     SOCKET s = net::bind_udp_v4(bindIp, port, opt, nullptr, &werr);
     if (s == INVALID_SOCKET && outErr) {
