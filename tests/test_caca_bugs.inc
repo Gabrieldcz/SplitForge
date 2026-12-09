@@ -1177,6 +1177,23 @@ void bug33_dois_controles_iguais_mesmo_joystick(const fs::path&) {
     SF_CHECK(hl::select_winmm_joy_id(3, 0x054c, 0x09cc, probe, 0) == 2, "bug33: controle de modelo único continua certo");
 }
 
+// Bug 34: se a leitura do retângulo ao vivo pegava o SplitForge no meio de uma gravação (seqlock ímpar nas 8
+// tentativas), a DLL voltava ao retângulo do LANÇAMENTO: a janela do jogo pulava para o layout antigo por um instante
+// (ex.: depois de trocar a divisão da tela). O certo é ficar com o último retângulo ao vivo lido.
+void bug34_retangulo_volta_ao_do_lancamento(const fs::path&) {
+    auto cfg = std::make_unique<sf::HookConfig>();
+    const sf::SharedRect lancamento{0, 0, 1280, 720};
+    const sf::SharedRect atual{1280, 0, 640, 1080};
+    sf::write_live_target_rect(cfg.get(), atual);
+    const sf::SharedRect r1 = sf::read_live_target_rect(cfg.get(), lancamento);
+    SF_CHECK(r1.x == atual.x && r1.width == atual.width, "bug34: lê o retângulo ao vivo");
+    InterlockedIncrement(&cfg->rectSeq);  // gravação em andamento
+    const sf::SharedRect r2 = sf::read_live_target_rect(cfg.get(), lancamento);
+    SF_CHECK(r2.x == atual.x && r2.width == atual.width,
+             "bug34: no meio de uma gravação fica com o último retângulo ao vivo, não o do lançamento");
+    InterlockedIncrement(&cfg->rectSeq);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1215,4 +1232,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug31_toast_mantem_taxa_cheia(tempRoot);
     caca_detail::bug32_mutex_de_jogo_tratado_como_do_sistema(tempRoot);
     caca_detail::bug33_dois_controles_iguais_mesmo_joystick(tempRoot);
+    caca_detail::bug34_retangulo_volta_ao_do_lancamento(tempRoot);
 }
