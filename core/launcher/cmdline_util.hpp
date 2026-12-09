@@ -10,7 +10,8 @@ namespace sf {
 // vêm antes de uma aspa (ou do fim, que recebe a aspa de fechamento) precisam ser dobradas. Sem isso,
 // -logdir=C:\My Logs\ terminava em \" (aspa literal) e engolia todos os argumentos seguintes.
 inline std::wstring quote_arg(const std::wstring& arg) {
-    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    // Vazio vira "" (senão o argumento some e os seguintes andam uma posição)
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out = L"\"";
     size_t backslashes = 0;
     for (wchar_t c : arg) {
