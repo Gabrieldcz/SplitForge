@@ -600,6 +600,19 @@ void bug13_chave_int64_truncada(const fs::path&) {
     SF_CHECK(cinco.equals_key(PhotonValue::make_byte(5)), "bug13: Int64 5 continua igual a Byte 5");
 }
 
+// Bug 14: no protocolo 16 um array de arrays ('y' com elementos 'y', ex. int[][]) era reenviado como object[] ('z'):
+// o jogo do outro lado recebia um tipo diferente do que mandou e quebrava ao converter (InvalidCastException).
+void bug14_array_aninhado_muda_de_tipo(const fs::path&) {
+    // evento 7, 1 parâmetro: chave 9 -> 'y' 2 elementos do tipo 'y' (int[] {5} e int[] {7})
+    const std::vector<uint8_t> ev = {0x07, 0x00, 0x01, 0x09, 0x79, 0x00, 0x02, 0x79,
+                                     0x00, 0x01, 0x69, 0x00, 0x00, 0x00, 0x05,
+                                     0x00, 0x01, 0x69, 0x00, 0x00, 0x00, 0x07};
+    sf::photon::EventData e;
+    const bool leu = sf::photon::deserialize_event_data(sf::photon::ProtocolVersion::V16, ev.data(), ev.size(), e);
+    const auto volta = sf::photon::serialize_event_data(sf::photon::ProtocolVersion::V16, e);
+    SF_CHECK(leu && volta == ev, "bug14: int[][] do protocolo 16 é reenviado byte a byte igual (sem virar object[])");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -618,4 +631,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug11_entrar_duas_vezes_cria_fantasma(tempRoot);
     caca_detail::bug12_master_client_inexistente(tempRoot);
     caca_detail::bug13_chave_int64_truncada(tempRoot);
+    caca_detail::bug14_array_aninhado_muda_de_tipo(tempRoot);
 }
