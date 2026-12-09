@@ -943,6 +943,39 @@ void bug24_historico_retrobat_com_e_comercial(const fs::path& root) {
     fs::remove_all(rb, ec);
 }
 
+// Bug 25: dois jogos com o mesmo nome (duas cópias, versões diferentes) ganhavam o arquivo "Nome.splitforge" na ordem
+// em que a lista vinha; se a ordem mudava entre uma sincronização e outra, os arquivos trocavam de jogo e o histórico,
+// favorito e capa de um iam parar no outro.
+void bug25_nomes_iguais_trocam_de_arquivo(const fs::path& root) {
+    std::error_code ec;
+    const fs::path rb = root / L"bug25_rb";
+    fs::remove_all(rb, ec);
+    fs::create_directories(rb / L"emulationstation" / L".emulationstation", ec);
+    auto jogo = [&](const char* id) {
+        const fs::path exe = root / (L"bug25_" + sf::utf8_to_wide(id)) / L"clone.exe";
+        fs::create_directories(exe.parent_path(), ec);
+        write_minimal_pe_exe(exe, true, 16384);
+        sf::GameEntry g{};
+        g.id             = id;
+        g.name           = "Clone";
+        g.installDir     = exe.parent_path();
+        g.executablePath = exe;
+        g.arch           = sf::PeArch::X64;
+        return g;
+    };
+    const auto a = jogo("custom_a"), b = jogo("custom_b");
+    auto dono = [&](const std::vector<sf::GameEntry>& lista) {
+        const auto r = sf::RetroBatSync::sync_games_to_drive(rb, lista, {}, false);
+        std::ifstream in(r.romsDir / L"Clone.splitforge", std::ios::binary);
+        const std::string c((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return c.find("custom_a") != std::string::npos ? std::string("a") : std::string("b");
+    };
+    const std::string d1 = dono({b, a});
+    const std::string d2 = dono({a, b});
+    SF_CHECK(d1 == d2, "bug25: o arquivo Clone.splitforge continua com o mesmo jogo quando a ordem da lista muda");
+    fs::remove_all(rb, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -972,4 +1005,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug22_vdf_escape_e_profundidade(tempRoot);
     caca_detail::bug23_perfil_com_campo_de_tipo_errado(tempRoot);
     caca_detail::bug24_historico_retrobat_com_e_comercial(tempRoot);
+    caca_detail::bug25_nomes_iguais_trocam_de_arquivo(tempRoot);
 }
