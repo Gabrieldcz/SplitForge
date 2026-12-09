@@ -1028,7 +1028,13 @@ struct PhotonLocalServer::Impl {
                 else if (id == kGamePropIsVisible) room.isVisible = v.as_bool(room.isVisible);
                 else if (id == kGamePropIsOpen) room.isOpen = v.as_bool(room.isOpen);
                 else if (id == kGamePropCleanupCacheOnLeave) room.cleanupCacheOnLeave = v.as_bool(room.cleanupCacheOnLeave);
-                else if (id == kGamePropMasterClientId && v.as_int(0) > 0) room.masterClientId = v.as_int(room.masterClientId);
+                else if (id == kGamePropMasterClientId && v.as_int(0) > 0) {
+                    // Só passa o MasterClient para um ator que está mesmo na sala (senão a sala fica sem dono)
+                    const int32_t nr = v.as_int(0);
+                    if (auto ait = room.actors.find(nr); ait != room.actors.end() && !ait->second.inactive) {
+                        room.masterClientId = nr;
+                    }
+                }
                 else if (id == kGamePropPlayerTtl) room.playerTtl = v.as_int(room.playerTtl);
                 else if (id == kGamePropEmptyRoomTtl) room.emptyRoomTtl = v.as_int(room.emptyRoomTtl);
             }
