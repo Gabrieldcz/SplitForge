@@ -43,4 +43,7 @@ bool fetch_missing_steam_cdn_art(uint32_t steamAppId,
                                  GameArtPaths& inOutArt,
                                  const std::atomic<bool>* cancelFlag = nullptr);
 
+// Só para testes: troca o servidor das capas (vazio = CDN da Steam por HTTPS)
+void set_art_cdn_host_for_tests(const std::wstring& host, uint16_t port, bool https);
+
 }  // namespace sf

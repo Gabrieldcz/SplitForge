@@ -74,6 +74,10 @@ bool has_valid_image_magic(const std::vector<uint8_t>& data) {
     return false;
 }
 
+std::wstring g_artHost  = L"shared.fastly.steamstatic.com";
+uint16_t     g_artPort  = INTERNET_DEFAULT_HTTPS_PORT;
+bool         g_artHttps = true;
+
 bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& destFile,
                               const std::atomic<bool>* cancelFlag) {
     if (cancelFlag && cancelFlag->load()) return false;
@@ -82,14 +86,14 @@ bool http_download_image_file(const std::wstring& pathOnHost, const fs::path& de
     if (!hSession) return false;
     WinHttpSetTimeouts(hSession, 1500, 1500, 1500, 2500);
 
-    HINTERNET hConnect = WinHttpConnect(hSession, L"shared.fastly.steamstatic.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET hConnect = WinHttpConnect(hSession, g_artHost.c_str(), g_artPort, 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
         return false;
     }
 
     HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", pathOnHost.c_str(), nullptr,
-                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, g_artHttps ? WINHTTP_FLAG_SECURE : 0);
     bool saved = false;
     if (hReq) {
         if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -349,6 +353,12 @@ fs::path find_preferred_icon_exe(const fs::path& installDir, const fs::path& exe
         }
     }
     return bestRoot.empty() ? exePath : bestRoot;
+}
+
+void set_art_cdn_host_for_tests(const std::wstring& host, uint16_t port, bool https) {
+    g_artHost  = host.empty() ? L"shared.fastly.steamstatic.com" : host;
+    g_artPort  = host.empty() ? static_cast<uint16_t>(INTERNET_DEFAULT_HTTPS_PORT) : port;
+    g_artHttps = host.empty() ? true : https;
 }
 
 bool fetch_missing_steam_cdn_art(uint32_t steamAppId,

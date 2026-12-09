@@ -1352,6 +1352,69 @@ void bug39_logs_acumulam_sem_limite(const fs::path& root) {
     fs::remove_all(dir, ec);
 }
 
+// Bug 40: capas da Steam. (1) Sem internet, todos os downloads falhavam e mesmo assim o carimbo ".checked" era gravado:
+// a capa nunca mais era buscada, nem depois de a internet voltar. (2) Se a conexão caía no meio do download, o
+// pedaço recebido (que começa com a assinatura de JPEG) era salvo como a capa: imagem cortada/corrompida para sempre.
+void bug40_capa_offline_ou_cortada(const fs::path& root) {
+    std::error_code ec;
+    const fs::path cache = root / L"bug40_art";
+    fs::remove_all(cache, ec);
+    // (1) servidor fora do ar: porta fechada
+    SOCKET tmp = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    bind(tmp, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+    int al = sizeof(a);
+    getsockname(tmp, reinterpret_cast<sockaddr*>(&a), &al);
+    const uint16_t fechada = ntohs(a.sin_port);
+    closesocket(tmp);
+    sf::set_art_cdn_host_for_tests(L"127.0.0.1", fechada, false);
+    sf::GameArtPaths art;
+    sf::fetch_missing_steam_cdn_art(4000, cache, art);
+    SF_CHECK(!fs::exists(cache / L"4000" / L".checked"), "bug40: sem internet não grava o carimbo (tenta de novo depois)");
+
+    // (2) servidor que corta a resposta no meio
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in la{};
+    la.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &la.sin_addr);
+    bind(ls, reinterpret_cast<sockaddr*>(&la), sizeof(la));
+    listen(ls, 4);
+    int ll = sizeof(la);
+    getsockname(ls, reinterpret_cast<sockaddr*>(&la), &ll);
+    std::thread srv([ls]() {
+        for (int n = 0; n < 3; ++n) {
+            fd_set rf;
+            FD_ZERO(&rf);
+            FD_SET(ls, &rf);
+            timeval tv{3, 0};
+            if (select(0, &rf, nullptr, nullptr, &tv) <= 0) break;
+            SOCKET c = accept(ls, nullptr, nullptr);
+            if (c == INVALID_SOCKET) break;
+            char req[2048];
+            recv(c, req, sizeof(req), 0);
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 50000\r\nConnection: close\r\n\r\n";
+            std::string corpo(4000, 'j');
+            corpo[0] = static_cast<char>(0xFF);
+            corpo[1] = static_cast<char>(0xD8);
+            corpo[2] = static_cast<char>(0xFF);
+            resp += corpo;
+            send(c, resp.data(), static_cast<int>(resp.size()), 0);
+            closesocket(c);  // cai no meio: faltam 46000 bytes
+        }
+    });
+    sf::set_art_cdn_host_for_tests(L"127.0.0.1", ntohs(la.sin_port), false);
+    sf::GameArtPaths art2;
+    sf::fetch_missing_steam_cdn_art(4001, cache, art2);
+    srv.join();
+    closesocket(ls);
+    SF_CHECK(!fs::exists(cache / L"4001" / L"library_hero.jpg") && art2.heroPath.empty(),
+             "bug40: download cortado no meio não é salvo como capa");
+    sf::set_art_cdn_host_for_tests(L"", 0, true);
+    fs::remove_all(cache, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1396,4 +1459,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug37_guardiao_em_laco_sem_freio(tempRoot);
     caca_detail::bug38_fim_natural_congela_a_interface(tempRoot);
     caca_detail::bug39_logs_acumulam_sem_limite(tempRoot);
+    caca_detail::bug40_capa_offline_ou_cortada(tempRoot);
 }
