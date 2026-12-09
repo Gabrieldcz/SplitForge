@@ -232,6 +232,7 @@ struct PeerState {
     std::vector<uint8_t> tcpRxBuf;
     std::vector<uint8_t> tcpTxBuf;
     bool                 tcpBatching = false;
+    bool                 tcpOverflow = false;  // Fila de envio passou do limite: a conexão é derrubada
 
     std::string      appId;
     std::string      appVersion;
@@ -521,6 +522,16 @@ struct PhotonLocalServer::Impl {
 
     void queue_tcp_bytes(PeerState& peer, const uint8_t* data, size_t len) {
         if (!peer.isTcp || peer.sock == INVALID_SOCKET || !data || len == 0) return;
+        if (peer.tcpOverflow) return;
+        // Cliente que não lê (jogo travado) não pode fazer a memória crescer sem fim: passou de 4 MB parados, a fila
+        // é descartada e a conexão cai (o jogo reconecta, como numa queda de rede)
+        constexpr size_t kMaxTcpTxBacklog = 4u * 1024 * 1024;
+        if (peer.tcpTxBuf.size() + len > kMaxTcpTxBacklog) {
+            peer.tcpOverflow = true;
+            std::vector<uint8_t>().swap(peer.tcpTxBuf);
+            Logger::instance().warn("Photon", "Cliente TCP parou de ler as respostas (fila acima de 4 MB); conexão derrubada.");
+            return;
+        }
         peer.tcpTxBuf.insert(peer.tcpTxBuf.end(), data, data + len);
         if (peer.tcpTxBuf.size() > tcpTxBacklogPeak) tcpTxBacklogPeak = peer.tcpTxBuf.size();
         // Durante a leitura de uma rajada as respostas se acumulam e saem num send() só no fim
@@ -528,7 +539,7 @@ struct PhotonLocalServer::Impl {
     }
 
     void flush_tcp_tx(PeerState& peer) {
-        if (!peer.isTcp || peer.sock == INVALID_SOCKET || peer.tcpTxBuf.empty()) return;
+        if (!peer.isTcp || peer.sock == INVALID_SOCKET || peer.tcpTxBuf.empty() || peer.tcpOverflow) return;
         const int sent = send(peer.sock, reinterpret_cast<const char*>(peer.tcpTxBuf.data()),
                               static_cast<int>(peer.tcpTxBuf.size()), 0);
         if (sent > 0) {
@@ -1750,7 +1761,7 @@ struct PhotonLocalServer::Impl {
         peer.tcpBatching = false;
         if (pos > 0) peer.tcpRxBuf.erase(peer.tcpRxBuf.begin(), peer.tcpRxBuf.begin() + static_cast<ptrdiff_t>(pos));
         flush_tcp_tx(peer);
-        return ok;
+        return ok && !peer.tcpOverflow;
     }
 
     void close_all_tcp_peers(std::unordered_map<uint64_t, std::unique_ptr<PeerState>>& pm) {
@@ -1770,7 +1781,7 @@ struct PhotonLocalServer::Impl {
                 if (!peer) { staleKeys.push_back(k); continue; }
                 if (peer->isTcp) {
                     if (!peer->tcpTxBuf.empty()) flush_tcp_tx(*peer);
-                    if (now - peer->lastRecvTick > 60000) staleKeys.push_back(k);
+                    if (peer->tcpOverflow || now - peer->lastRecvTick > 60000) staleKeys.push_back(k);
                     continue;
                 }
                 // Reenvia comandos UDP confiáveis sem ACK com intervalo crescente (220 ms até 1 s). Jogar o comando fora
