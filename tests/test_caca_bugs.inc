@@ -1133,6 +1133,26 @@ void bug31_toast_mantem_taxa_cheia(const fs::path&) {
     SF_CHECK(!toast_needs_full_rate(fim + 1, t0, fim), "bug31: aviso que acabou não força quadros");
 }
 
+// Bug 32: a lista de nomes de mutex/evento que NÃO são isolados por jogador usava prefixos curtos como "wer", "wave",
+// "epic", "eos", "ole", "perf", "shell", "intel" e "audio". O mutex de instância única de jogos como "WereworldMutex",
+// "WavetaleSingleInstance" ou "EpicLootGame" ficava compartilhado e a segunda cópia do jogo se recusava a abrir.
+void bug32_mutex_de_jogo_tratado_como_do_sistema(const fs::path&) {
+    namespace hl = sf::hook::logic;
+    const DWORD pid = 4242;
+    for (const wchar_t* nome : {L"WereworldMutex", L"Local\\WavetaleSingleInstance", L"EpicLootGame", L"EosRacerLock",
+                                L"OlympusRisingInstance", L"PerfectHeistMutex", L"ShellShockLive", L"IntelligenceGame",
+                                L"AudiosurfRunning"}) {
+        SF_CHECK(!hl::should_skip_isolated_name(nome, pid),
+                 "bug32: mutex de jogo é isolado por jogador: " + sf::wide_to_utf8(nome));
+    }
+    for (const wchar_t* nome : {L"WERReportingForProcess1234", L"Local\\ole_channel", L"DirectSoundLock", L"dxgi_shared",
+                                L"Global\\NVIDIA_xyz", L"SteamOverlay", L"AudioSrv_lock", L"EpicGamesLauncherMutex",
+                                L"EOSOverlayIPC", L"OleDfRoot0001", L"PerfLibMutex", L"Wave_mapper"}) {
+        SF_CHECK(hl::should_skip_isolated_name(nome, pid),
+                 "bug32: nome do sistema/driver continua sem isolar: " + sf::wide_to_utf8(nome));
+    }
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1169,4 +1189,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug29_config_le_dll_todo_quadro(tempRoot);
     caca_detail::bug30_aba_logs_copia_tudo_todo_quadro(tempRoot);
     caca_detail::bug31_toast_mantem_taxa_cheia(tempRoot);
+    caca_detail::bug32_mutex_de_jogo_tratado_como_do_sistema(tempRoot);
 }
