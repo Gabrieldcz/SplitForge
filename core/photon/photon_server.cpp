@@ -293,6 +293,7 @@ struct RoomActor {
     std::string userId;
     PhotonValue props = PhotonValue::make_hashtable();
     bool        inactive = false;
+    uint64_t    inactiveSinceTick = 0;  // quando ficou inativo (o PlayerTTL conta daqui)
 };
 
 struct PhotonRoom {
@@ -689,6 +690,7 @@ struct PhotonLocalServer::Impl {
         if (room.playerTtl > 0) {
             ait->second.inactive  = true;
             ait->second.peerEpKey = 0;
+            ait->second.inactiveSinceTick = GetTickCount64();
         } else {
             room.actors.erase(ait);
             if (room.cleanupCacheOnLeave) {
@@ -1873,6 +1875,37 @@ struct PhotonLocalServer::Impl {
         maintain_map(namePeers, false);
         maintain_map(masterPeers, false);
         maintain_map(gamePeers, true);
+
+        // Jogador inativo cujo PlayerTTL acabou sai de vez, como no Photon: Leave definitivo (sem IsInactive) para os
+        // outros apagarem o personagem dele. Antes ficava inativo para sempre. PlayerTTL negativo = espera sem fim.
+        for (auto& [rk, roomPtr] : rooms) {
+            if (!roomPtr || roomPtr->playerTtl <= 0) continue;
+            PhotonRoom& room = *roomPtr;
+            std::vector<int32_t> expirados;
+            for (const auto& [nr, actor] : room.actors) {
+                if (actor.inactive && actor.inactiveSinceTick != 0 &&
+                    now - actor.inactiveSinceTick >= static_cast<uint64_t>(room.playerTtl)) {
+                    expirados.push_back(nr);
+                }
+            }
+            for (int32_t nr : expirados) {
+                room.actors.erase(nr);
+                if (room.cleanupCacheOnLeave) {
+                    room.eventCache.erase(
+                        std::remove_if(room.eventCache.begin(), room.eventCache.end(),
+                                       [&](const CachedEvent& ce) { return !ce.isGlobal && ce.senderActorNr == nr; }),
+                        room.eventCache.end());
+                }
+                const auto remaining = room.active_actor_list();
+                if (remaining.empty()) continue;
+                EventData ev;
+                ev.code = kEvLeave;
+                ev.params[kParamActorNr]        = PhotonValue::make_i32(nr);
+                ev.params[kParamActorList]      = PhotonValue::make_i32_array(remaining);
+                ev.params[kParamMasterClientId] = PhotonValue::make_i32(room.masterClientId);
+                broadcast_room_event(room, ev, nr, 0, true);
+            }
+        }
 
         // Expira salas vazias cujo emptyRoomTtl já passou (evita kErrGameAlreadyExists 32766 ao recriar a sala!)
         for (auto rit = rooms.begin(); rit != rooms.end(); ) {
