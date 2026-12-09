@@ -51,7 +51,13 @@ struct DirectInvite {
     uint16_t    photonPort    = 5058;
     uint16_t    gamePort      = 0;
     int         accountOffset = 4;
+    uint16_t    lanPort       = 0;  // porta local do Host na LAN (0 = convite antigo, sem ela)
 };
+
+// Porta para tentar o Host pelo IP da LAN
+inline uint16_t direct_invite_lan_port(const DirectInvite& inv) {
+    return inv.v6Port ? inv.v6Port : inv.v4Port;
+}
 
 // Código de retorno opcional de 1 linha do Convidado -> Host para UDP Hole Punching simultâneo através de firewalls/CGNAT restritos
 // Formato: SFP|<v6 ou ->|<v4 ou ->|<v6Port>|<v4Port>|<lanIp ou ->

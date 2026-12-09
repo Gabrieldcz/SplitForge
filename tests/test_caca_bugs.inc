@@ -1479,6 +1479,29 @@ void bug42_servidor_photon_divide_porta_ocupada(const fs::path&) {
     closesocket(ocupa);
 }
 
+// Bug 43: no convite do DirectNet, o candidato de LAN do Host (IP 192.168.x) ia com a porta PÚBLICA vista pelo STUN.
+// Quando o roteador troca a porta (comum em CGNAT e em muitos roteadores), o amigo na mesma rede tentava
+// 192.168.x:porta_pública, que não existe na LAN, e não conectava direto (ou nem conectava).
+void bug43_candidato_lan_com_porta_publica(const fs::path&) {
+    sf::DirectInvite inv;
+    inv.hostIpv4      = "203.0.113.7";
+    inv.v4Port        = 61234;  // porta pública (mapeada pelo NAT)
+    inv.v6Port        = 0;
+    inv.hostLanIpv4   = "192.168.0.20";
+    inv.lanPort       = 47590;  // porta de verdade do socket do Host
+    inv.sessionKeyHex = std::string(32, 'a');
+    sf::DirectInvite lido;
+    const bool ok = sf::DirectNat::decode_direct_invite(sf::DirectNat::encode_direct_invite(inv), lido);
+    SF_CHECK(ok && sf::direct_invite_lan_port(lido) == 47590,
+             "bug43: o amigo na LAN tenta o Host na porta local, não na pública (" +
+                 std::to_string(sf::direct_invite_lan_port(lido)) + ")");
+    // Convite antigo (11 campos, sem a porta local) continua aceito
+    const std::string antigo = "SF3|-|203.0.113.7|0|61234|192.168.0.20|" + std::string(32, 'b') + "|47584|5058|0|4";
+    sf::DirectInvite velho;
+    SF_CHECK(sf::DirectNat::decode_direct_invite(antigo, velho) && sf::direct_invite_lan_port(velho) == 61234,
+             "bug43: convite antigo continua funcionando");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1526,4 +1549,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug40_capa_offline_ou_cortada(tempRoot);
     caca_detail::bug41_cache_da_biblioteca_com_flags_velhas(tempRoot);
     caca_detail::bug42_servidor_photon_divide_porta_ocupada(tempRoot);
+    caca_detail::bug43_candidato_lan_com_porta_publica(tempRoot);
 }
