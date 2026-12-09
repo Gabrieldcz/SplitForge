@@ -4,6 +4,7 @@
 #include "core/library/game_art.hpp"
 #include "shared/utf8_util.hpp"
 
+#include <cstring>
 #include <nlohmann/json.hpp>
 #include <objbase.h>
 #include <shellapi.h>
@@ -598,15 +599,37 @@ std::map<std::string, PreservedGamelistMeta> parse_existing_gamelist_meta(const 
     return out;
 }
 
-bool copy_file_if_changed(const fs::path& src, const fs::path& dst) {
+// Mesmo conteúdo byte a byte (só chamado quando os tamanhos já batem)
+bool same_file_bytes(const fs::path& a, const fs::path& b) {
+    std::ifstream fa(a, std::ios::binary), fb(b, std::ios::binary);
+    if (!fa || !fb) return false;
+    char ba[65536], bb[65536];
+    while (fa && fb) {
+        fa.read(ba, sizeof(ba));
+        fb.read(bb, sizeof(bb));
+        if (fa.gcount() != fb.gcount() || std::memcmp(ba, bb, static_cast<size_t>(fa.gcount())) != 0) return false;
+    }
+    return fa.eof() && fb.eof();
+}
+
+// minBytes > 0 recusa arquivos menores (imagens de capa vazias/quebradas); árvores de runtime copiam qualquer tamanho
+bool copy_file_if_changed(const fs::path& src, const fs::path& dst, uintmax_t minBytes = 64) {
     std::error_code ec;
     if (src.empty() || !fs::is_regular_file(src, ec)) return false;
     const auto srcSz = fs::file_size(src, ec);
-    if (ec || srcSz < 64) return false;
+    if (ec || srcSz < minBytes) return false;
 
     if (fs::is_regular_file(dst, ec)) {
+        // Só o tamanho não basta: um perfil editado ("1920" -> "2560") ou um exe novo podem ter o mesmo tamanho.
+        // Mesmo tamanho + mesma data (o copy_file preserva a data) = já sincronizado; senão compara o conteúdo.
         const auto dstSz = fs::file_size(dst, ec);
-        if (!ec && dstSz == srcSz) return true;  // Já sincronizado de forma idêntica
+        if (!ec && dstSz == srcSz) {
+            std::error_code e1, e2;
+            const auto ts = fs::last_write_time(src, e1);
+            const auto td = fs::last_write_time(dst, e2);
+            if (!e1 && !e2 && ts == td) return true;
+            if (same_file_bytes(src, dst)) return true;
+        }
     }
     fs::create_directories(dst.parent_path(), ec);
     return fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
@@ -623,7 +646,7 @@ void copy_directory_tree_overwrite(const fs::path& srcDir, const fs::path& dstDi
         if (entry.is_directory(ec)) {
             fs::create_directories(target, ec);
         } else if (entry.is_regular_file(ec)) {
-            copy_file_if_changed(entry.path(), target);
+            copy_file_if_changed(entry.path(), target, 0);
         }
     }
 }
