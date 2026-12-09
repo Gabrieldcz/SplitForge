@@ -1,6 +1,8 @@
 // Rodada de caça a bugs (09/12): cada bug tem um teste aqui que falhava antes da correção.
 // Incluído por test_main.cpp antes de main(): usa SF_CHECK e g_passed/g_failed.
 
+#include <shellapi.h>
+
 namespace caca_detail {
 
 bool utf8_valido(const std::string& s) {
@@ -817,6 +819,17 @@ void bug19_retrobat_compara_so_tamanho(const fs::path& root) {
     fs::remove_all(bin, ec);
 }
 
+// Bug 20: um argumento do perfil que vira texto vazio (ex. "{HOST_IP}" sem anfitrião) sumia da linha de comando, e
+// todos os argumentos seguintes andavam uma posição: "-connect" "" "-port" "7777" virava "-connect -port 7777".
+void bug20_argumento_vazio_some(const fs::path&) {
+    const std::wstring linha = L"jogo.exe -connect " + sf::quote_arg(L"") + L" -port 7777";
+    int n = 0;
+    LPWSTR* argv = CommandLineToArgvW(linha.c_str(), &n);
+    const bool ok = argv && n == 5 && std::wstring(argv[2]).empty() && std::wstring(argv[3]) == L"-port";
+    if (argv) LocalFree(argv);
+    SF_CHECK(ok, "bug20: argumento vazio continua na posição dele (" + std::to_string(n) + " argumentos)");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -841,4 +854,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug17_photon_desiste_do_reenvio_cedo(tempRoot);
     caca_detail::bug18_lista_vazia_zera_isolamento_de_controles(tempRoot);
     caca_detail::bug19_retrobat_compara_so_tamanho(tempRoot);
+    caca_detail::bug20_argumento_vazio_some(tempRoot);
 }

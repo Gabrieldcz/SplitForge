@@ -17,6 +17,7 @@
 #include "core/photon/photon_protocol.hpp"
 #include "core/photon/photon_server.hpp"
 #include "core/profile/game_profile.hpp"
+#include "core/launcher/cmdline_util.hpp"
 #include "core/retrobat/retrobat_sync.hpp"
 #include "core/steam_emu/steam_emu_manager.hpp"
 #include "core/workspace/workspace_builder.hpp"

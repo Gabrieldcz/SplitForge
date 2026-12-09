@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "core/launcher/session_manager.hpp"
+#include "core/launcher/cmdline_util.hpp"
 
 #include "core/diagnostics/logger.hpp"
 #include "core/launcher/injector.hpp"
@@ -23,27 +24,6 @@ namespace sf {
 namespace fs = std::filesystem;
 
 namespace {
-
-// Regras do CRT (CommandLineToArgvW): barras invertidas só são especiais antes de aspas, então as que
-// vêm antes de uma aspa (ou do fim, que recebe a aspa de fechamento) precisam ser dobradas. Sem isso,
-// -logdir=C:\My Logs\ terminava em \" (aspa literal) e engolia todos os argumentos seguintes.
-std::wstring quote_arg(const std::wstring& arg) {
-    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
-    std::wstring out = L"\"";
-    size_t backslashes = 0;
-    for (wchar_t c : arg) {
-        if (c == L'\\') {
-            ++backslashes;
-            continue;
-        }
-        out.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-        backslashes = 0;
-        out.push_back(c);
-    }
-    out.append(backslashes * 2, L'\\');
-    out += L"\"";
-    return out;
-}
 
 // Monta um bloco de ambiente Unicode por processo filho (nunca altera variáveis de ambiente globais do Windows!)
 std::vector<wchar_t> build_child_environment_block(const std::map<std::wstring, std::wstring>& overrides) {
