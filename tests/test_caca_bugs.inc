@@ -1502,6 +1502,24 @@ void bug43_candidato_lan_com_porta_publica(const fs::path&) {
              "bug43: convite antigo continua funcionando");
 }
 
+// Bug 44: o mesmo do bug 43 no sentido contrário. O código de retorno SFP (Convidado -> Host, para o hole punch) levava
+// o IP da LAN do Convidado com a porta PÚBLICA; o Host na mesma rede batia numa porta que não existe na LAN.
+void bug44_retorno_sfp_lan_com_porta_publica(const fs::path&) {
+    sf::PunchReturnCode pr;
+    pr.guestIpv4    = "203.0.113.9";
+    pr.v4Port       = 62000;
+    pr.guestLanIpv4 = "192.168.0.31";
+    pr.lanPort      = 51000;
+    sf::PunchReturnCode lido;
+    const bool ok = sf::DirectNat::decode_punch_return(sf::DirectNat::encode_punch_return(pr), lido);
+    SF_CHECK(ok && sf::punch_return_lan_port(lido) == 51000,
+             "bug44: o Host tenta o Convidado da LAN na porta local (" + std::to_string(sf::punch_return_lan_port(lido)) + ")");
+    sf::PunchReturnCode velho;
+    SF_CHECK(sf::DirectNat::decode_punch_return("SFP|-|203.0.113.9|0|62000|192.168.0.31", velho) &&
+                 sf::punch_return_lan_port(velho) == 62000,
+             "bug44: código SFP antigo continua aceito");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1550,4 +1568,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug41_cache_da_biblioteca_com_flags_velhas(tempRoot);
     caca_detail::bug42_servidor_photon_divide_porta_ocupada(tempRoot);
     caca_detail::bug43_candidato_lan_com_porta_publica(tempRoot);
+    caca_detail::bug44_retorno_sfp_lan_com_porta_publica(tempRoot);
 }

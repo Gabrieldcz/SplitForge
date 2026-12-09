@@ -69,7 +69,13 @@ struct PunchReturnCode {
     uint16_t    v6Port      = 0;
     uint16_t    v4Port      = 0;
     std::string guestLanIpv4;
+    uint16_t    lanPort     = 0;  // porta local do Convidado na LAN (0 = código antigo, sem ela)
 };
+
+// Porta para o Host tentar o Convidado pelo IP da LAN
+inline uint16_t punch_return_lan_port(const PunchReturnCode& pr) {
+    return pr.v4Port ? pr.v4Port : pr.v6Port;
+}
 
 class DirectNat {
 public:
