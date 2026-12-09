@@ -17,6 +17,7 @@ void SplitForgeApp::handle_retrobat_gamepad_nav() {
     bool back = ImGui::IsKeyPressed(ImGuiKey_Escape);
     bool fullGui = ImGui::IsKeyPressed(ImGuiKey_Tab);
 
+    const bool appFocused = GetForegroundWindow() == hostHwnd_;
     for (DWORD i = 0; i < 4; ++i) {
         XINPUT_STATE st{};
         if (XInputGetState(i, &st) != ERROR_SUCCESS) {
@@ -24,9 +25,8 @@ void SplitForgeApp::handle_retrobat_gamepad_nav() {
             continue;
         }
         const uint16_t cur  = st.Gamepad.wButtons;
-        const uint16_t prev = prevQuickPadButtons_[i];
-        const uint16_t edge = static_cast<uint16_t>(cur & ~prev);
-        prevQuickPadButtons_[i] = cur;
+        const uint16_t edge = ui_logic::quick_pad_edges(appFocused, cur, prevQuickPadButtons_[i]);
+        if (!appFocused) continue;  // analógico também não navega com outro programa na frente
 
         if (edge & XINPUT_GAMEPAD_DPAD_UP)    goUp    = true;
         if (edge & XINPUT_GAMEPAD_DPAD_DOWN)  goDown  = true;

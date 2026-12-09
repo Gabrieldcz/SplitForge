@@ -140,9 +140,10 @@ inline bool toast_needs_full_rate(uint64_t now, uint64_t shownTick, uint64_t unt
 
 // Botões do controle que acabaram de ser apertados na tela rápida do RetroBat (borda de subida).
 // appFocused: a janela do SplitForge está em primeiro plano.
+// Sem foco não dispara nada (antes B fechava o app e A abria sessão com outro programa na frente); o estado é
+// guardado mesmo assim, para um botão segurado na volta do foco não contar como aperto.
 inline uint16_t quick_pad_edges(bool appFocused, uint16_t cur, uint16_t& prev) {
-    (void)appFocused;
-    const uint16_t edge = static_cast<uint16_t>(cur & ~prev);
+    const uint16_t edge = appFocused ? static_cast<uint16_t>(cur & ~prev) : uint16_t{0};
     prev = cur;
     return edge;
 }
