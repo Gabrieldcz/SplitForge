@@ -274,6 +274,29 @@ void bug06_aviso_de_sala_cheia_nunca_some(const fs::path&) {
     host.stop();
 }
 
+// Bug 7: as portas do convite eram lidas com atoi e convertidas para 16 bits: "70000" virava 4464, "-1" virava
+// 65535 e "47590abc" passava. Um convite corrompido conectava na porta errada sem nenhum aviso.
+void bug07_porta_invalida_no_convite(const fs::path&) {
+    const std::string k = "00112233445566778899aabbccddeeff";
+    auto conv = [&](const std::string& v4Port, const std::string& steam) {
+        return "SF3|-|177.1.2.3|" + v4Port + "|" + v4Port + "|-|" + k + "|" + steam + "|5058|0|0";
+    };
+    sf::DirectInvite inv{};
+    std::string err;
+    SF_CHECK(sf::DirectNat::decode_direct_invite(conv("47590", "47584"), inv, &err) && inv.v4Port == 47590,
+             "bug07: convite normal continua aceito");
+    for (const char* ruim : {"70000", "-1", "47590abc", "", "0x10"}) {
+        err.clear();
+        const bool aceitou = sf::DirectNat::decode_direct_invite(conv(ruim, "47584"), inv, &err);
+        SF_CHECK(!aceitou && !err.empty(), std::string("bug07: porta do anfitrião inválida recusada: \"") + ruim + "\"");
+    }
+    SF_CHECK(!sf::DirectNat::decode_direct_invite(conv("47590", "99999"), inv, &err),
+             "bug07: porta da Steam inválida recusada");
+    sf::PunchReturnCode pr{};
+    SF_CHECK(!sf::DirectNat::decode_punch_return("SFP|-|177.1.2.3|70000|70000|-", pr),
+             "bug07: código de resposta com porta inválida recusado");
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -286,4 +309,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug04_laco_de_1ms_no_fechamento(tempRoot);
     caca_detail::bug05_dados_de_stream_desconhecido_viram_reset(tempRoot);
     caca_detail::bug06_aviso_de_sala_cheia_nunca_some(tempRoot);
+    caca_detail::bug07_porta_invalida_no_convite(tempRoot);
 }
