@@ -155,7 +155,7 @@ bool save_id_migration_map(const fs::path& p, const IdMigrationMap& m) {
                                 {"install_dir", wide_to_utf8(rec.installDir.wstring())},
                                 {"done", rec.done}});
     }
-    return write_text_atomic(p, j.dump(2));
+    return write_text_atomic(p, j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 // Renomeia <raiz>\<id antigo> para <raiz>\<id novo> em toda raiz de instâncias que pode ter sido usada.
@@ -226,7 +226,7 @@ bool migrate_profile_files(const fs::path& profilesDir, const std::string& legac
             continue;
         }
         j["id"] = newId;
-        if (!write_text_atomic(dst, j.dump(4))) {
+        if (!write_text_atomic(dst, j.dump(4, ' ', false, nlohmann::json::error_handler_t::replace))) {
             Logger::instance().warn("Library", "Migracao de ID: falha ao gravar " + wide_to_utf8(dst.wstring()));
             ok = false;
             continue;
@@ -270,7 +270,7 @@ void migrate_hidden_ids_file(const fs::path& settingsPath, const IdMigrationMap&
     }
     if (!changed || out == ids) return;
     j["hidden_game_ids"] = out;
-    if (!write_text_atomic(settingsPath, j.dump(4))) {
+    if (!write_text_atomic(settingsPath, j.dump(4, ' ', false, nlohmann::json::error_handler_t::replace))) {
         Logger::instance().warn("Library", "Migracao de ID: falha ao atualizar a lista de jogos ocultos.");
     }
 }
@@ -1140,7 +1140,7 @@ bool GameLibrary::save_settings(const fs::path& settingsPath, const AppSettings&
     j["hidden_game_ids"]          = settings.hiddenGameIds;
     j["auto_scan_external_games"] = settings.autoScanExternalGames;
 
-    return write_text_atomic(settingsPath, j.dump(2));
+    return write_text_atomic(settingsPath, j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 std::vector<fs::path> GameLibrary::parse_library_folders_vdf(const fs::path& vdfPath) {
@@ -1193,6 +1193,8 @@ bool GameLibrary::parse_app_manifest_acf(const fs::path& acfPath, const fs::path
     auto nameStr    = state->find_value_ci("name");
     auto installStr = state->find_value_ci("installdir");
     if (!appidStr || !nameStr || !installStr) return false;
+    const std::string nameUtf8    = ensure_valid_utf8(*nameStr);
+    const std::string installUtf8 = ensure_valid_utf8(*installStr);
 
     uint32_t appId = 0;
     try {
@@ -1211,7 +1213,7 @@ bool GameLibrary::parse_app_manifest_acf(const fs::path& acfPath, const fs::path
         } catch (...) {}
     }
 
-    fs::path dir = libraryRoot / L"steamapps" / L"common" / utf8_to_wide(*installStr);
+    fs::path dir = libraryRoot / L"steamapps" / L"common" / utf8_to_wide(installUtf8);
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
 
@@ -1222,7 +1224,7 @@ bool GameLibrary::parse_app_manifest_acf(const fs::path& acfPath, const fs::path
 
     outEntry = GameEntry{};
     outEntry.id              = "steam_" + std::to_string(appId);
-    outEntry.name            = *nameStr;
+    outEntry.name            = nameUtf8;
     outEntry.steamAppId      = appId;
     outEntry.source          = GameSource::Steam;
     outEntry.installDir      = dir;
@@ -1750,7 +1752,7 @@ std::vector<GameEntry> GameLibrary::scan_all_games(const AppSettings& settings,
                 {"has_steamstub_drm", rec.entry.hasSteamStubDrm},
             });
         }
-        write_text_atomic(cachePath, cj.dump());
+        write_text_atomic(cachePath, cj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     }
 
     if (migrateIds) run_legacy_id_migration(settingsPath_, settings, legacyCandidates, seenIds, idMigrations);

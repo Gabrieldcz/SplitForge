@@ -977,7 +977,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         j["has_steamstub"]  = g.hasSteamStubDrm;
         j["pc_name"]        = rep.pcName;
 
-        const std::string serialized = j.dump(2);
+        const std::string serialized = j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
         bool needWrite = true;
         if (fs::is_regular_file(entryPath, ec)) {
             std::ifstream prevIfs(entryPath, std::ios::binary);
@@ -1089,7 +1089,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
         uj["action"]         = action;
         uj["name"]           = displayName;
         uj["pc_name"]        = rep.pcName;
-        const std::string serialized = uj.dump(2);
+        const std::string serialized = uj.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
         const fs::path p = rep.romsDir / utf8_to_wide(fileName);
         bool needWrite = true;
         if (fs::is_regular_file(p, ec)) {
@@ -1220,7 +1220,7 @@ RetroBatSyncReport RetroBatSync::sync_games_to_drive(const fs::path& retrobatRoo
     marker["art_ver"]      = kRetroBatArtVer;
     marker["games_synced"] = rep.gamesSynced;
     marker["sig_hash"]     = sigHash;
-    write_text_file_atomic(rep.romsDir / L".last_pc_sync.json", marker.dump(2));
+    write_text_file_atomic(rep.romsDir / L".last_pc_sync.json", marker.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
 
     if (notifyEmulationStation && rep.changed) {
         rep.esNotified = notify_emulationstation_reload();

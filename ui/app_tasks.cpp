@@ -51,6 +51,9 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
         }
 
         set_progress("Carregando perfis e biblioteca…", 0.30f);
+        // Uma exceção aqui (arquivo de terceiro corrompido, disco com erro) chamaria std::terminate e fecharia o app
+        // em toda abertura. Com o try, a UI abre com o que deu para carregar e o motivo fica no log.
+        try {
         GameLibrary libLocal;
         if (loadSettingsFromDisk) {
             libLocal.load_settings(settingsPathCopy, payload.settings);
@@ -110,6 +113,11 @@ void SplitForgeApp::start_startup_worker(bool isRescan) {
                 std::to_string(GetTickCount64() - tBootStart) + " ms (capas: " +
                 std::to_string(heroesFound) + " banners, " + std::to_string(logosFound) +
                 " logos, " + std::to_string(iconsFound) + " ícones da Steam).");
+        } catch (const std::exception& e) {
+            Logger::instance().error("App", std::string("Falha ao carregar a biblioteca: ") + e.what());
+        } catch (...) {
+            Logger::instance().error("App", "Falha desconhecida ao carregar a biblioteca.");
+        }
 
         {
             std::lock_guard<std::mutex> lock(asyncMu_);

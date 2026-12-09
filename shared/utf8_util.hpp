@@ -32,6 +32,21 @@ inline std::string wide_to_utf8(std::wstring_view wide) {
     return out;
 }
 
+// Texto vindo de arquivos de terceiros (appmanifest, VDF, INI) nem sempre é UTF-8: ferramentas antigas gravam em
+// Latin-1/Windows-1252. Bytes inválidos fazem o nlohmann::json lançar ao gravar. Aqui o texto inválido é lido como
+// Windows-1252 e reescrito em UTF-8 (UTF-8 válido passa intacto).
+inline std::string ensure_valid_utf8(std::string s) {
+    if (s.empty()) return s;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0) > 0) {
+        return s;
+    }
+    const int n = MultiByteToWideChar(1252, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(1252, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return wide_to_utf8(w);
+}
+
 inline void safe_wcscpy(wchar_t* dst, size_t dstCount, std::wstring_view src) {
     if (!dst || dstCount == 0) return;
     const size_t n = std::min(src.size(), dstCount - 1);

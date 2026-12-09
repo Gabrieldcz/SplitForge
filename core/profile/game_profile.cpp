@@ -309,7 +309,7 @@ bool ProfileManager::save_profile_file(const fs::path& path, const GameProfile& 
             if (outErr) *outErr = "Nao foi possivel gravar o arquivo de perfil.";
             return false;
         }
-        ofs << profile_to_json(profile).dump(2);
+        ofs << profile_to_json(profile).dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
         ofs.flush();
         if (!ofs.good()) {
             ofs.close();
