@@ -53,6 +53,7 @@ struct PhotonServerStats {
     uint64_t refusedDatagrams   = 0;  // Datagramas/conexões recusados (origem pública, limite de peers, sem Connect, eco limitado)
     uint64_t tcpTxBacklogPeak   = 0;  // Maior fila de envio TCP já vista num cliente (bytes)
     uint64_t authTokensCached   = 0;  // Tokens de autenticação guardados agora
+    uint64_t eventCacheBytes    = 0;  // Memória aproximada dos eventos guardados no cache das salas
     std::string bindAddress;          // "127.0.0.1" ou "0.0.0.0"
 };
 

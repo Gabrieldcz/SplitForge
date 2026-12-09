@@ -1984,6 +1984,44 @@ void bug55_confiaveis_fora_de_ordem(const fs::path&) {
     srv.stop();
 }
 
+// Bug 56: o cache de eventos da sala (AddToRoomCache, usado pelo PUN para Instantiate e RPCs "buffered") era limitado
+// só por QUANTIDADE (10 mil eventos), não por tamanho. Eventos grandes guardados em loop (mapa, inventário, textura)
+// enchiam a memória do SplitForge com gigabytes antes de chegar no limite.
+void bug56_cache_eventos_sem_limite_de_memoria(const fs::path&) {
+    sf::photon::PhotonLocalServer srv;
+    sf::photon::PhotonServerConfig pc;
+    pc.nameServerPort   = 49058;
+    pc.masterServerPort = 49055;
+    pc.gameServerPort   = 49056;
+    pc.enableTcp        = false;
+    pc.bindAltUdpPorts  = false;
+    std::string err;
+    if (!srv.start(pc, &err)) {
+        SF_CHECK(false, "bug56: servidor Photon abriu: " + err);
+        return;
+    }
+    PhotonMini c;
+    const int32_t nr = photon_entrar(c, 49056, "76561197960200056", "SALA_B56");
+    SF_CHECK(nr == 1, "bug56: entrou na sala");
+    const std::string grande(50 * 1024, 'g');
+    for (int i = 0; i < 1400; ++i) {  // ~70 MB de eventos guardados no cache
+        sf::photon::OperationRequest ev;
+        ev.opCode      = 253;
+        ev.params[244] = sf::photon::PhotonValue::make_byte(9);
+        ev.params[247] = sf::photon::PhotonValue::make_byte(4);  // AddToRoomCache
+        ev.params[245] = sf::photon::PhotonValue::make_string(grande);
+        c.send_op(2, ev);
+        if (i % 50 == 49) Sleep(5);
+    }
+    Sleep(600);
+    const auto st = srv.get_stats();
+    SF_CHECK(st.eventCacheBytes > 0 && st.eventCacheBytes <= 33u * 1024 * 1024,
+             "bug56: cache de eventos da sala fica limitado em memória (" +
+                 std::to_string(st.eventCacheBytes / (1024 * 1024)) + " MB)");
+    c.close();
+    srv.stop();
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -2044,4 +2082,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug53_dword_hex_vira_zero(tempRoot);
     caca_detail::bug54_ator_inativo_nunca_expira(tempRoot);
     caca_detail::bug55_confiaveis_fora_de_ordem(tempRoot);
+    caca_detail::bug56_cache_eventos_sem_limite_de_memoria(tempRoot);
 }

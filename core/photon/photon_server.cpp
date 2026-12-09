@@ -295,6 +295,7 @@ struct CachedEvent {
     uint8_t  group         = 0;
     bool     isGlobal      = false;
     PhotonValue data;
+    size_t   bytes         = 0;  // tamanho serializado aproximado
 };
 
 struct RoomActor {
@@ -1380,8 +1381,12 @@ struct PhotonLocalServer::Impl {
 
                 // Trata o EventCaching (AddToRoomCache=4, AddToRoomCacheGlobal=5, RemoveFromRoomCache=6, RemoveForActorsLeft=7)
                 if ((cacheOp == 4 || cacheOp == 5) && room.eventCache.size() < kMaxCachedEventsPerRoom) {
+                    EventData medida;
+                    medida.code = evCode;
+                    medida.params[kParamData] = dataVal;
+                    const size_t bytes = serialize_event_data(ProtocolVersion::V18, medida).size();
                     room.eventCache.push_back(CachedEvent{
-                        (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal});
+                        (cacheOp == 5) ? 0 : peer.actorNr, evCode, group, (cacheOp == 5), dataVal, bytes});
                 } else if (cacheOp == 6) {
                     // Remove os eventos em cache correspondentes (filtro por code/sender/data)
                     std::set<int32_t> targetActors;
@@ -2343,6 +2348,14 @@ void PhotonLocalServer::server_loop_body() {
             stats_.refusedDatagrams   = impl_->refusedDatagrams;
             stats_.tcpTxBacklogPeak   = impl_->tcpTxBacklogPeak;
             stats_.authTokensCached   = impl_->tokens.size();
+            {
+                uint64_t cacheBytes = 0;
+                for (const auto& [rk, rp] : impl_->rooms) {
+                    if (!rp) continue;
+                    for (const auto& ce : rp->eventCache) cacheBytes += ce.bytes;
+                }
+                stats_.eventCacheBytes = cacheBytes;
+            }
         }
     }
 }
