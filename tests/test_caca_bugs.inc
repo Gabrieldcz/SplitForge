@@ -1320,6 +1320,38 @@ void bug38_fim_natural_congela_a_interface(const fs::path&) {
     sm.test_set_running(false);
 }
 
+// Bug 39: cada abertura do SplitForge criava um splitforge_<data>.log e cada sessão uma pasta session_<data> (com os
+// logs do hook de cada jogo), e nada era apagado: com o tempo, centenas de arquivos e pastas acumulando no AppData.
+void bug39_logs_acumulam_sem_limite(const fs::path& root) {
+    std::error_code ec;
+    const fs::path dir = root / L"bug39_logs";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    for (int i = 0; i < 40; ++i) {
+        char nome[64];
+        std::snprintf(nome, sizeof(nome), "splitforge_2025%02d%02d_101010.log", 1 + i / 28, 1 + i % 28);
+        std::ofstream(dir / nome) << "x";
+        std::snprintf(nome, sizeof(nome), "session_2025%02d%02d_101010", 1 + i / 28, 1 + i % 28);
+        fs::create_directories(dir / nome / L"P1", ec);
+        std::ofstream(dir / nome / L"P1" / L"hook.log") << "x";
+    }
+    std::ofstream(dir / L"leia-me.txt") << "não é log";
+    const fs::path original = sf::Logger::instance().logs_root();
+    sf::Logger::instance().init(dir);
+    int logs = 0, sessoes = 0;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        const std::wstring n = e.path().filename().wstring();
+        if (n.rfind(L"splitforge_", 0) == 0) ++logs;
+        if (n.rfind(L"session_", 0) == 0) ++sessoes;
+    }
+    SF_CHECK(logs <= 21 && sessoes <= 20, "bug39: logs antigos são apagados (" + std::to_string(logs) + " logs, " +
+                                              std::to_string(sessoes) + " sessões)");
+    SF_CHECK(fs::exists(dir / L"leia-me.txt"), "bug39: só apaga o que é log do SplitForge");
+    SF_CHECK(fs::exists(dir / L"session_20250212_101010"), "bug39: mantém as sessões mais novas");
+    sf::Logger::instance().init(original);
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace caca_detail
 
 void test_caca_bugs(const fs::path& tempRoot) {
@@ -1363,4 +1395,5 @@ void test_caca_bugs(const fs::path& tempRoot) {
     caca_detail::bug36_fragmentos_reenviados_executam_de_novo(tempRoot);
     caca_detail::bug37_guardiao_em_laco_sem_freio(tempRoot);
     caca_detail::bug38_fim_natural_congela_a_interface(tempRoot);
+    caca_detail::bug39_logs_acumulam_sem_limite(tempRoot);
 }
