@@ -3650,6 +3650,7 @@ void test_stress_fuzz_and_edge_cases_suite(const fs::path& tempRoot) {
 #include "test_revisao_dez.inc"
 #include "test_directnet_campo.inc"
 #include "test_caca_bugs.inc"
+#include "test_jogos_antigos.inc"
 int main(int argc, char** argv) {
     sf::Logger::instance().init(fs::temp_directory_path() / L"SplitForgeTestLogs");
 
@@ -3661,6 +3662,16 @@ int main(int argc, char** argv) {
         fs::create_directories(cacaRoot, cec);
         test_caca_bugs(cacaRoot);
         sf::WorkspaceBuilder::safe_remove_tree(cacaRoot);
+        std::cout << "SUMARIO " << g_passed << " ok, " << g_failed << " falhas\n";
+        return (g_failed == 0) ? 0 : 1;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--antigos") {
+        const fs::path antRoot = fs::temp_directory_path() / L"SplitForgeAntigosTests";
+        sf::WorkspaceBuilder::safe_remove_tree(antRoot);
+        std::error_code aec;
+        fs::create_directories(antRoot, aec);
+        test_jogos_antigos(antRoot);
+        sf::WorkspaceBuilder::safe_remove_tree(antRoot);
         std::cout << "SUMARIO " << g_passed << " ok, " << g_failed << " falhas\n";
         return (g_failed == 0) ? 0 : 1;
     }
@@ -3701,6 +3712,7 @@ int main(int argc, char** argv) {
     test_revisao_dez(tempRoot);
     test_directnet_campo();
     test_caca_bugs(tempRoot);
+    test_jogos_antigos(tempRoot);
     sf::WorkspaceBuilder::safe_remove_tree(tempRoot);
 
     std::cout << "\n=== SplitForge Test Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";

@@ -1,0 +1,95 @@
+// Jogos antigos e mais jogos (11/12): suporte a jogos de 32 bits, Direct3D 9 e engines antigas.
+// Incluído por test_main.cpp antes de main(): usa SF_CHECK e g_passed/g_failed.
+
+#include "core/launcher/injector.hpp"
+#include <psapi.h>
+
+namespace antigos_detail {
+
+fs::path pasta_wow64() {
+    wchar_t buf[MAX_PATH]{};
+    const UINT n = GetSystemWow64DirectoryW(buf, MAX_PATH);
+    return (n > 0 && n < MAX_PATH) ? fs::path(buf) : fs::path();
+}
+
+bool modulo32_carregado(HANDLE h, const std::wstring& nomeMinusculo, uint32_t& base) {
+    std::vector<HMODULE> mods(1024);
+    DWORD needed = 0;
+    if (!EnumProcessModulesEx(h, mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &needed,
+                              LIST_MODULES_32BIT)) {
+        return false;
+    }
+    const size_t n = std::min(mods.size(), static_cast<size_t>(needed / sizeof(HMODULE)));
+    wchar_t nome[MAX_PATH]{};
+    for (size_t i = 0; i < n; ++i) {
+        if (GetModuleBaseNameW(h, mods[i], nome, MAX_PATH) > 0 && sf::to_lower_wide(nome) == nomeMinusculo) {
+            base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mods[i]));
+            return true;
+        }
+    }
+    return false;
+}
+
+// Jogos de 32 bits (quase todos os anteriores a ~2012) ficavam sem hook: a DLL de 64 bits não entra num processo
+// de 32 bits, e o injetor pegava o LoadLibraryW do kernel32 de 64 bits. Agora ele lê as exportações direto do
+// arquivo e carrega a DLL pelo LdrLoadDll do ntdll de 32 bits, que já existe no jogo recém-criado e suspenso.
+void injecao_em_processo_32_bits(const fs::path&) {
+    // Tabela de exportação lida do arquivo bate com o GetProcAddress
+    wchar_t sys[MAX_PATH]{};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    uint32_t rva = 0;
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    const bool okK32 = sf::pe_export_rva(fs::path(sys) / L"kernel32.dll", "GetTickCount64", rva);
+    const auto esperado = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(GetProcAddress(k32, "GetTickCount64")) -
+                                                reinterpret_cast<uintptr_t>(k32));
+    SF_CHECK(okK32 && rva == esperado, "antigos: exportação lida do PE de 64 bits bate com o GetProcAddress");
+
+    const fs::path wow = pasta_wow64();
+    if (wow.empty()) {
+        std::cout << "[INFO] antigos: Windows sem WOW64, teste de 32 bits pulado\n";
+        return;
+    }
+    uint32_t rvaLdr = 0;
+    SF_CHECK(sf::pe_export_rva(wow / L"ntdll.dll", "LdrLoadDll", rvaLdr) && rvaLdr != 0,
+             "antigos: exportação lida do PE de 32 bits (ntdll!LdrLoadDll)");
+    uint32_t lixo = 0;
+    SF_CHECK(!sf::pe_export_rva(wow / L"ntdll.dll", "NaoExisteEssaFuncao", lixo), "antigos: exportação inexistente falha");
+
+    SF_CHECK(!sf::is_wow64_target(GetCurrentProcess()), "antigos: o próprio teste (64 bits) não é WOW64");
+
+    // Processo de 32 bits recém-criado e suspenso, como o SplitForge faz com o jogo
+    std::wstring cmd = L"\"" + (wow / L"cmd.exe").wstring() + L"\" /c exit";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
+                        nullptr, &si, &pi)) {
+        SF_CHECK(false, "antigos: criar cmd.exe de 32 bits suspenso");
+        return;
+    }
+    SF_CHECK(sf::is_wow64_target(pi.hProcess), "antigos: cmd.exe do SysWOW64 é reconhecido como 32 bits");
+
+    uint32_t base = 0;
+    std::string err;
+    const bool carregou = sf::load_library_wow64(pi.hProcess, wow / L"msimg32.dll", base, &err);
+    SF_CHECK(carregou && base != 0, "antigos: DLL de 32 bits carregada no processo suspenso (" + err + ")");
+    uint32_t baseVista = 0;
+    SF_CHECK(modulo32_carregado(pi.hProcess, L"msimg32.dll", baseVista) && baseVista == base,
+             "antigos: a DLL aparece na lista de módulos de 32 bits do alvo, na base informada");
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    const fs::path h64 = fs::path(L"C:\\x\\splitforge_hook64.dll");
+    SF_CHECK(sf::hook_dll_for_arch(h64, true) == fs::path(L"C:\\x\\splitforge_hook32.dll"),
+             "antigos: jogo de 32 bits usa a splitforge_hook32.dll ao lado");
+    SF_CHECK(sf::hook_dll_for_arch(h64, false) == h64, "antigos: jogo de 64 bits continua com a de 64");
+}
+
+}  // namespace antigos_detail
+
+void test_jogos_antigos(const fs::path& tempRoot) {
+    std::cout << "\n--- Jogos antigos e mais jogos ---\n";
+    antigos_detail::injecao_em_processo_32_bits(tempRoot);
+}

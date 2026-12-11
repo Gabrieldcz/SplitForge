@@ -51,6 +51,22 @@ bool compute_export_rva(const std::filesystem::path& dllPath, const char* export
 
 }  // namespace
 
+bool pe_export_rva(const std::filesystem::path&, const char*, uint32_t& outRva, std::string* outErr) {
+    outRva = 0;
+    if (outErr) *outErr = "nao implementado";
+    return false;
+}
+
+bool is_wow64_target(HANDLE) { return false; }
+
+bool load_library_wow64(HANDLE, const std::filesystem::path&, uint32_t& outBase, std::string* outErr) {
+    outBase = 0;
+    if (outErr) *outErr = "nao implementado";
+    return false;
+}
+
+std::filesystem::path hook_dll_for_arch(const std::filesystem::path& hook64Path, bool) { return hook64Path; }
+
 bool inject_hook_dll_suspended(HANDLE hProcess,
                                DWORD targetPid,
                                const std::filesystem::path& hookDllPath,
