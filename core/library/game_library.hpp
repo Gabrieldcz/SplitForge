@@ -77,6 +77,8 @@ struct AppSettings {
 PeArch detect_pe_arch(const std::filesystem::path& filePath);
 bool detect_steamstub_drm(const std::filesystem::path& filePath);
 std::string detect_engine_hint(const std::filesystem::path& installDir, const std::filesystem::path& exePath);
+// Nome legível da engine para a tela e o RetroBat ("idtech3" -> "id Tech 3")
+std::string engine_display_name(const std::string& hint);
 std::string find_steam_api_relative(const std::filesystem::path& installDir);
 std::filesystem::path pick_main_executable(const std::filesystem::path& gameDir);
 uint32_t detect_steam_appid_from_folder(const std::filesystem::path& installDir,

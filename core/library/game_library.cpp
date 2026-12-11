@@ -858,6 +858,15 @@ std::string detect_engine_hint(const fs::path& installDir, const fs::path& exePa
     return "generic";
 }
 
+std::string engine_display_name(const std::string& hint) {
+    if (hint == "unity")   return "Unity";
+    if (hint == "unreal")  return "Unreal Engine";
+    if (hint == "source")  return "Source";
+    if (hint == "source2") return "Source 2";
+    if (hint == "godot")   return "Godot";
+    return "PC Windows";
+}
+
 std::string find_steam_api_relative(const fs::path& installDir) {
     std::error_code ec;
     if (!fs::exists(installDir, ec)) return {};

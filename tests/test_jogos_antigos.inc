@@ -258,6 +258,110 @@ void direct3d_tela_cheia_prova_ao_vivo(const fs::path& root) {
     SF_CHECK(blocks >= 1, "antigos: telemetria conta as telas cheias evitadas (" + std::to_string(blocks) + ")");
 }
 
+// Mais engines reconhecidas pela pasta do jogo, cada uma com os argumentos de janela certos já no lançamento:
+// Unity antigo (até 2017 não havia UnityPlayer.dll), Unreal 3, GoldSrc (Half-Life 1/CS 1.6), id Tech 3 (Quake 3,
+// Call of Duty 1/2/4, Jedi Academy), NW.js (RPG Maker MV/MZ: sem pasta de perfil própria a 2ª cópia só focava a 1ª),
+// GameMaker, XNA/FNA/MonoGame, Ren'Py e CryEngine.
+void mais_engines_detectadas(const fs::path& root) {
+    auto jogo = [&](const wchar_t* nome) {
+        const fs::path d = root / L"engines" / nome;
+        fs::create_directories(d);
+        return d;
+    };
+    auto arquivo = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << "x";
+    };
+    auto prof = [](const fs::path& dir, const fs::path& exe) {
+        sf::GameEntry g;
+        g.id             = "eng";
+        g.name           = "Eng";
+        g.installDir     = dir;
+        g.executablePath = exe;
+        g.engineHint     = sf::detect_engine_hint(dir, exe);
+        return sf::ProfileManager::make_default_profile_for_game(g);
+    };
+    auto tem = [](const sf::GameProfile& p, const std::string& trecho) {
+        for (const auto& a : p.launchArgs) {
+            if (a.find(trecho) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    // Unity 5 (2015): tudo no .exe, sem UnityPlayer.dll
+    const fs::path u = jogo(L"Unity5");
+    write_minimal_pe_exe(u / L"Coop.exe", false);
+    fs::create_directories(u / L"Coop_Data" / L"Managed");
+    arquivo(u / L"Coop_Data" / L"mainData");
+    SF_CHECK(sf::detect_engine_hint(u, u / L"Coop.exe") == "unity", "antigos: Unity antigo (sem UnityPlayer.dll) é Unity");
+    SF_CHECK(tem(prof(u, u / L"Coop.exe"), "-popupwindow"), "antigos: Unity antigo abre em janela sem borda");
+
+    // Unreal 3: Binaries\Win32\Jogo.exe com a pasta Engine na raiz
+    const fs::path ue3 = jogo(L"UE3Game");
+    fs::create_directories(ue3 / L"Engine" / L"Config");
+    write_minimal_pe_exe(ue3 / L"Binaries" / L"Win32" / L"UDK.exe", false);
+    SF_CHECK(sf::detect_engine_hint(ue3, ue3 / L"Binaries" / L"Win32" / L"UDK.exe") == "unreal", "antigos: Unreal 3 é Unreal");
+    const fs::path naoUe = jogo(L"NaoUnreal");
+    write_minimal_pe_exe(naoUe / L"Binaries" / L"Win64" / L"Jogo.exe", true);
+    SF_CHECK(sf::detect_engine_hint(naoUe, naoUe / L"Binaries" / L"Win64" / L"Jogo.exe") == "generic",
+             "antigos: pasta Binaries sem Engine na raiz não vira Unreal");
+
+    // GoldSrc
+    const fs::path gs = jogo(L"HalfLife");
+    write_minimal_pe_exe(gs / L"hl.exe", false);
+    arquivo(gs / L"hw.dll");
+    fs::create_directories(gs / L"valve");
+    SF_CHECK(sf::detect_engine_hint(gs, gs / L"hl.exe") == "goldsrc", "antigos: Half-Life 1 / CS 1.6 é GoldSrc");
+    const auto pgs = prof(gs, gs / L"hl.exe");
+    SF_CHECK(tem(pgs, "-windowed") && tem(pgs, "{WIDTH}") && tem(pgs, "{CLIENT_PORT}"), "antigos: GoldSrc em janela e porta própria");
+
+    // id Tech 3 (Call of Duty 2: main\iw_00.iwd)
+    const fs::path cod = jogo(L"CoD2");
+    write_minimal_pe_exe(cod / L"CoD2MP_s.exe", false);
+    arquivo(cod / L"main" / L"iw_00.iwd");
+    SF_CHECK(sf::detect_engine_hint(cod, cod / L"CoD2MP_s.exe") == "idtech3", "antigos: Call of Duty 2 é id Tech 3");
+    const fs::path q3 = jogo(L"Quake3");
+    write_minimal_pe_exe(q3 / L"quake3.exe", false);
+    arquivo(q3 / L"baseq3" / L"pak0.pk3");
+    SF_CHECK(sf::detect_engine_hint(q3, q3 / L"quake3.exe") == "idtech3", "antigos: Quake 3 é id Tech 3");
+    const auto pq3 = prof(q3, q3 / L"quake3.exe");
+    SF_CHECK(tem(pq3, "r_fullscreen") && tem(pq3, "r_customwidth") && tem(pq3, "{WIDTH}") && tem(pq3, "{HEIGHT}"),
+             "antigos: id Tech 3 em janela no tamanho do jogador");
+
+    // NW.js (RPG Maker MV/MZ)
+    const fs::path nw = jogo(L"RpgMakerMZ");
+    write_minimal_pe_exe(nw / L"Game.exe", true);
+    arquivo(nw / L"package.json");
+    arquivo(nw / L"nw.dll");
+    SF_CHECK(sf::detect_engine_hint(nw, nw / L"Game.exe") == "nwjs", "antigos: RPG Maker MV/MZ é NW.js");
+    const auto pnw = prof(nw, nw / L"Game.exe");
+    SF_CHECK(tem(pnw, "--user-data-dir=") && tem(pnw, "{PLAYER_NUM}"),
+             "antigos: NW.js ganha pasta de perfil por jogador (senão a 2ª cópia só foca a 1ª)");
+
+    // Só identificação (sem argumentos próprios): GameMaker, XNA/FNA/MonoGame, Ren'Py, CryEngine
+    const fs::path gm = jogo(L"GameMaker");
+    write_minimal_pe_exe(gm / L"Jogo.exe", false);
+    arquivo(gm / L"data.win");
+    SF_CHECK(sf::detect_engine_hint(gm, gm / L"Jogo.exe") == "gamemaker", "antigos: GameMaker reconhecido (data.win)");
+    const fs::path xna = jogo(L"Xna");
+    write_minimal_pe_exe(xna / L"Jogo.exe", false);
+    arquivo(xna / L"FNA.dll");
+    SF_CHECK(sf::detect_engine_hint(xna, xna / L"Jogo.exe") == "xna", "antigos: XNA/FNA/MonoGame reconhecido");
+    const fs::path rp = jogo(L"RenPy");
+    write_minimal_pe_exe(rp / L"Jogo.exe", true);
+    fs::create_directories(rp / L"renpy");
+    fs::create_directories(rp / L"game");
+    SF_CHECK(sf::detect_engine_hint(rp, rp / L"Jogo.exe") == "renpy", "antigos: Ren'Py reconhecido");
+    const fs::path cry = jogo(L"Cry");
+    write_minimal_pe_exe(cry / L"Bin64" / L"Crysis.exe", true);
+    arquivo(cry / L"Bin64" / L"CrySystem.dll");
+    SF_CHECK(sf::detect_engine_hint(cry, cry / L"Bin64" / L"Crysis.exe") == "cryengine", "antigos: CryEngine reconhecido");
+
+    SF_CHECK(sf::engine_display_name("idtech3") == "id Tech 3" && sf::engine_display_name("nwjs") == "NW.js (RPG Maker)" &&
+                 sf::engine_display_name("unity") == "Unity" && sf::engine_display_name("generic") == "PC Windows",
+             "antigos: nomes de engine legíveis para a tela e o RetroBat");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -267,4 +371,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::nomes_de_api_existem_em_32_bits(tempRoot);
     antigos_detail::direct3d9_tela_cheia_vira_janela(tempRoot);
     antigos_detail::direct3d_tela_cheia_prova_ao_vivo(tempRoot);
+    antigos_detail::mais_engines_detectadas(tempRoot);
 }
