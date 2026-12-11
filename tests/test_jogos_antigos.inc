@@ -5,6 +5,7 @@
 #include <psapi.h>
 #include "core/launcher/preflight.hpp"
 #include "hook/hook_logic.hpp"
+#include <d3d9.h>
 
 namespace antigos_detail {
 
@@ -148,6 +149,47 @@ void nomes_de_api_existem_em_32_bits(const fs::path&) {
     }
 }
 
+// Jogos Direct3D 9 e 8 (Half-Life 2 a GTA San Andreas, a maioria até ~2012) pedem tela cheia exclusiva: a tela
+// pisca, a resolução do monitor muda e só uma cópia do jogo aparece. O hook troca o pedido por janela.
+struct PresentParams8 {  // mesmo formato do D3DPRESENT_PARAMETERS do d3d8.h (não dá para incluir d3d8.h junto do d3d9.h)
+    UINT BackBufferWidth, BackBufferHeight;
+    DWORD BackBufferFormat;
+    UINT BackBufferCount;
+    DWORD MultiSampleType, SwapEffect;
+    HWND hDeviceWindow;
+    BOOL Windowed, EnableAutoDepthStencil;
+    DWORD AutoDepthStencilFormat, Flags;
+    UINT FullScreen_RefreshRateInHz, FullScreen_PresentationInterval;
+};
+
+void direct3d9_tela_cheia_vira_janela(const fs::path&) {
+    namespace hl = sf::hook::logic;
+    D3DPRESENT_PARAMETERS pp{};
+    pp.BackBufferWidth            = 1920;
+    pp.BackBufferHeight           = 1080;
+    pp.Windowed                   = FALSE;
+    pp.FullScreen_RefreshRateInHz = 144;
+    pp.PresentationInterval       = D3DPRESENT_INTERVAL_TWO;  // só vale em tela cheia
+    SF_CHECK(hl::force_windowed_present_params(pp), "antigos: D3D9 em tela cheia é alterado");
+    SF_CHECK(pp.Windowed == TRUE && pp.FullScreen_RefreshRateInHz == 0, "antigos: D3D9 vira janela sem taxa de tela cheia");
+    SF_CHECK(pp.PresentationInterval == D3DPRESENT_INTERVAL_ONE, "antigos: D3D9 em janela usa um intervalo válido (ONE)");
+    SF_CHECK(pp.BackBufferWidth == 1920 && pp.BackBufferHeight == 1080, "antigos: D3D9 mantém a resolução que o jogo pediu");
+    D3DPRESENT_PARAMETERS imediato = pp;
+    imediato.Windowed             = FALSE;
+    imediato.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    hl::force_windowed_present_params(imediato);
+    SF_CHECK(imediato.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE, "antigos: D3D9 sem vsync continua sem vsync");
+    SF_CHECK(!hl::force_windowed_present_params(pp), "antigos: D3D9 já em janela não é mexido");
+
+    PresentParams8 p8{};
+    p8.Windowed                        = FALSE;
+    p8.FullScreen_RefreshRateInHz      = 60;
+    p8.FullScreen_PresentationInterval = 1;
+    SF_CHECK(hl::force_windowed_present_params(p8) && p8.Windowed && p8.FullScreen_RefreshRateInHz == 0 &&
+                 p8.FullScreen_PresentationInterval == 0,
+             "antigos: D3D8 vira janela (intervalo de tela cheia volta ao padrão, exigido em janela)");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -155,4 +197,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::injecao_em_processo_32_bits(tempRoot);
     antigos_detail::jogo_32_bits_aceito_com_hook32(tempRoot);
     antigos_detail::nomes_de_api_existem_em_32_bits(tempRoot);
+    antigos_detail::direct3d9_tela_cheia_vira_janela(tempRoot);
 }

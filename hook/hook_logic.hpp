@@ -567,4 +567,12 @@ constexpr const char* window_long_export(bool is64, bool setter, bool ansi) {
 }
 constexpr bool kHookIs64 = sizeof(void*) == 8;
 
+// Direct3D 9/8 (jogos de ~2000 a ~2012): parâmetros de apresentação pedindo tela cheia exclusiva viram janela.
+// Serve para D3DPRESENT_PARAMETERS do d3d9 e do d3d8. Devolve true se mudou algo.
+template <typename PresentParams>
+bool force_windowed_present_params(PresentParams& pp) {
+    (void)pp;
+    return false;
+}
+
 }  // namespace sf::hook::logic
