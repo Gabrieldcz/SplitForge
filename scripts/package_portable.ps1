@@ -35,6 +35,14 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Copy-Item -Force (Join-Path $BuildDir 'SplitForge.exe')        (Join-Path $OutDir 'SplitForge.exe')
 Copy-Item -Force (Join-Path $BuildDir 'splitforge_hook64.dll') (Join-Path $OutDir 'splitforge_hook64.dll')
+# DLL de hook de 32 bits (jogos antigos x86): só existe quando o build achou um GCC i686
+$hook32 = Join-Path $BuildDir 'splitforge_hook32.dll'
+if (Test-Path $hook32) {
+    Copy-Item -Force $hook32 (Join-Path $OutDir 'splitforge_hook32.dll')
+    Write-Host "  + splitforge_hook32.dll (jogos de 32 bits)"
+} else {
+    Write-Warning "splitforge_hook32.dll ausente: jogos de 32 bits ficam sem isolamento neste pacote"
+}
 Copy-Item -Recurse -Force (Join-Path $BuildDir 'runtime')      (Join-Path $OutDir 'runtime')
 Copy-Item -Recurse -Force (Join-Path $BuildDir 'profiles')     (Join-Path $OutDir 'profiles')
 Copy-Item -Recurse -Force (Join-Path $BuildDir 'assets')       (Join-Path $OutDir 'assets')

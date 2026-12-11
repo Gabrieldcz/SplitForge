@@ -10,6 +10,27 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 include(FetchContent)
 
+# Build só da DLL de hook de 32 bits (jogos antigos x86). O build principal chama este mesmo CMakeLists com um
+# GCC i686 quando encontra um (veja SF_I686_GXX no fim do arquivo).
+option(SF_HOOK32_ONLY "Compila só a splitforge_hook32.dll" OFF)
+
+# Fontes da DLL de hook (as mesmas nas duas arquiteturas)
+set(SF_HOOK_SOURCES
+    hook/dllmain.cpp
+    hook/crash_handler.cpp
+    hook/hooks_xinput.cpp
+    hook/hooks_focus.cpp
+    hook/hooks_paths.cpp
+    hook/hooks_audio.cpp
+    hook/hooks_steam_coldclient.cpp
+    hook/hooks_photon_dns.cpp
+    hook/hooks_mutex.cpp
+    hook/hooks_dxgi.cpp
+    hook/hooks_lan_socket.cpp
+    hook/hooks_identity.cpp
+)
+
+if(NOT SF_HOOK32_ONLY)
 # 1. nlohmann/json v3.12.0
 FetchContent_Declare(
     nlohmann_json
@@ -20,6 +41,7 @@ FetchContent_Declare(
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_Install OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(nlohmann_json)
+endif()
 
 # 2. MinHook v1.3.4 (compila os 4 fontes C diretamente para uma ligação estática limpa no MinGW e no MSVC)
 FetchContent_Declare(
@@ -33,14 +55,22 @@ if(NOT minhook_src_POPULATED)
     FetchContent_MakeAvailable(minhook_src)
 endif()
 
+# Desmontador de instruções do MinHook: hde32 para a DLL de 32 bits, hde64 para o resto
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(SF_MINHOOK_HDE ${minhook_src_SOURCE_DIR}/src/hde/hde32.c)
+else()
+    set(SF_MINHOOK_HDE ${minhook_src_SOURCE_DIR}/src/hde/hde64.c)
+endif()
 add_library(splitforge_minhook STATIC
     ${minhook_src_SOURCE_DIR}/src/buffer.c
     ${minhook_src_SOURCE_DIR}/src/hook.c
     ${minhook_src_SOURCE_DIR}/src/trampoline.c
-    ${minhook_src_SOURCE_DIR}/src/hde/hde64.c
+    ${SF_MINHOOK_HDE}
 )
 target_include_directories(splitforge_minhook PUBLIC ${minhook_src_SOURCE_DIR}/include)
 target_compile_definitions(splitforge_minhook PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+if(NOT SF_HOOK32_ONLY)
 
 # 3. Dear ImGui v1.91.9b (backends Win32 + D3D11)
 FetchContent_Declare(
@@ -64,6 +94,7 @@ target_include_directories(splitforge_imgui PUBLIC
     ${imgui_src_SOURCE_DIR}/backends
 )
 target_compile_definitions(splitforge_imgui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+endif()
 
 # Definições de compilação comuns do Windows e flags de runtime estático para builds MinGW independentes
 set(SF_COMMON_DEFS
@@ -91,6 +122,46 @@ target_include_directories(splitforge_shared INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shared
 )
+
+# DLL de hook injetada no jogo (splitforge_hook64.dll ou splitforge_hook32.dll)
+function(sf_add_hook_dll target)
+    add_library(${target} SHARED ${SF_HOOK_SOURCES})
+    set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${target}")
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/hook
+    )
+    target_compile_definitions(${target} PRIVATE ${SF_COMMON_DEFS})
+    target_link_libraries(${target} PRIVATE
+        splitforge_shared
+        splitforge_minhook
+        user32
+        kernel32
+        advapi32
+        shell32
+        ole32
+        uuid
+        dbghelp
+        psapi
+    )
+    if(MINGW)
+        target_link_options(${target} PRIVATE ${SF_COMMON_LINK_OPTIONS})
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            # Exporta SplitForge_InitHooks sem a decoração @4 do stdcall
+            target_link_options(${target} PRIVATE -Wl,--kill-at)
+        endif()
+    endif()
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+    endif()
+endfunction()
+
+if(SF_HOOK32_ONLY)
+    sf_add_hook_dll(splitforge_hook32)
+    return()
+endif()
 
 # Biblioteca estática do núcleo
 add_library(splitforge_core STATIC
@@ -148,49 +219,7 @@ else()
 endif()
 
 # DLL nativa de hook injetada (x64)
-add_library(splitforge_hook64 SHARED
-    hook/dllmain.cpp
-    hook/crash_handler.cpp
-    hook/hooks_xinput.cpp
-    hook/hooks_focus.cpp
-    hook/hooks_paths.cpp
-    hook/hooks_audio.cpp
-    hook/hooks_steam_coldclient.cpp
-    hook/hooks_photon_dns.cpp
-    hook/hooks_mutex.cpp
-    hook/hooks_dxgi.cpp
-    hook/hooks_lan_socket.cpp
-    hook/hooks_identity.cpp
-)
-set_target_properties(splitforge_hook64 PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "splitforge_hook64"
-)
-target_include_directories(splitforge_hook64 PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/hook
-)
-target_compile_definitions(splitforge_hook64 PRIVATE ${SF_COMMON_DEFS})
-target_link_libraries(splitforge_hook64 PRIVATE
-    splitforge_shared
-    splitforge_minhook
-    user32
-    kernel32
-    advapi32
-    shell32
-    ole32
-    uuid
-    dbghelp
-    psapi
-)
-if(MINGW)
-    target_link_options(splitforge_hook64 PRIVATE ${SF_COMMON_LINK_OPTIONS})
-endif()
-if(MSVC)
-    target_compile_options(splitforge_hook64 PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(splitforge_hook64 PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-endif()
+sf_add_hook_dll(splitforge_hook64)
 
 # Aplicativo desktop principal (Win32 + D3D11 + Dear ImGui + ícone embutido como recurso)
 add_executable(SplitForge WIN32
@@ -283,3 +312,33 @@ if(MINGW)
     target_link_options(splitforge_tests PRIVATE ${SF_COMMON_LINK_OPTIONS})
 endif()
 add_dependencies(splitforge_tests SplitForge splitforge_hook64 splitforge_dummy_target)
+
+# DLL de hook de 32 bits para jogos antigos (x86): compilada por um GCC i686 separado, se houver um.
+# Sem ele, o SplitForge funciona igual, só não isola jogos de 32 bits (o pré-teste avisa).
+find_program(SF_I686_GXX
+    NAMES i686-w64-mingw32-g++ i686-w64-mingw32-g++.exe
+    PATHS C:/Tools/winlibs32/mingw32/bin C:/msys64/mingw32/bin C:/mingw32/bin
+)
+if(SF_I686_GXX)
+    get_filename_component(SF_I686_BIN "${SF_I686_GXX}" DIRECTORY)
+    find_program(SF_I686_GCC NAMES i686-w64-mingw32-gcc i686-w64-mingw32-gcc.exe HINTS "${SF_I686_BIN}" NO_DEFAULT_PATH)
+    include(ExternalProject)
+    ExternalProject_Add(splitforge_hook32_build
+        SOURCE_DIR       ${CMAKE_CURRENT_SOURCE_DIR}
+        BINARY_DIR       ${CMAKE_BINARY_DIR}/hook32
+        CMAKE_GENERATOR  ${CMAKE_GENERATOR}
+        CMAKE_ARGS
+            -DSF_HOOK32_ONLY=ON
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_C_COMPILER=${SF_I686_GCC}
+            -DCMAKE_CXX_COMPILER=${SF_I686_GXX}
+            -DFETCHCONTENT_SOURCE_DIR_MINHOOK_SRC=${minhook_src_SOURCE_DIR}
+        BUILD_ALWAYS     ON
+        INSTALL_COMMAND  ${CMAKE_COMMAND} -E copy_if_different
+                         ${CMAKE_BINARY_DIR}/hook32/splitforge_hook32.dll ${CMAKE_BINARY_DIR}/splitforge_hook32.dll
+    )
+    add_dependencies(SplitForge splitforge_hook32_build)
+    message(STATUS "SplitForge: splitforge_hook32.dll (jogos de 32 bits) com ${SF_I686_GXX}")
+else()
+    message(STATUS "SplitForge: sem GCC i686 (SF_I686_GXX); a splitforge_hook32.dll de jogos de 32 bits nao sera compilada")
+endif()
