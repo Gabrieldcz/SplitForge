@@ -795,8 +795,75 @@ PeArch detect_pe_arch(const fs::path& filePath) {
     return PeArch::Unknown;
 }
 
-std::vector<std::string> pe_imported_dlls(const fs::path&) {
-    return {};
+std::vector<std::string> pe_imported_dlls(const fs::path& filePath) {
+    std::vector<std::string> out;
+    std::ifstream f(filePath, std::ios::binary);
+    if (!f) return out;
+    // Lê só o necessário por deslocamento: alguns jogos têm .exe de vários GB com dados embutidos
+    auto read_at = [&](uint64_t off, void* dst, size_t n) {
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(off), std::ios::beg);
+        f.read(static_cast<char*>(dst), static_cast<std::streamsize>(n));
+        return static_cast<size_t>(f.gcount()) == n;
+    };
+    IMAGE_DOS_HEADER dos{};
+    if (!read_at(0, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+        dos.e_lfanew > 16 * 1024 * 1024) {
+        return out;
+    }
+    const uint64_t nt = static_cast<uint64_t>(dos.e_lfanew);
+    uint32_t sig = 0;
+    IMAGE_FILE_HEADER hdr{};
+    uint16_t magic = 0;
+    if (!read_at(nt, &sig, 4) || sig != IMAGE_NT_SIGNATURE || !read_at(nt + 4, &hdr, sizeof(hdr)) ||
+        !read_at(nt + 24, &magic, 2)) {
+        return out;
+    }
+    const uint64_t dataDirs = nt + 24 + (magic == 0x20B ? 112 : 96);
+    if (magic != 0x10B && magic != 0x20B) return out;
+    std::vector<IMAGE_SECTION_HEADER> secs(std::min<uint16_t>(hdr.NumberOfSections, 96));
+    if (secs.empty() || !read_at(nt + 24 + hdr.SizeOfOptionalHeader, secs.data(), secs.size() * sizeof(IMAGE_SECTION_HEADER))) {
+        return out;
+    }
+    auto rva_to_off = [&](uint32_t rva, uint64_t& off) {
+        for (const auto& s : secs) {
+            const uint32_t span = std::max(s.Misc.VirtualSize, s.SizeOfRawData);
+            if (rva >= s.VirtualAddress && rva - s.VirtualAddress < span && rva - s.VirtualAddress < s.SizeOfRawData) {
+                off = static_cast<uint64_t>(s.PointerToRawData) + (rva - s.VirtualAddress);
+                return true;
+            }
+        }
+        return false;
+    };
+    auto read_name = [&](uint32_t rva) {
+        uint64_t off = 0;
+        char buf[260]{};
+        if (!rva_to_off(rva, off)) return std::string();
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(off), std::ios::beg);
+        f.read(buf, sizeof(buf) - 1);
+        std::string n(buf, strnlen(buf, sizeof(buf) - 1));
+        return to_lower_ascii(n);
+    };
+    // Diretório 1 = importações (descritores de 20 bytes); 13 = importações atrasadas (descritores de 32 bytes)
+    const struct { int dir; uint32_t descSize; uint32_t nameField; } kinds[] = {{1, 20, 12}, {13, 32, 4}};
+    for (const auto& k : kinds) {
+        uint32_t dirRva = 0;
+        uint64_t off = 0;
+        if (!read_at(dataDirs + static_cast<uint64_t>(k.dir) * 8, &dirRva, 4) || dirRva == 0 || !rva_to_off(dirRva, off)) {
+            continue;
+        }
+        for (int i = 0; i < 512; ++i) {
+            uint8_t desc[32]{};
+            if (!read_at(off + static_cast<uint64_t>(i) * k.descSize, desc, k.descSize)) break;
+            uint32_t nameRva = 0;
+            std::memcpy(&nameRva, desc + k.nameField, 4);
+            if (nameRva == 0) break;  // descritor final, todo zerado
+            std::string n = read_name(nameRva);
+            if (!n.empty() && std::find(out.begin(), out.end(), n) == out.end()) out.push_back(std::move(n));
+        }
+    }
+    return out;
 }
 
 bool detect_steamstub_drm(const fs::path& filePath) {

@@ -506,6 +506,16 @@ void directdraw_avisado_no_pre_teste(const fs::path& root) {
     SF_CHECK(imps.size() == 3 && imps[1] == "ddraw.dll" && imps[2] == "dinput.dll",
              "antigos: importações do .exe lidas em minúsculas (" + std::to_string(imps.size()) + ")");
     SF_CHECK(sf::pe_imported_dlls(root / L"nao_existe.exe").empty(), "antigos: arquivo ausente não tem importações");
+    // Executáveis reais do Windows (64 e 32 bits): o cmd.exe importa o ntdll diretamente
+    wchar_t sys[MAX_PATH]{};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    for (const fs::path& real : {fs::path(sys) / L"cmd.exe", pasta_wow64() / L"cmd.exe"}) {
+        if (real.parent_path().empty()) continue;
+        const auto ri = sf::pe_imported_dlls(real);
+        SF_CHECK(std::find(ri.begin(), ri.end(), "ntdll.dll") != ri.end(),
+                 "antigos: importações de um .exe real do Windows (" + sf::wide_to_utf8(real.wstring()) + ", " +
+                     std::to_string(ri.size()) + " DLLs)");
+    }
 
     sf::GameEntry g;
     g.id             = "ddraw";

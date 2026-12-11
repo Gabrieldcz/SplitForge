@@ -335,6 +335,19 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         }
     }
 
+    // 1b. Jogo DirectDraw: só desenha em tela cheia exclusiva, então as cópias brigam pelo monitor. Um hook não
+    // resolve sem quebrar a imagem; um conversor de DirectDraw para janela (ddraw.dll na pasta do jogo) resolve.
+    if (!game.executablePath.empty()) {
+        const auto imps = pe_imported_dlls(game.executablePath);
+        const bool usesDDraw = std::find(imps.begin(), imps.end(), "ddraw.dll") != imps.end();
+        if (usesDDraw && !fs::exists(game.executablePath.parent_path() / L"ddraw.dll", ec)) {
+            rep.items.push_back({CheckSeverity::Warning, "Jogo DirectDraw (tela cheia antiga)",
+                "Este jogo desenha pelo DirectDraw, que so funciona em tela cheia exclusiva: as telas dos jogadores vao "
+                "disputar o monitor. Coloque um conversor de DirectDraw para janela (por exemplo o cnc-ddraw, gratuito) "
+                "na pasta do jogo, ao lado do .exe, e inicie de novo."});
+        }
+    }
+
     // 2. Disponibilidade da DLL de hook
     if (!fs::exists(hookDllPath, ec)) {
         rep.items.push_back({CheckSeverity::Blocker, "Hook DLL", "Missing splitforge_hook64.dll next to SplitForge.exe."});
