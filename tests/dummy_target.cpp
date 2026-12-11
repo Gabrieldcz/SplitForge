@@ -698,7 +698,54 @@ int run_d3d_fullscreen_proof(const std::wstring& outFile) {
     return 0;
 }
 
+// Prova do filtro de DirectInput em jogo antigo: cria primeiro um DirectInput8 Unicode (como o overlay da Steam faz),
+// depois um ANSI (como um jogo antigo) e um DirectInput 7 ANSI (dinput.dll), e enumera os dispositivos em cada um.
+int run_dinput_proof(const std::wstring& outFile) {
+    std::ofstream out(std::filesystem::path(outFile), std::ios::binary | std::ios::trunc);
+    static const GUID kIID_DI8W = {0xBF798031, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+    static const GUID kIID_DI8A = {0xBF798030, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+    using EnumCb   = BOOL(CALLBACK*)(const void*, LPVOID);
+    using EnumFn   = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, EnumCb, LPVOID, DWORD);
+    using RelFn    = ULONG(STDMETHODCALLTYPE*)(void*);
+    auto count_cb = [](const void*, LPVOID ref) -> BOOL {
+        ++*static_cast<int*>(ref);
+        return TRUE;
+    };
+    auto enum_all = [&](void* di, DWORD devType = 0, DWORD flags = 0) {
+        int n = 0;
+        void** vt = *reinterpret_cast<void***>(di);
+        reinterpret_cast<EnumFn>(vt[4])(di, devType, count_cb, &n, flags);
+        return n;
+    };
+    HINSTANCE self = GetModuleHandleW(nullptr);
+    if (HMODULE m8 = LoadLibraryW(L"dinput8.dll")) {
+        using Create8 = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+        auto create = reinterpret_cast<Create8>(reinterpret_cast<void*>(GetProcAddress(m8, "DirectInput8Create")));
+        void* w = nullptr;
+        void* a = nullptr;
+        if (create && SUCCEEDED(create(self, 0x0800, kIID_DI8W, &w, nullptr)) && w) out << "DI8W_ENUM=" << enum_all(w) << "\n";
+        if (create && SUCCEEDED(create(self, 0x0800, kIID_DI8A, &a, nullptr)) && a) out << "DI8A_ENUM=" << enum_all(a) << "\n";
+        if (a) reinterpret_cast<RelFn>((*reinterpret_cast<void***>(a))[2])(a);
+        if (w) reinterpret_cast<RelFn>((*reinterpret_cast<void***>(w))[2])(w);
+    }
+    if (HMODULE m7 = LoadLibraryW(L"dinput.dll")) {
+        using Create7A = HRESULT(WINAPI*)(HINSTANCE, DWORD, void**, LPUNKNOWN);
+        auto create = reinterpret_cast<Create7A>(reinterpret_cast<void*>(GetProcAddress(m7, "DirectInputCreateA")));
+        void* d7 = nullptr;
+        if (create && SUCCEEDED(create(self, 0x0700, &d7, nullptr)) && d7) {
+            // Só joysticks (DIDEVTYPE_JOYSTICK), como os jogos dessa época: enumerar tudo pelo dinput.dll de 64 bits
+            // corrompe o heap dentro do próprio Windows 11, mesmo sem o SplitForge
+            out << "DI7A_ENUM=" << enum_all(d7, 4u, 0u) << "\n";
+            reinterpret_cast<RelFn>((*reinterpret_cast<void***>(d7))[2])(d7);
+        }
+    }
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc >= 3 && wcscmp(argv[1], L"--dinput-proof") == 0) {
+        return run_dinput_proof(argv[2]);
+    }
     if (argc >= 3 && wcscmp(argv[1], L"--d3d-fullscreen-proof") == 0) {
         return run_d3d_fullscreen_proof(argv[2]);
     }

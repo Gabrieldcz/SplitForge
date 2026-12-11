@@ -6,6 +6,8 @@
 #include "core/launcher/preflight.hpp"
 #include "hook/hook_logic.hpp"
 #include <d3d9.h>
+#include <iterator>
+#include <map>
 
 namespace antigos_detail {
 
@@ -362,6 +364,96 @@ void mais_engines_detectadas(const fs::path& root) {
              "antigos: nomes de engine legíveis para a tela e o RetroBat");
 }
 
+// Roda o alvo de teste com o hook injetado (flags dadas) e devolve o resultado (chave=valor) e o texto do log do hook
+struct ProvaHook {
+    std::map<std::string, std::string> kv;
+    std::string log;
+    bool injetou = false;
+};
+ProvaHook rodar_prova_com_hook(const fs::path& dir, const std::wstring& modo, uint32_t flags, int32_t slot) {
+    ProvaHook r;
+    wchar_t selfBuf[MAX_PATH * 2]{};
+    GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
+    const fs::path binDir   = fs::path(selfBuf).parent_path();
+    const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
+    const fs::path outFile  = dir / L"result.txt";
+    const fs::path logDir   = dir / L"logs";
+    fs::create_directories(logDir);
+    std::wstring cmd = L"\"" + dummyExe.wstring() + L"\" " + modo + L" \"" + outFile.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(dummyExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                        nullptr, dir.c_str(), &si, &pi)) {
+        return r;
+    }
+    HANDLE hShm = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(sf::HookConfig),
+                                     sf::make_shared_mem_name(pi.dwProcessId).c_str());
+    auto* cfg = hShm ? reinterpret_cast<sf::HookConfig*>(MapViewOfFile(hShm, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(sf::HookConfig)))
+                     : nullptr;
+    if (cfg) {
+        std::memset(static_cast<void*>(cfg), 0, sizeof(sf::HookConfig));
+        cfg->magic              = sf::kIpcMagic;
+        cfg->version            = sf::kIpcVersion;
+        cfg->structSize         = sizeof(sf::HookConfig);
+        cfg->flags              = flags;
+        cfg->hostPid            = GetCurrentProcessId();
+        cfg->targetPid          = pi.dwProcessId;
+        cfg->playerCount        = 2;
+        cfg->playerIndex        = 1;
+        cfg->assignedXInputSlot = slot;
+        cfg->targetRect         = {0, 0, 640, 480};
+        sf::safe_wcscpy(cfg->instanceName, 64, L"Prova");
+        sf::safe_wcscpy(cfg->logDir, sf::kMaxPathBuf, logDir.wstring());
+        std::string err;
+        r.injetou = sf::inject_hook_dll_suspended(pi.hProcess, pi.dwProcessId, binDir / L"splitforge_hook64.dll", cfg, &err);
+        ResumeThread(pi.hThread);
+        if (WaitForSingleObject(pi.hProcess, 15000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+        UnmapViewOfFile(cfg);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    if (hShm) CloseHandle(hShm);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    std::ifstream ifs(outFile);
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const auto eq = line.find('=');
+        if (eq != std::string::npos) r.kv[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(logDir, ec)) {
+        std::ifstream lf(e.path(), std::ios::binary);
+        r.log += std::string((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+    }
+    return r;
+}
+
+// Filtro de controles no DirectInput de jogos antigos: só a vtable do PRIMEIRO objeto DirectInput8 era interceptada
+// (se o overlay da Steam criava um Unicode antes, o jogo ANSI ficava sem filtro e todos os controles iam para todos),
+// o DirectInput 7 e anteriores (dinput.dll) não eram interceptados, e os tipos de dispositivo do DI7 eram ignorados.
+void directinput_antigo_filtrado(const fs::path& root) {
+    namespace hl = sf::hook::logic;
+    SF_CHECK(hl::di_is_game_controller(0x15) && hl::di_is_game_controller(0x0104 /* DI7 joystick */),
+             "antigos: joystick do DirectInput 8 e do 7 contam como controle");
+    SF_CHECK(!hl::di_is_game_controller(0x13) && !hl::di_is_game_controller(0x03) && !hl::di_is_game_controller(0x02),
+             "antigos: teclado e mouse (DI8 e DI7) não contam como controle");
+    SF_CHECK(hl::di_is_keyboard_or_mouse(0x03) && hl::di_is_keyboard_or_mouse(0x02) && hl::di_is_keyboard_or_mouse(0x12),
+             "antigos: teclado e mouse do DirectInput 7 reconhecidos");
+
+    const auto r = rodar_prova_com_hook(root / L"dinput_proof", L"--dinput-proof", sf::HookFlag_DirectInputFilter, 0);
+    SF_CHECK(r.injetou, "antigos: hook injetado na prova do DirectInput");
+    SF_CHECK(r.kv.count("DI8W_ENUM") && r.kv.count("DI8A_ENUM") && r.kv.count("DI7A_ENUM"),
+             "antigos: a prova enumerou DirectInput 8 W, 8 A e 7 A");
+    SF_CHECK(r.log.find("DirectInput vtable hooked (DI8 W)") != std::string::npos,
+             "antigos: vtable do DirectInput8 Unicode interceptada");
+    SF_CHECK(r.log.find("DirectInput vtable hooked (DI8 A)") != std::string::npos,
+             "antigos: vtable do DirectInput8 ANSI também interceptada (antes só a primeira)");
+    SF_CHECK(r.log.find("DirectInput vtable hooked (DI7 A)") != std::string::npos,
+             "antigos: DirectInput 7 (dinput.dll) interceptado");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -372,4 +464,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::direct3d9_tela_cheia_vira_janela(tempRoot);
     antigos_detail::direct3d_tela_cheia_prova_ao_vivo(tempRoot);
     antigos_detail::mais_engines_detectadas(tempRoot);
+    antigos_detail::directinput_antigo_filtrado(tempRoot);
 }
