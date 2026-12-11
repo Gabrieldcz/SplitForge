@@ -4,6 +4,7 @@
 #include "core/launcher/injector.hpp"
 #include <psapi.h>
 #include "core/launcher/preflight.hpp"
+#include "hook/hook_logic.hpp"
 
 namespace antigos_detail {
 
@@ -128,10 +129,30 @@ void jogo_32_bits_aceito_com_hook32(const fs::path& root) {
     SF_CHECK(acha(comDll, "(x86)"), "antigos: pré-teste mostra o jogo como x86 com hook");
 }
 
+// Em 32 bits o user32 não exporta SetWindowLongPtrW/GetWindowLongPtrW (são macros para SetWindowLongW): sem
+// ajuste, a DLL de 32 bits não instalaria o subclass de foco nem a proteção da WndProc.
+void nomes_de_api_existem_em_32_bits(const fs::path&) {
+    namespace hl = sf::hook::logic;
+    wchar_t sys[MAX_PATH]{};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    const fs::path wow = pasta_wow64();
+    for (int set = 0; set < 2; ++set) {
+        for (int ansi = 0; ansi < 2; ++ansi) {
+            uint32_t rva = 0;
+            const char* n64 = hl::window_long_export(true, set, ansi);
+            SF_CHECK(sf::pe_export_rva(fs::path(sys) / L"user32.dll", n64, rva), std::string("antigos: ") + n64 + " existe no user32 de 64 bits");
+            if (wow.empty()) continue;
+            const char* n32 = hl::window_long_export(false, set, ansi);
+            SF_CHECK(sf::pe_export_rva(wow / L"user32.dll", n32, rva), std::string("antigos: ") + n32 + " existe no user32 de 32 bits");
+        }
+    }
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
     std::cout << "\n--- Jogos antigos e mais jogos ---\n";
     antigos_detail::injecao_em_processo_32_bits(tempRoot);
     antigos_detail::jogo_32_bits_aceito_com_hook32(tempRoot);
+    antigos_detail::nomes_de_api_existem_em_32_bits(tempRoot);
 }

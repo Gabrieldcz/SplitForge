@@ -557,4 +557,10 @@ struct JoyRescanThrottle {
     }
 };
 
+// Nome exportado pelo user32 para Set/GetWindowLongPtr na arquitetura dada.
+constexpr const char* window_long_export(bool is64, bool setter, bool ansi) {
+    (void)is64;
+    return setter ? (ansi ? "SetWindowLongPtrA" : "SetWindowLongPtrW") : (ansi ? "GetWindowLongPtrA" : "GetWindowLongPtrW");
+}
+
 }  // namespace sf::hook::logic
