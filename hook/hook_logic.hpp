@@ -570,12 +570,13 @@ constexpr bool kHookIs64 = sizeof(void*) == 8;
 // DirectInput: o tipo do dispositivo (byte baixo de dwDevType) é um controle de jogo?
 // DirectInput 8 usa DI8DEVTYPE_* (0x11..0x1C); o DirectInput 7 e anteriores usam DIDEVTYPE_* (1..4).
 constexpr bool di_is_game_controller(DWORD devType) {
-    return (devType & 0xFFu) >= 0x14u;
+    const DWORD t = devType & 0xFFu;
+    return t >= 0x14u || t == 4u;  // DI8DEVTYPE_JOYSTICK..SUPPLEMENTAL ou DIDEVTYPE_JOYSTICK do DirectInput 7
 }
-// Teclado ou mouse (DI8: 0x12/0x13)
+// Teclado ou mouse (DI8: 0x12/0x13; DirectInput 7: DIDEVTYPE_MOUSE=2, DIDEVTYPE_KEYBOARD=3)
 constexpr bool di_is_keyboard_or_mouse(DWORD devType) {
     const DWORD t = devType & 0xFFu;
-    return t == 0x12u || t == 0x13u;
+    return t == 0x12u || t == 0x13u || t == 2u || t == 3u;
 }
 
 // Direct3D 9/8 (jogos de ~2000 a ~2012): parâmetros de apresentação pedindo tela cheia exclusiva viram janela.

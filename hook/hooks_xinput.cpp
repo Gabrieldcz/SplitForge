@@ -622,43 +622,102 @@ HANDLE WINAPI Detour_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWOR
 }
 
 // ============================================================================
-// 4. ISOLAMENTO DO DIRECTINPUT 8 (dinput8!DirectInput8Create -> EnumDevices + SetCooperativeLevel)
+// 4. ISOLAMENTO DO DIRECTINPUT 8 e 7 (dinput8!DirectInput8Create, dinput!DirectInputCreateA/W/Ex
+//    -> EnumDevices + CreateDevice(Ex) + SetCooperativeLevel)
 // ============================================================================
-struct MinimalDiDeviceInstanceW {
-    DWORD   dwSize;
-    GUID    guidInstance;
-    GUID    guidProduct;
-    DWORD   dwDevType;
-    wchar_t tszInstanceName[MAX_PATH];
-    wchar_t tszProductName[MAX_PATH];
+// Cada combinação (DirectInput 8 ANSI/Unicode, DirectInput 7 ANSI/Unicode e os dispositivos de cada um) tem uma
+// vtable com funções próprias. O original de cada função interceptada fica numa tabela pelo endereço dela, e o
+// desvio acha o seu pelo vtable[idx] do objeto (o MinHook altera a função, não a vtable). Antes só a vtable do
+// PRIMEIRO objeto era interceptada: com o overlay da Steam criando um DirectInput8 Unicode antes, o jogo ANSI
+// ficava sem filtro e todos os controles apareciam para todos os jogadores.
+struct MinimalDiDeviceInstanceHeader {  // começo comum do DIDEVICEINSTANCEA/W (DirectInput 3 a 8)
+    DWORD dwSize;
+    GUID  guidInstance;
+    GUID  guidProduct;
+    DWORD dwDevType;
 };
 
-using DiEnumCallbackWFn       = BOOL(CALLBACK*)(const MinimalDiDeviceInstanceW*, LPVOID);
-using Di8CreateDeviceWFn      = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, void**, LPUNKNOWN);
-using Di8EnumDevicesWFn       = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, DiEnumCallbackWFn, LPVOID, DWORD);
-using DiDevSetCoopLevelFn     = HRESULT(STDMETHODCALLTYPE*)(void*, HWND, DWORD);
-using DirectInput8CreateFn    = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+using DiEnumCallbackFn     = BOOL(CALLBACK*)(const MinimalDiDeviceInstanceHeader*, LPVOID);
+using DiCreateDeviceFn     = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, void**, LPUNKNOWN);
+using Di7CreateDeviceExFn  = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, REFIID, void**, LPUNKNOWN);
+using DiEnumDevicesFn      = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, DiEnumCallbackFn, LPVOID, DWORD);
+using DiDevSetCoopLevelFn  = HRESULT(STDMETHODCALLTYPE*)(void*, HWND, DWORD);
+using DirectInput8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+using DirectInputCreateFn  = HRESULT(WINAPI*)(HINSTANCE, DWORD, LPVOID*, LPUNKNOWN);
+using DirectInputCreateExFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
 
-DirectInput8CreateFn g_origDirectInput8Create = nullptr;
-Di8EnumDevicesWFn    g_origDi8EnumDevicesW    = nullptr;
-Di8CreateDeviceWFn   g_origDi8CreateDeviceW   = nullptr;
-DiDevSetCoopLevelFn  g_origDiDevSetCoopLevel  = nullptr;
-std::atomic<bool>    g_di8Hooked{false};
-std::atomic<bool>    g_di8VtableHooked{false};
-std::atomic<bool>    g_diDevVtableHooked{false};
+// Índices de vtable: IDirectInput(8)::CreateDevice = [3], EnumDevices = [4], IDirectInput7::CreateDeviceEx = [9],
+// IDirectInputDevice(8)::GetCapabilities = [3], GetProperty = [5], SetCooperativeLevel = [13]
+constexpr int kDiCreateDevice   = 3;
+constexpr int kDiEnumDevices    = 4;
+constexpr int kDi7CreateDeviceEx = 9;
+constexpr int kDiDevSetCoop     = 13;
+
+DirectInput8CreateFn  g_origDirectInput8Create  = nullptr;
+DirectInputCreateFn   g_origDirectInputCreateA  = nullptr;
+DirectInputCreateFn   g_origDirectInputCreateW  = nullptr;
+DirectInputCreateExFn g_origDirectInputCreateEx = nullptr;
+std::atomic<bool>     g_di8Hooked{false};
+std::atomic<bool>     g_di7Hooked{false};
+
+struct DiOrigSlot {
+    void* target = nullptr;
+    void* orig   = nullptr;
+};
+constexpr int    kMaxDiSlots = 48;
+DiOrigSlot       g_diSlots[kMaxDiSlots];
+std::atomic<int> g_diSlotCount{0};
+SRWLOCK          g_diSlotLock = SRWLOCK_INIT;
+
+void* di_vtbl_entry(void* obj, int idx) {
+    if (!obj) return nullptr;
+    void** vt = *reinterpret_cast<void***>(obj);
+    return vt ? vt[idx] : nullptr;
+}
+
+// Original da função na posição idx da vtable deste objeto (nullptr se não foi interceptada)
+void* di_orig_of(void* self, int idx) {
+    void* target = di_vtbl_entry(self, idx);
+    const int n = g_diSlotCount.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        if (g_diSlots[i].target == target) return g_diSlots[i].orig;
+    }
+    return nullptr;
+}
+
+// Intercepta a função vtable[idx] do objeto, uma vez por endereço. true = hook novo instalado agora.
+bool di_hook_slot(void* obj, int idx, void* detour) {
+    void* target = di_vtbl_entry(obj, idx);
+    if (!target) return false;
+    AcquireSRWLockExclusive(&g_diSlotLock);
+    const int n = g_diSlotCount.load(std::memory_order_relaxed);
+    bool known = false;
+    for (int i = 0; i < n; ++i) {
+        if (g_diSlots[i].target == target) known = true;
+    }
+    void* orig = nullptr;
+    const bool ok = !known && n < kMaxDiSlots && MH_CreateHook(target, detour, &orig) == MH_OK;
+    if (ok) {
+        g_diSlots[n].target = target;
+        g_diSlots[n].orig   = orig;
+        g_diSlotCount.store(n + 1, std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&g_diSlotLock);
+    if (ok) MH_EnableHook(target);
+    return ok;
+}
 
 struct DiEnumWrapCtx {
-    DiEnumCallbackWFn userCb = nullptr;
-    LPVOID            userRef = nullptr;
+    DiEnumCallbackFn userCb  = nullptr;
+    LPVOID           userRef = nullptr;
 };
 
-BOOL CALLBACK Detour_DiEnumFilterCbW(const MinimalDiDeviceInstanceW* inst, LPVOID pvRef) {
+BOOL CALLBACK Detour_DiEnumFilterCb(const MinimalDiDeviceInstanceHeader* inst, LPVOID pvRef) {
     auto* ctx = reinterpret_cast<DiEnumWrapCtx*>(pvRef);
     if (!ctx || !ctx->userCb || !inst) return 0;
 
-    const BYTE baseType = static_cast<BYTE>(inst->dwDevType & 0xFFu);
-    // DI8DEVTYPE_JOYSTICK(0x14)..DI8DEVTYPE_SUPPLEMENTAL(0x1C) — controles de jogo
-    if (baseType >= 0x14 && is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
+    // Controle de jogo: DI8DEVTYPE_JOYSTICK(0x14)..SUPPLEMENTAL(0x1C) ou DIDEVTYPE_JOYSTICK(4) do DirectInput 7
+    if (logic::di_is_game_controller(inst->dwDevType) && is_active() && has_flag(sf::HookFlag_DirectInputFilter)) {
         if (!sf::is_gamepad_input_slot(state().cfg.assignedXInputSlot)) {
             if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
             return 1;  // DIENUM_CONTINUE (esconde o gamepad do jogador só de teclado e mouse)
@@ -683,20 +742,18 @@ struct MinimalDiDevCaps {
 };
 using DiDevGetCapsFn = HRESULT(STDMETHODCALLTYPE*)(void*, MinimalDiDevCaps*);
 
-// Verdadeiro para teclado (DI8DEVTYPE_KEYBOARD=0x13) e mouse (DI8DEVTYPE_MOUSE=0x12)
+// Verdadeiro para teclado e mouse (DI8DEVTYPE 0x12/0x13 ou DIDEVTYPE 2/3 do DirectInput 7)
 bool di_device_is_kbm(void* self) {
-    if (!self) return false;
-    void** vt = *reinterpret_cast<void***>(self);
-    if (!vt || !vt[3]) return false;
+    auto getCaps = reinterpret_cast<DiDevGetCapsFn>(di_vtbl_entry(self, 3));
+    if (!getCaps) return false;
     MinimalDiDevCaps caps{};
     caps.dwSize = sizeof(caps);
-    if (FAILED(reinterpret_cast<DiDevGetCapsFn>(vt[3])(self, &caps))) return false;
-    const DWORD baseType = caps.dwDevType & 0xFFu;
-    return baseType == 0x12 || baseType == 0x13;
+    if (FAILED(getCaps(self, &caps))) return false;
+    return logic::di_is_keyboard_or_mouse(caps.dwDevType);
 }
 
 HRESULT STDMETHODCALLTYPE Detour_DiDevSetCoopLevel(void* self, HWND hwnd, DWORD dwFlags) {
-    // No dinput8 todos os dispositivos dividem a mesma vtable, então este hook pega também teclado e mouse.
+    // Todos os dispositivos de uma interface dividem a mesma vtable, então este hook pega também teclado e mouse.
     // Pôr o teclado em segundo plano na cópia de um jogador de controle fazia ela receber as teclas do
     // jogador de teclado (o P1 apertava W e o P2 andava junto). Teclado/mouse só vão para segundo plano na
     // cópia do próprio jogador de teclado e mouse.
@@ -709,7 +766,8 @@ HRESULT STDMETHODCALLTYPE Detour_DiDevSetCoopLevel(void* self, HWND hwnd, DWORD 
             dwFlags = (dwFlags & ~0x05u) | 0x0Au;  // Troca para DISCL_BACKGROUND | DISCL_NONEXCLUSIVE
         }
     }
-    return g_origDiDevSetCoopLevel ? g_origDiDevSetCoopLevel(self, hwnd, dwFlags) : E_FAIL;
+    auto orig = reinterpret_cast<DiDevSetCoopLevelFn>(di_orig_of(self, kDiDevSetCoop));
+    return orig ? orig(self, hwnd, dwFlags) : E_FAIL;
 }
 
 // Conferido com o dinput.h do Windows SDK do MinGW (DIPROPHEADER, DIPROPGUIDANDPATH, DIPROP_GUIDANDPATH=12, DIPH_DEVICE=0)
@@ -729,69 +787,102 @@ struct MinimalDiPropGuidAndPath {
 using DiDevReleaseFn     = ULONG(STDMETHODCALLTYPE*)(void*);
 using DiDevGetPropertyFn = HRESULT(STDMETHODCALLTYPE*)(void*, const GUID*, MinimalDiPropHeader*);
 
-HRESULT STDMETHODCALLTYPE Detour_Di8CreateDeviceW(void* self, REFGUID rguid, void** ppDev, LPUNKNOWN pUnk) {
-    const HRESULT hr = g_origDi8CreateDeviceW ? g_origDi8CreateDeviceW(self, rguid, ppDev, pUnk) : E_FAIL;
-    if (SUCCEEDED(hr) && ppDev && *ppDev) {
-        void** vt = *reinterpret_cast<void***>(*ppDev);
-        // Checagem do caminho HID físico (vtable[5] = IDirectInputDevice8::GetProperty, DIPROP_GUIDANDPATH = 12):
-        // isola DOIS controles IDÊNTICOS (mesmo VID e PID, ex.: dois DualSense / dois Xbox Series / dois controles 8BitDo!)
-        if (is_active() && has_flag(sf::HookFlag_DirectInputFilter) && vt && vt[2] && vt[5]) {
-            auto getPropFn = reinterpret_cast<DiDevGetPropertyFn>(vt[5]);
-            MinimalDiPropGuidAndPath prop{};
-            prop.diph.dwSize       = sizeof(prop);
-            prop.diph.dwHeaderSize = sizeof(prop.diph);
-            prop.diph.dwObj        = 0;
-            prop.diph.dwHow        = 0;  // DIPH_DEVICE
-            const GUID* kDipropGuidAndPath = reinterpret_cast<const GUID*>(static_cast<uintptr_t>(12));
-            if (SUCCEEDED(getPropFn(*ppDev, kDipropGuidAndPath, &prop.diph)) && prop.wszPath[0] != L'\0') {
-                const std::wstring normPath = normalize_hid_path_lower(prop.wszPath);
-                if (path_matches_blocked_hid(*hid_config(), normPath)) {
-                    auto relFn = reinterpret_cast<DiDevReleaseFn>(vt[2]);
-                    relFn(*ppDev);
-                    *ppDev = nullptr;
-                    if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
-                    return static_cast<HRESULT>(0x80040154L);  // DIERR_DEVICENOTREG
-                }
+// Depois de criar um dispositivo (DirectInput 7 ou 8, ANSI ou Unicode): recusa o controle físico de outro jogador e
+// intercepta o SetCooperativeLevel da vtable desse tipo de dispositivo
+HRESULT after_di_device_created(HRESULT hr, void** ppDev) {
+    if (FAILED(hr) || !ppDev || !*ppDev) return hr;
+    // Caminho HID físico (GetProperty(DIPROP_GUIDANDPATH)): isola DOIS controles IDÊNTICOS (mesmo VID e PID,
+    // ex.: dois DualSense / dois Xbox Series / dois 8BitDo)
+    auto getPropFn = reinterpret_cast<DiDevGetPropertyFn>(di_vtbl_entry(*ppDev, 5));
+    auto relFn     = reinterpret_cast<DiDevReleaseFn>(di_vtbl_entry(*ppDev, 2));
+    if (is_active() && has_flag(sf::HookFlag_DirectInputFilter) && getPropFn && relFn) {
+        MinimalDiPropGuidAndPath prop{};
+        prop.diph.dwSize       = sizeof(prop);
+        prop.diph.dwHeaderSize = sizeof(prop.diph);
+        prop.diph.dwObj        = 0;
+        prop.diph.dwHow        = 0;  // DIPH_DEVICE
+        const GUID* kDipropGuidAndPath = reinterpret_cast<const GUID*>(static_cast<uintptr_t>(12));
+        if (SUCCEEDED(getPropFn(*ppDev, kDipropGuidAndPath, &prop.diph)) && prop.wszPath[0] != L'\0') {
+            const std::wstring normPath = normalize_hid_path_lower(prop.wszPath);
+            if (path_matches_blocked_hid(*hid_config(), normPath)) {
+                relFn(*ppDev);
+                *ppDev = nullptr;
+                if (state().sharedCfg) InterlockedIncrement(&state().sharedCfg->dinputFilteredCount);
+                return static_cast<HRESULT>(0x80040154L);  // DIERR_DEVICENOTREG
             }
         }
-        if (!g_diDevVtableHooked.exchange(true)) {
-            if (vt && vt[13]) {
-                if (MH_CreateHook(vt[13], reinterpret_cast<void*>(&Detour_DiDevSetCoopLevel),
-                                  reinterpret_cast<void**>(&g_origDiDevSetCoopLevel)) == MH_OK) {
-                    MH_EnableHook(vt[13]);
-                    hook_log("Hooked IDirectInputDevice8::SetCooperativeLevel -> background input enabled.");
-                }
-            }
-        }
+    }
+    if (di_hook_slot(*ppDev, kDiDevSetCoop, reinterpret_cast<void*>(&Detour_DiDevSetCoopLevel))) {
+        hook_log("Hooked IDirectInputDevice::SetCooperativeLevel -> background input enabled.");
     }
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE Detour_Di8EnumDevicesW(void* self, DWORD dwDevType, DiEnumCallbackWFn lpCb, LPVOID pvRef, DWORD dwFlags) {
-    if (!g_origDi8EnumDevicesW) return E_FAIL;
+HRESULT STDMETHODCALLTYPE Detour_DiCreateDevice(void* self, REFGUID rguid, void** ppDev, LPUNKNOWN pUnk) {
+    auto orig = reinterpret_cast<DiCreateDeviceFn>(di_orig_of(self, kDiCreateDevice));
+    const HRESULT hr = orig ? orig(self, rguid, ppDev, pUnk) : E_FAIL;
+    return after_di_device_created(hr, ppDev);
+}
+
+HRESULT STDMETHODCALLTYPE Detour_Di7CreateDeviceEx(void* self, REFGUID rguid, REFIID riid, void** ppDev, LPUNKNOWN pUnk) {
+    auto orig = reinterpret_cast<Di7CreateDeviceExFn>(di_orig_of(self, kDi7CreateDeviceEx));
+    const HRESULT hr = orig ? orig(self, rguid, riid, ppDev, pUnk) : E_FAIL;
+    return after_di_device_created(hr, ppDev);
+}
+
+HRESULT STDMETHODCALLTYPE Detour_DiEnumDevices(void* self, DWORD dwDevType, DiEnumCallbackFn lpCb, LPVOID pvRef, DWORD dwFlags) {
+    auto orig = reinterpret_cast<DiEnumDevicesFn>(di_orig_of(self, kDiEnumDevices));
+    if (!orig) return E_FAIL;
     if (!is_active() || !has_flag(sf::HookFlag_DirectInputFilter) || !lpCb) {
-        return g_origDi8EnumDevicesW(self, dwDevType, lpCb, pvRef, dwFlags);
+        return orig(self, dwDevType, lpCb, pvRef, dwFlags);
     }
     DiEnumWrapCtx ctx{lpCb, pvRef};
-    return g_origDi8EnumDevicesW(self, dwDevType, &Detour_DiEnumFilterCbW, &ctx, dwFlags);
+    return orig(self, dwDevType, &Detour_DiEnumFilterCb, &ctx, dwFlags);
 }
+
+// Intercepta CreateDevice/EnumDevices (e CreateDeviceEx do DirectInput 7) da interface recém-criada
+void hook_di_interface(void* di, const char* label, bool hasCreateDeviceEx) {
+    if (!di) return;
+    bool fresh = di_hook_slot(di, kDiEnumDevices, reinterpret_cast<void*>(&Detour_DiEnumDevices));
+    fresh |= di_hook_slot(di, kDiCreateDevice, reinterpret_cast<void*>(&Detour_DiCreateDevice));
+    if (hasCreateDeviceEx) fresh |= di_hook_slot(di, kDi7CreateDeviceEx, reinterpret_cast<void*>(&Detour_Di7CreateDeviceEx));
+    if (fresh) {
+        record_active_hook_flag(sf::HookFlag_DirectInputFilter);
+        hook_log("DirectInput vtable hooked (%s): EnumDevices & CreateDevice.", label);
+    }
+}
+
+constexpr GUID kIID_IDirectInput8A = {0xBF798030, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+constexpr GUID kIID_IDirectInput7A = {0x9A4CB684, 0x236D, 0x11D3, {0x8E, 0x9D, 0x00, 0xC0, 0x4F, 0x68, 0x44, 0xAE}};
+constexpr GUID kIID_IDirectInput7W = {0x9A4CB685, 0x236D, 0x11D3, {0x8E, 0x9D, 0x00, 0xC0, 0x4F, 0x68, 0x44, 0xAE}};
 
 HRESULT WINAPI Detour_DirectInput8Create(HINSTANCE hinst, DWORD dwVer, REFIID riid, LPVOID* ppvOut, LPUNKNOWN punkOuter) {
     const HRESULT hr = g_origDirectInput8Create ? g_origDirectInput8Create(hinst, dwVer, riid, ppvOut, punkOuter) : E_FAIL;
-    if (SUCCEEDED(hr) && ppvOut && *ppvOut && !g_di8VtableHooked.exchange(true)) {
-        void** vt = *reinterpret_cast<void***>(*ppvOut);
-        if (vt && vt[3] && vt[4]) {
-            if (MH_CreateHook(vt[4], reinterpret_cast<void*>(&Detour_Di8EnumDevicesW),
-                              reinterpret_cast<void**>(&g_origDi8EnumDevicesW)) == MH_OK) {
-                MH_EnableHook(vt[4]);
-            }
-            if (MH_CreateHook(vt[3], reinterpret_cast<void*>(&Detour_Di8CreateDeviceW),
-                              reinterpret_cast<void**>(&g_origDi8CreateDeviceW)) == MH_OK) {
-                MH_EnableHook(vt[3]);
-            }
-            record_active_hook_flag(sf::HookFlag_DirectInputFilter);
-            hook_log("Hooked IDirectInput8::EnumDevices & CreateDevice.");
-        }
+    if (SUCCEEDED(hr) && ppvOut && *ppvOut) {
+        hook_di_interface(*ppvOut, IsEqualGUID(riid, kIID_IDirectInput8A) ? "DI8 A" : "DI8 W", false);
+    }
+    return hr;
+}
+
+HRESULT WINAPI Detour_DirectInputCreateA(HINSTANCE hinst, DWORD dwVer, LPVOID* ppv, LPUNKNOWN punkOuter) {
+    const HRESULT hr = g_origDirectInputCreateA ? g_origDirectInputCreateA(hinst, dwVer, ppv, punkOuter) : E_FAIL;
+    if (SUCCEEDED(hr) && ppv && *ppv) hook_di_interface(*ppv, "DI7 A", false);
+    return hr;
+}
+
+HRESULT WINAPI Detour_DirectInputCreateW(HINSTANCE hinst, DWORD dwVer, LPVOID* ppv, LPUNKNOWN punkOuter) {
+    const HRESULT hr = g_origDirectInputCreateW ? g_origDirectInputCreateW(hinst, dwVer, ppv, punkOuter) : E_FAIL;
+    if (SUCCEEDED(hr) && ppv && *ppv) hook_di_interface(*ppv, "DI7 W", false);
+    return hr;
+}
+
+HRESULT WINAPI Detour_DirectInputCreateEx(HINSTANCE hinst, DWORD dwVer, REFIID riid, LPVOID* ppv, LPUNKNOWN punkOuter) {
+    const HRESULT hr = g_origDirectInputCreateEx ? g_origDirectInputCreateEx(hinst, dwVer, riid, ppv, punkOuter) : E_FAIL;
+    if (SUCCEEDED(hr) && ppv && *ppv) {
+        // Só a IDirectInput7 tem CreateDeviceEx; as interfaces 1/2 param no índice 8
+        const bool is7A = IsEqualGUID(riid, kIID_IDirectInput7A);
+        const bool is7W = IsEqualGUID(riid, kIID_IDirectInput7W);
+        hook_di_interface(*ppv, is7A ? "DI7 A" : (is7W ? "DI7 W" : "DI7 Ex"), is7A || is7W);
     }
     return hr;
 }
@@ -805,6 +896,28 @@ void attach_dinput8_module(HMODULE mod, bool enableImmediately) {
         hook_log("Hooked dinput8!DirectInput8Create.");
     } else {
         g_di8Hooked.store(false);
+    }
+}
+
+// DirectInput 7 e anteriores (dinput.dll): jogos de ~1998 a ~2004
+void attach_dinput_legacy_module(HMODULE mod, bool enableImmediately) {
+    if (!mod || g_di7Hooked.exchange(true)) return;
+    bool any = false;
+    auto try_hook = [&](const char* name, void* detour, void** orig) {
+        if (void* addr = reinterpret_cast<void*>(GetProcAddress(mod, name))) {
+            if (MH_CreateHook(addr, detour, orig) == MH_OK) {
+                if (enableImmediately) MH_EnableHook(addr);
+                any = true;
+            }
+        }
+    };
+    try_hook("DirectInputCreateA",  reinterpret_cast<void*>(&Detour_DirectInputCreateA),  reinterpret_cast<void**>(&g_origDirectInputCreateA));
+    try_hook("DirectInputCreateW",  reinterpret_cast<void*>(&Detour_DirectInputCreateW),  reinterpret_cast<void**>(&g_origDirectInputCreateW));
+    try_hook("DirectInputCreateEx", reinterpret_cast<void*>(&Detour_DirectInputCreateEx), reinterpret_cast<void**>(&g_origDirectInputCreateEx));
+    if (any) {
+        hook_log("Hooked dinput!DirectInputCreateA/W/Ex (DirectInput 7 and older).");
+    } else {
+        g_di7Hooked.store(false);
     }
 }
 
@@ -996,6 +1109,9 @@ void attach_pending_modules_after_load() {
     if (has_flag(sf::HookFlag_DirectInputFilter) && !g_di8Hooked.load(std::memory_order_acquire)) {
         if (HMODULE m = GetModuleHandleW(L"dinput8.dll")) attach_dinput8_module(m, true);
     }
+    if (has_flag(sf::HookFlag_DirectInputFilter) && !g_di7Hooked.load(std::memory_order_acquire)) {
+        if (HMODULE m = GetModuleHandleW(L"dinput.dll")) attach_dinput_legacy_module(m, true);
+    }
     if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_dxgi_exports_hooked()) {
         if (HMODULE m = GetModuleHandleW(L"dxgi.dll")) on_module_loaded_dxgi(m);
     }
@@ -1069,6 +1185,9 @@ bool install_xinput_and_input_hooks() {
     if (has_flag(sf::HookFlag_DirectInputFilter)) {
         if (HMODULE di = GetModuleHandleW(L"dinput8.dll")) {
             attach_dinput8_module(di, false);
+        }
+        if (HMODULE di7 = GetModuleHandleW(L"dinput.dll")) {
+            attach_dinput_legacy_module(di7, false);
         }
     }
 
