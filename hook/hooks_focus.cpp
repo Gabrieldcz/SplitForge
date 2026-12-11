@@ -835,10 +835,13 @@ bool install_focus_and_window_hooks() {
 
     if (has_flag(sf::HookFlag_FakeFocus) || has_flag(sf::HookFlag_BlockKbmInput) || has_flag(sf::HookFlag_WindowClamp)) {
         hook_api("ShowWindow",       reinterpret_cast<void*>(&Detour_ShowWindow),       reinterpret_cast<void**>(&g_origShowWindow));
-        hook_api("SetWindowLongPtrW",reinterpret_cast<void*>(&Detour_SetWindowLongPtrW),reinterpret_cast<void**>(&g_origSetWindowLongPtrW));
-        hook_api("SetWindowLongPtrA",reinterpret_cast<void*>(&Detour_SetWindowLongPtrA),reinterpret_cast<void**>(&g_origSetWindowLongPtrA));
-        hook_api("GetWindowLongPtrW",reinterpret_cast<void*>(&Detour_GetWindowLongPtrW),reinterpret_cast<void**>(&g_origGetWindowLongPtrW));
-        hook_api("GetWindowLongPtrA",reinterpret_cast<void*>(&Detour_GetWindowLongPtrA),reinterpret_cast<void**>(&g_origGetWindowLongPtrA));
+        // Em 32 bits o user32 exporta SetWindowLongW/GetWindowLongW no lugar das versões "Ptr"
+        using logic::window_long_export;
+        using logic::kHookIs64;
+        hook_api(window_long_export(kHookIs64, true, false),  reinterpret_cast<void*>(&Detour_SetWindowLongPtrW),reinterpret_cast<void**>(&g_origSetWindowLongPtrW));
+        hook_api(window_long_export(kHookIs64, true, true),   reinterpret_cast<void*>(&Detour_SetWindowLongPtrA),reinterpret_cast<void**>(&g_origSetWindowLongPtrA));
+        hook_api(window_long_export(kHookIs64, false, false), reinterpret_cast<void*>(&Detour_GetWindowLongPtrW),reinterpret_cast<void**>(&g_origGetWindowLongPtrW));
+        hook_api(window_long_export(kHookIs64, false, true),reinterpret_cast<void*>(&Detour_GetWindowLongPtrA),reinterpret_cast<void**>(&g_origGetWindowLongPtrA));
     }
 
     if (has_flag(sf::HookFlag_CursorClipClamp)) {

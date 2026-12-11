@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <cstddef>
+
 #include <cstdint>
 #include <string>
 
@@ -132,7 +134,7 @@ struct alignas(8) HookConfig {
     volatile LONG      topmostEnabled;        // alternável ao vivo via Ctrl+T
     volatile LONG      kbmUnlocked;           // alternável ao vivo via Ctrl+Home (permite digitar códigos de sala/chat na janela clicada)
     volatile LONG      minimized;             // alternável ao vivo via Ctrl+Down (pausa o WindowClamp e minimiza todas as telas)
-    volatile LONGLONG  mainHwnd;              // HWND capturado dentro do processo do jogo
+    alignas(8) volatile LONGLONG mainHwnd;    // HWND capturado dentro do processo do jogo
     volatile LONG      xinputCallsCount;
     volatile LONG      rawInputDroppedCount;
     volatile LONG      winrtBlockedCount;
@@ -156,6 +158,11 @@ struct alignas(8) HookConfig {
     // (controle reconectado). Mesmo esquema do rectSeq: ímpar = escrita em andamento, par = estável.
     volatile LONG      hidConfigSeq;
 };
+
+// A DLL de 32 bits lê a mesma memória que o SplitForge (64 bits): o único campo de 8 bytes fica alinhado a 8 nas
+// duas arquiteturas, e todo o resto é de tamanho fixo. Assim o layout é idêntico (conferido com -m32 e -m64).
+static_assert(offsetof(HookConfig, mainHwnd) % 8 == 0, "HookConfig: mainHwnd precisa ficar alinhado a 8");
+static_assert(sizeof(HookConfig) % 8 == 0, "HookConfig: tamanho multiplo de 8 nas duas arquiteturas");
 
 inline void write_live_target_rect(HookConfig* cfg, const SharedRect& r) {
     if (!cfg) return;
