@@ -77,6 +77,12 @@ JOGAR COM AMIGOS EM OUTRO ESTADO (SEM RADMIN, SEM ZEROTIER, SEM SERVIDOR PAGO):
 4. Se o roteador/CGNAT bloquear entrada direta, o amigo clica em 'Copiar Codigo de Retorno (SFP)' e envia ao Host para Hole Punch simultaneo.
 5. Depois basta abrir o jogo normalmente no SplitForge (Steam LAN, Photon e LAN direta passam criptografados pelo tunel).
 
+JOGOS ANTIGOS (32 BITS, DIRECTX 8/9, DIRECTINPUT):
+- Jogos de 32 bits usam a splitforge_hook32.dll (deixe-a ao lado do SplitForge.exe).
+- Jogos Direct3D 8 e 9 que pedem tela cheia exclusiva abrem em janela automaticamente.
+- Controles do DirectInput 7 e 8 sao separados por jogador, como no XInput.
+- Jogos DirectDraw (anos 90): coloque um conversor para janela (ex.: cnc-ddraw) na pasta do jogo; o pre-teste avisa.
+
 Licencas de terceiros: veja runtime\steam\THIRD_PARTY_LICENSES.txt.
 "@
 [System.IO.File]::WriteAllText((Join-Path $OutDir 'LEIA-ME.txt'), $readme, [System.Text.UTF8Encoding]::new($false))
