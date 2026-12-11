@@ -32,6 +32,10 @@ struct DirectNetFirewallState {
     bool needs_fix() const { return queried && enabledOnCurrent && (blockAllInbound || udpBlocked || !udpAllowed); }
 };
 
+// DLL de hook que serve para o executável (x64 -> splitforge_hook64.dll, x86 -> splitforge_hook32.dll ao lado).
+// Vazio quando não há DLL para essa arquitetura.
+std::filesystem::path hook_dll_for_target(const std::filesystem::path& hook64Path, PeArch arch);
+
 struct PreflightReport {
     std::vector<PreflightItem> items;
     bool hasBlockers() const {

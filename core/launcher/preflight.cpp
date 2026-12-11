@@ -288,6 +288,12 @@ bool PreflightChecker::request_direct_net_firewall_fix(const fs::path& exePath, 
     return true;
 }
 
+std::filesystem::path hook_dll_for_target(const std::filesystem::path& hook64Path, PeArch arch) {
+    std::error_code ec;
+    if (arch == PeArch::X64 && fs::exists(hook64Path, ec)) return hook64Path;
+    return {};
+}
+
 PreflightReport PreflightChecker::run_checks(const GameEntry& game,
                                              const GameProfile& profile,
                                              const AppSettings& settings,

@@ -3,6 +3,7 @@
 
 #include "core/launcher/injector.hpp"
 #include <psapi.h>
+#include "core/launcher/preflight.hpp"
 
 namespace antigos_detail {
 
@@ -87,9 +88,50 @@ void injecao_em_processo_32_bits(const fs::path&) {
     SF_CHECK(sf::hook_dll_for_arch(h64, false) == h64, "antigos: jogo de 64 bits continua com a de 64");
 }
 
+// Com a splitforge_hook32.dll ao lado, o jogo de 32 bits deixa de ser bloqueado com 2+ jogadores: o pré-teste e a
+// sessão escolhem a DLL pela arquitetura do executável.
+void jogo_32_bits_aceito_com_hook32(const fs::path& root) {
+    const fs::path app = root / L"app32";
+    fs::create_directories(app);
+    const fs::path h64 = app / L"splitforge_hook64.dll";
+    const fs::path h32 = app / L"splitforge_hook32.dll";
+    write_minimal_pe_exe(h64, true);
+    const fs::path jogo = root / L"Velho32";
+    write_minimal_pe_exe(jogo / L"Velho.exe", false);
+
+    SF_CHECK(sf::hook_dll_for_target(h64, sf::PeArch::X64) == h64, "antigos: x64 usa a hook64");
+    SF_CHECK(sf::hook_dll_for_target(h64, sf::PeArch::X86).empty(), "antigos: x86 sem hook32 ao lado não tem hook");
+
+    sf::GameEntry g;
+    g.id             = "velho32";
+    g.name           = "Velho 32";
+    g.installDir     = jogo;
+    g.executablePath = jogo / L"Velho.exe";
+    sf::GameProfile p;
+    p.id            = "velho32";
+    p.checkFirewall = false;
+    sf::AppSettings set;
+    auto acha = [](const sf::PreflightReport& r, const char* trecho) {
+        for (const auto& it : r.items) {
+            if (it.detail.find(trecho) != std::string::npos || it.title.find(trecho) != std::string::npos) return true;
+        }
+        return false;
+    };
+    const auto semDll = sf::PreflightChecker::run_checks(g, p, set, h64, 2, false);
+    SF_CHECK(semDll.hasBlockers() && acha(semDll, "splitforge_hook32.dll"),
+             "antigos: sem a hook32, o bloqueio diz qual arquivo falta");
+
+    write_minimal_pe_exe(h32, false);
+    SF_CHECK(sf::hook_dll_for_target(h64, sf::PeArch::X86) == h32, "antigos: x86 usa a hook32 ao lado");
+    const auto comDll = sf::PreflightChecker::run_checks(g, p, set, h64, 2, false);
+    SF_CHECK(!comDll.hasBlockers(), "antigos: com a hook32, jogo de 32 bits com 2 jogadores passa no pré-teste");
+    SF_CHECK(acha(comDll, "(x86)"), "antigos: pré-teste mostra o jogo como x86 com hook");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
     std::cout << "\n--- Jogos antigos e mais jogos ---\n";
     antigos_detail::injecao_em_processo_32_bits(tempRoot);
+    antigos_detail::jogo_32_bits_aceito_com_hook32(tempRoot);
 }
