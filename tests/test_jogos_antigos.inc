@@ -454,6 +454,80 @@ void directinput_antigo_filtrado(const fs::path& root) {
              "antigos: DirectInput 7 (dinput.dll) interceptado");
 }
 
+// PE de 32 bits mínimo com tabela de importação (uma seção .idata) importando as DLLs dadas
+void escrever_pe32_com_importacoes(const fs::path& p, const std::vector<std::string>& dlls) {
+    std::vector<uint8_t> d(0x400, 0);
+    auto w16 = [&](size_t o, uint16_t v) { std::memcpy(&d[o], &v, 2); };
+    auto w32 = [&](size_t o, uint32_t v) { std::memcpy(&d[o], &v, 4); };
+    w16(0, 0x5A4D);
+    w32(0x3C, 0x40);
+    w32(0x40, 0x00004550);
+    w16(0x44, 0x014C);  // i386
+    w16(0x46, 1);       // 1 seção
+    w16(0x54, 0xE0);    // tamanho do cabeçalho opcional
+    w16(0x56, 0x0102);
+    const size_t opt = 0x58;
+    w16(opt, 0x10B);    // PE32
+    w32(opt + 16, 0x1000);
+    w32(opt + 28, 0x400000);
+    w32(opt + 32, 0x1000);
+    w32(opt + 36, 0x200);
+    w32(opt + 56, 0x2000);
+    w32(opt + 60, 0x200);
+    w16(opt + 68, 2);
+    w32(opt + 92, 16);
+    w32(opt + 96 + 8, 0x1000);   // diretório de importação
+    w32(opt + 96 + 12, static_cast<uint32_t>((dlls.size() + 1) * 20));
+    const size_t sec = opt + 0xE0;
+    std::memcpy(&d[sec], ".idata", 6);
+    w32(sec + 8, 0x1000);
+    w32(sec + 12, 0x1000);
+    w32(sec + 16, 0x200);
+    w32(sec + 20, 0x200);
+    uint32_t nameRva = 0x1100;
+    for (size_t i = 0; i < dlls.size(); ++i) {
+        const size_t desc = 0x200 + i * 20;
+        w32(desc + 12, nameRva);
+        w32(desc + 16, 0x10F0);  // FirstThunk apontando para zeros
+        std::memcpy(&d[0x200 + (nameRva - 0x1000)], dlls[i].c_str(), dlls[i].size());
+        nameRva += static_cast<uint32_t>(dlls[i].size() + 1);
+    }
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+}
+
+// Jogos DirectDraw (anos 90 e começo dos 2000) só desenham em tela cheia exclusiva: as cópias brigam pelo monitor.
+// O pré-teste reconhece pela tabela de importação e diz o que fazer (um conversor de DirectDraw para janela na
+// pasta do jogo); com o conversor (ddraw.dll ao lado do .exe), o aviso some.
+void directdraw_avisado_no_pre_teste(const fs::path& root) {
+    const fs::path dir = root / L"JogoDDraw";
+    escrever_pe32_com_importacoes(dir / L"Velho.exe", {"KERNEL32.dll", "DDRAW.dll", "DINPUT.dll"});
+    const auto imps = sf::pe_imported_dlls(dir / L"Velho.exe");
+    SF_CHECK(imps.size() == 3 && imps[1] == "ddraw.dll" && imps[2] == "dinput.dll",
+             "antigos: importações do .exe lidas em minúsculas (" + std::to_string(imps.size()) + ")");
+    SF_CHECK(sf::pe_imported_dlls(root / L"nao_existe.exe").empty(), "antigos: arquivo ausente não tem importações");
+
+    sf::GameEntry g;
+    g.id             = "ddraw";
+    g.name           = "DDraw";
+    g.installDir     = dir;
+    g.executablePath = dir / L"Velho.exe";
+    sf::GameProfile p;
+    p.id               = "ddraw";
+    p.checkFirewall    = false;
+    p.allowWithoutHook = true;
+    sf::AppSettings set;
+    auto aviso = [&]() {
+        for (const auto& it : sf::PreflightChecker::run_checks(g, p, set, root / L"splitforge_hook64.dll", 2, false).items) {
+            if (it.title.find("DirectDraw") != std::string::npos) return it.severity == sf::CheckSeverity::Warning;
+        }
+        return false;
+    };
+    SF_CHECK(aviso(), "antigos: pré-teste avisa sobre jogo DirectDraw");
+    std::ofstream(dir / L"ddraw.dll", std::ios::binary) << "wrapper";
+    SF_CHECK(!aviso(), "antigos: com um conversor ddraw.dll na pasta do jogo, o aviso some");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -465,4 +539,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::direct3d_tela_cheia_prova_ao_vivo(tempRoot);
     antigos_detail::mais_engines_detectadas(tempRoot);
     antigos_detail::directinput_antigo_filtrado(tempRoot);
+    antigos_detail::directdraw_avisado_no_pre_teste(tempRoot);
 }

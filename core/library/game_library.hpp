@@ -75,6 +75,8 @@ struct AppSettings {
 };
 
 PeArch detect_pe_arch(const std::filesystem::path& filePath);
+// DLLs importadas pelo executável (tabela de importação normal e atrasada), em minúsculas: "ddraw.dll", "d3d9.dll"...
+std::vector<std::string> pe_imported_dlls(const std::filesystem::path& filePath);
 bool detect_steamstub_drm(const std::filesystem::path& filePath);
 std::string detect_engine_hint(const std::filesystem::path& installDir, const std::filesystem::path& exePath);
 // Nome legível da engine para a tela e o RetroBat ("idtech3" -> "id Tech 3")

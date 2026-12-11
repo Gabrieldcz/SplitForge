@@ -795,6 +795,10 @@ PeArch detect_pe_arch(const fs::path& filePath) {
     return PeArch::Unknown;
 }
 
+std::vector<std::string> pe_imported_dlls(const fs::path&) {
+    return {};
+}
+
 bool detect_steamstub_drm(const fs::path& filePath) {
     std::ifstream f(filePath, std::ios::binary);
     if (!f) return false;
