@@ -278,11 +278,74 @@ std::filesystem::path hook_dll_for_arch(const std::filesystem::path& hook64Path,
     return target32 ? hook64Path.parent_path() / L"splitforge_hook32.dll" : hook64Path;
 }
 
+namespace {
+
+// Etapa 2 comum às duas arquiteturas: roda SplitForge_InitHooks fora do Loader Lock e confere o handshake
+bool run_remote_init(HANDLE hProcess, DWORD targetPid, LPTHREAD_START_ROUTINE remoteInitAddr, HookConfig* mappedCfg,
+                     const char* archLabel, std::string* outErr) {
+    HANDLE hInitThread = CreateRemoteThread(hProcess, nullptr, 0, remoteInitAddr, nullptr, 0, nullptr);
+    if (!hInitThread) {
+        if (outErr) *outErr = "CreateRemoteThread(SplitForge_InitHooks) failed: " + format_win32_error(GetLastError());
+        return false;
+    }
+    const DWORD wait2 = WaitForSingleObject(hInitThread, 15000);
+    DWORD initExit = 0;
+    GetExitCodeThread(hInitThread, &initExit);
+    CloseHandle(hInitThread);
+    if (wait2 != WAIT_OBJECT_0) {
+        if (outErr) *outErr = "Timed out waiting for SplitForge_InitHooks";
+        return false;
+    }
+    if (mappedCfg) {
+        const LONG done = InterlockedCompareExchange(&mappedCfg->hookInitDone, 0, 0);
+        if (done != 1) {
+            if (outErr) *outErr = "SplitForge_InitHooks reported failure (code=" + std::to_string(initExit) + ")";
+            return false;
+        }
+        char b[16]{};
+        std::snprintf(b, sizeof(b), "%X", static_cast<uint32_t>(InterlockedCompareExchange(&mappedCfg->activeHooksMask, 0, 0)));
+        Logger::instance().info("Injector", "Injected PID " + std::to_string(targetPid) + " OK (" + archLabel +
+                                                ", activeHooksMask=0x" + b + ")");
+    }
+    return true;
+}
+
+// Jogo de 32 bits: splitforge_hook32.dll pelo LdrLoadDll de 32 bits e SplitForge_InitHooks pelo RVA lido do arquivo
+bool inject_hook32(HANDLE hProcess, DWORD targetPid, const std::filesystem::path& hook32, HookConfig* mappedCfg,
+                   std::string* outErr) {
+    std::error_code ec;
+    if (!std::filesystem::exists(hook32, ec)) {
+        if (outErr) *outErr = "Jogo de 32 bits: splitforge_hook32.dll nao encontrada ao lado do SplitForge.exe";
+        return false;
+    }
+    const auto full = std::filesystem::weakly_canonical(hook32, ec);
+    const std::filesystem::path dll = ec ? hook32 : full;
+    // stdcall de 32 bits pode vir decorado pelo compilador (SplitForge_InitHooks@4)
+    uint32_t initRva = 0;
+    std::string err;
+    for (const char* name : {"SplitForge_InitHooks", "SplitForge_InitHooks@4", "_SplitForge_InitHooks@4"}) {
+        if (pe_export_rva(dll, name, initRva, &err)) break;
+    }
+    if (initRva == 0) {
+        if (outErr) *outErr = "splitforge_hook32.dll sem SplitForge_InitHooks: " + err;
+        return false;
+    }
+    uint32_t base = 0;
+    if (!load_library_wow64(hProcess, dll, base, outErr)) return false;
+    auto initAddr = reinterpret_cast<LPTHREAD_START_ROUTINE>(static_cast<uintptr_t>(base + initRva));
+    return run_remote_init(hProcess, targetPid, initAddr, mappedCfg, "x86", outErr);
+}
+
+}  // namespace
+
 bool inject_hook_dll_suspended(HANDLE hProcess,
                                DWORD targetPid,
                                const std::filesystem::path& hookDllPath,
                                HookConfig* mappedCfg,
                                std::string* outErr) {
+    if (is_wow64_target(hProcess)) {
+        return inject_hook32(hProcess, targetPid, hook_dll_for_arch(hookDllPath, true), mappedCfg, outErr);
+    }
     std::error_code ec;
     const auto fullDllPath = std::filesystem::weakly_canonical(hookDllPath, ec);
     const std::wstring wPath = (ec ? hookDllPath : fullDllPath).wstring();
@@ -346,38 +409,7 @@ bool inject_hook_dll_suspended(HANDLE hProcess,
     // Etapa 2: executa SplitForge_InitHooks totalmente fora do Loader Lock do sistema
     auto remoteInitAddr = reinterpret_cast<LPTHREAD_START_ROUTINE>(
         reinterpret_cast<uintptr_t>(remoteBase) + initExportRva);
-    HANDLE hInitThread = CreateRemoteThread(hProcess, nullptr, 0, remoteInitAddr, nullptr, 0, nullptr);
-    if (!hInitThread) {
-        if (outErr) *outErr = "CreateRemoteThread(SplitForge_InitHooks) failed: " + format_win32_error(GetLastError());
-        return false;
-    }
-
-    const DWORD wait2 = WaitForSingleObject(hInitThread, 15000);
-    DWORD initExit = 0;
-    GetExitCodeThread(hInitThread, &initExit);
-    CloseHandle(hInitThread);
-
-    if (wait2 != WAIT_OBJECT_0) {
-        if (outErr) *outErr = "Timed out waiting for SplitForge_InitHooks";
-        return false;
-    }
-
-    if (mappedCfg) {
-        const LONG done = InterlockedCompareExchange(&mappedCfg->hookInitDone, 0, 0);
-        if (done != 1) {
-            if (outErr) *outErr = "SplitForge_InitHooks reported failure (code=" + std::to_string(initExit) + ")";
-            return false;
-        }
-        Logger::instance().info(
-            "Injector",
-            "Injected PID " + std::to_string(targetPid) + " OK (activeHooksMask=0x" +
-                [mask = static_cast<uint32_t>(InterlockedCompareExchange(&mappedCfg->activeHooksMask, 0, 0))]() {
-                    char b[16]{};
-                    std::snprintf(b, sizeof(b), "%X", mask);
-                    return std::string(b);
-                }() + ")");
-    }
-    return true;
+    return run_remote_init(hProcess, targetPid, remoteInitAddr, mappedCfg, "x64", outErr);
 }
 
 }  // namespace sf

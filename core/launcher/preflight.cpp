@@ -291,6 +291,10 @@ bool PreflightChecker::request_direct_net_firewall_fix(const fs::path& exePath, 
 std::filesystem::path hook_dll_for_target(const std::filesystem::path& hook64Path, PeArch arch) {
     std::error_code ec;
     if (arch == PeArch::X64 && fs::exists(hook64Path, ec)) return hook64Path;
+    if (arch == PeArch::X86) {
+        const fs::path h32 = hook64Path.parent_path() / L"splitforge_hook32.dll";
+        if (fs::exists(h32, ec)) return h32;
+    }
     return {};
 }
 
@@ -310,17 +314,20 @@ PreflightReport PreflightChecker::run_checks(const GameEntry& game,
         const PeArch arch = detect_pe_arch(game.executablePath);
         if (arch == PeArch::X64) {
             rep.items.push_back({CheckSeverity::Ok, "Executable (x64)", wide_to_utf8(game.executablePath.filename().wstring())});
+        } else if (arch == PeArch::X86 && !hook_dll_for_target(hookDllPath, arch).empty()) {
+            rep.items.push_back({CheckSeverity::Ok, "Executable (x86)",
+                                 wide_to_utf8(game.executablePath.filename().wstring()) + " com splitforge_hook32.dll"});
         } else if (arch == PeArch::X86) {
-            // Sem a DLL de 64 bits não há redirecionamento de AppData/Documents nem isolamento de controle:
+            // Sem a DLL de 32 bits não há redirecionamento de AppData/Documents nem isolamento de controle:
             // com 2+ jogadores todos gravariam no MESMO save, então a sessão é bloqueada (a menos que o perfil permita)
             if (playerCount > 1 && !profile.allowWithoutHook) {
                 rep.items.push_back({CheckSeverity::Blocker, "Jogo de 32 bits (x86) sem isolamento",
-                    "Este jogo e de 32 bits e o hook do SplitForge (64 bits) nao pode ser injetado. Sem ele os saves em "
+                    "Este jogo e de 32 bits e falta o arquivo splitforge_hook32.dll ao lado do SplitForge.exe. Sem ele os saves em "
                     "AppData/Documents e os controles NAO ficam separados: todos os jogadores gravariam no mesmo save. "
                     "Para iniciar mesmo assim, ative \"allow_without_hook\" no perfil do jogo."});
             } else {
                 rep.items.push_back({CheckSeverity::Warning, "Jogo de 32 bits (x86)",
-                    "O hook do SplitForge (64 bits) sera ignorado: so a posicao das janelas e as pastas do jogo por jogador "
+                    "Falta a splitforge_hook32.dll, entao o hook sera ignorado: so a posicao das janelas e as pastas do jogo por jogador "
                     "funcionam. Saves em AppData/Documents NAO ficam isolados entre jogadores."});
             }
         } else {

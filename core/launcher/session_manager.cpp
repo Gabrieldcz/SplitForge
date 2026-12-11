@@ -6,6 +6,7 @@
 
 #include "core/diagnostics/logger.hpp"
 #include "core/launcher/injector.hpp"
+#include "core/launcher/preflight.hpp"
 #include "core/patcher/config_patcher.hpp"
 #include "core/steam_emu/steam_emu_manager.hpp"
 #include "shared/utf8_util.hpp"
@@ -177,12 +178,13 @@ bool SessionManager::start_session(const GameEntry& game,
     }
 
     const PeArch targetArch = detect_pe_arch(game.executablePath);
-    const bool canInject64  = (targetArch == PeArch::X64) && fs::exists(hookDllPath);
+    // x64 -> splitforge_hook64.dll; x86 -> splitforge_hook32.dll ao lado (o injetor escolhe pela arquitetura do processo)
+    const bool canInjectHook  = !hook_dll_for_target(hookDllPath, targetArch).empty();
     const bool multiPlayer  = players.size() > 1;
     // Sem hook não há redirecionamento de AppData/Documents: com 2+ jogadores todos gravariam no MESMO save
-    if (multiPlayer && !canInject64 && !profile.allowWithoutHook) {
+    if (multiPlayer && !canInjectHook && !profile.allowWithoutHook) {
         const std::string why = (targetArch == PeArch::X86)
-            ? "o jogo e de 32 bits (x86) e o hook do SplitForge e de 64 bits"
+            ? "o jogo e de 32 bits (x86) e o arquivo splitforge_hook32.dll nao foi encontrado ao lado do SplitForge.exe"
             : (fs::exists(hookDllPath) ? "nao foi possivel identificar o executavel como 64 bits"
                                        : "o arquivo splitforge_hook64.dll nao foi encontrado ao lado do SplitForge.exe");
         const std::string msg = "Sessao cancelada: " + why + ". Sem o hook, os saves e os controles NAO ficam separados "
@@ -199,7 +201,7 @@ bool SessionManager::start_session(const GameEntry& game,
     keepSaves_     = settings.keepPlayerSaves;
     closeGraceMs_  = static_cast<DWORD>(std::clamp(profile.closeGraceMs, 0, 120000));
     hookDllPath_   = hookDllPath;
-    canInjectChildren_ = canInject64;
+    canInjectChildren_ = canInjectHook;
     lastFamilyTick_    = 0;
     lastHidPollTick_   = 0;
     hidSignature_      = DeviceManager::raw_device_list_signature();
@@ -631,7 +633,7 @@ bool SessionManager::start_session(const GameEntry& game,
             }
         }
 
-        if (canInject64 && inst.sharedCfg) {
+        if (canInjectHook && inst.sharedCfg) {
             std::string injErr;
             if (inject_hook_dll_suspended(pi.hProcess, inst.pid, hookDllPath, inst.sharedCfg, &injErr)) {
                 inst.hookInjected = true;
