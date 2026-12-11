@@ -5,6 +5,9 @@
 
 #include <psapi.h>
 
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 namespace sf {
@@ -51,21 +54,229 @@ bool compute_export_rva(const std::filesystem::path& dllPath, const char* export
 
 }  // namespace
 
-bool pe_export_rva(const std::filesystem::path&, const char*, uint32_t& outRva, std::string* outErr) {
+namespace {
+
+template <typename T>
+bool read_le(const std::vector<uint8_t>& d, size_t off, T& out) {
+    if (off > d.size() || d.size() - off < sizeof(T)) return false;
+    std::memcpy(&out, d.data() + off, sizeof(T));
+    return true;
+}
+
+// Base de uma DLL de imagem mapeada no alvo, procurada pelo fim do caminho (funciona com o processo suspenso,
+// antes de o loader montar a lista de módulos). Só olha abaixo de 4 GB (módulos de 32 bits).
+uint32_t find_mapped_image_base32(HANDLE hProcess, const std::wstring& pathSuffixLower) {
+    uintptr_t addr = 0x10000;
+    MEMORY_BASIC_INFORMATION mbi{};
+    wchar_t name[MAX_PATH * 2]{};
+    while (addr < 0xFFFF0000ULL && VirtualQueryEx(hProcess, reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (mbi.Type == MEM_IMAGE && mbi.AllocationBase == mbi.BaseAddress) {
+            const DWORD n = GetMappedFileNameW(hProcess, mbi.BaseAddress, name, static_cast<DWORD>(std::size(name)));
+            if (n > 0) {
+                const std::wstring low = to_lower_wide(std::wstring(name, n));
+                if (low.size() >= pathSuffixLower.size() &&
+                    low.compare(low.size() - pathSuffixLower.size(), pathSuffixLower.size(), pathSuffixLower) == 0) {
+                    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress));
+                }
+            }
+        }
+        if (next <= addr) break;
+        addr = next;
+    }
+    return 0;
+}
+
+// Memória executável no alvo abaixo de 2 GB (endereço que um código de 32 bits alcança), também num processo WOW64
+// que ainda não inicializou: o ZeroBits do NtAllocateVirtualMemory, quando maior que 32, é uma máscara do endereço.
+void* alloc_low_exec(HANDLE hProcess, size_t bytes) {
+    using NtAllocFn = LONG(NTAPI*)(HANDLE, PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+    static const auto ntAlloc = reinterpret_cast<NtAllocFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAllocateVirtualMemory")));
+    if (!ntAlloc) return nullptr;
+    PVOID base = nullptr;
+    SIZE_T size = bytes;
+    const LONG st = ntAlloc(hProcess, &base, 0x7FFFFFFF, &size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    return st >= 0 ? base : nullptr;
+}
+
+}  // namespace
+
+bool pe_export_rva(const std::filesystem::path& dllPath, const char* exportName, uint32_t& outRva, std::string* outErr) {
     outRva = 0;
-    if (outErr) *outErr = "nao implementado";
-    return false;
+    auto fail = [&](const std::string& why) {
+        if (outErr) *outErr = why;
+        return false;
+    };
+    std::ifstream f(dllPath, std::ios::binary);
+    if (!f) return fail("nao foi possivel abrir " + wide_to_utf8(dllPath.filename().wstring()));
+    const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+
+    uint16_t mz = 0;
+    uint32_t peOff = 0, peSig = 0;
+    if (!read_le(d, 0, mz) || mz != 0x5A4D || !read_le(d, 0x3C, peOff) || !read_le(d, peOff, peSig) ||
+        peSig != 0x00004550) {
+        return fail("arquivo nao e um PE valido");
+    }
+    uint16_t numSections = 0, optSize = 0, magic = 0;
+    const size_t opt = static_cast<size_t>(peOff) + 24;
+    if (!read_le(d, peOff + 6, numSections) || !read_le(d, peOff + 20, optSize) || !read_le(d, opt, magic)) {
+        return fail("cabecalho PE truncado");
+    }
+    size_t dataDirs = 0;
+    if (magic == 0x10B) {
+        dataDirs = opt + 96;   // PE32
+    } else if (magic == 0x20B) {
+        dataDirs = opt + 112;  // PE32+
+    } else {
+        return fail("tipo de PE desconhecido");
+    }
+    uint32_t expRva = 0, expSize = 0;
+    if (!read_le(d, dataDirs, expRva) || !read_le(d, dataDirs + 4, expSize) || expRva == 0) {
+        return fail("DLL sem exportacoes");
+    }
+    const size_t secTable = opt + optSize;
+    auto rva_to_off = [&](uint32_t rva, size_t& off) {
+        for (uint16_t i = 0; i < numSections; ++i) {
+            const size_t s = secTable + static_cast<size_t>(i) * 40;
+            uint32_t vsize = 0, va = 0, rawSize = 0, rawPtr = 0;
+            if (!read_le(d, s + 8, vsize) || !read_le(d, s + 12, va) || !read_le(d, s + 16, rawSize) ||
+                !read_le(d, s + 20, rawPtr)) {
+                return false;
+            }
+            const uint32_t span = std::max(vsize, rawSize);
+            if (rva >= va && rva - va < span) {
+                if (rva - va >= rawSize) return false;  // fora dos dados do arquivo
+                off = static_cast<size_t>(rawPtr) + (rva - va);
+                return off < d.size();
+            }
+        }
+        return false;
+    };
+    size_t expOff = 0;
+    uint32_t numFuncs = 0, numNames = 0, funcsRva = 0, namesRva = 0, ordsRva = 0;
+    if (!rva_to_off(expRva, expOff) || !read_le(d, expOff + 20, numFuncs) || !read_le(d, expOff + 24, numNames) ||
+        !read_le(d, expOff + 28, funcsRva) || !read_le(d, expOff + 32, namesRva) || !read_le(d, expOff + 36, ordsRva)) {
+        return fail("tabela de exportacao invalida");
+    }
+    size_t namesOff = 0, ordsOff = 0, funcsOff = 0;
+    if (!rva_to_off(namesRva, namesOff) || !rva_to_off(ordsRva, ordsOff) || !rva_to_off(funcsRva, funcsOff)) {
+        return fail("tabela de exportacao invalida");
+    }
+    const size_t wantLen = std::strlen(exportName);
+    for (uint32_t i = 0; i < numNames; ++i) {
+        uint32_t nameRva = 0;
+        size_t nameOff = 0;
+        if (!read_le(d, namesOff + static_cast<size_t>(i) * 4, nameRva) || !rva_to_off(nameRva, nameOff)) continue;
+        if (d.size() - nameOff <= wantLen || std::memcmp(d.data() + nameOff, exportName, wantLen) != 0 ||
+            d[nameOff + wantLen] != 0) {
+            continue;
+        }
+        uint16_t ord = 0;
+        uint32_t fnRva = 0;
+        if (!read_le(d, ordsOff + static_cast<size_t>(i) * 2, ord) || ord >= numFuncs ||
+            !read_le(d, funcsOff + static_cast<size_t>(ord) * 4, fnRva) || fnRva == 0) {
+            return fail("exportacao invalida");
+        }
+        if (fnRva >= expRva && fnRva - expRva < expSize) return fail("exportacao encaminhada para outra DLL");
+        outRva = fnRva;
+        return true;
+    }
+    return fail(std::string("exportacao nao encontrada: ") + exportName);
 }
 
-bool is_wow64_target(HANDLE) { return false; }
+bool is_wow64_target(HANDLE hProcess) {
+    BOOL wow = FALSE;
+    return IsWow64Process(hProcess, &wow) && wow;
+}
 
-bool load_library_wow64(HANDLE, const std::filesystem::path&, uint32_t& outBase, std::string* outErr) {
+bool load_library_wow64(HANDLE hProcess, const std::filesystem::path& dllPath, uint32_t& outBase, std::string* outErr) {
     outBase = 0;
-    if (outErr) *outErr = "nao implementado";
-    return false;
+    auto fail = [&](const std::string& why) {
+        if (outErr) *outErr = why;
+        return false;
+    };
+    wchar_t wowDir[MAX_PATH]{};
+    const UINT n = GetSystemWow64DirectoryW(wowDir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return fail("Windows sem WOW64");
+    uint32_t ldrRva = 0;
+    std::string err;
+    if (!pe_export_rva(std::filesystem::path(wowDir) / L"ntdll.dll", "LdrLoadDll", ldrRva, &err)) {
+        return fail("ntdll de 32 bits: " + err);
+    }
+    const uint32_t ntdll32 = find_mapped_image_base32(hProcess, L"\\syswow64\\ntdll.dll");
+    if (!ntdll32) return fail("ntdll de 32 bits nao encontrado no processo alvo");
+    const uint32_t ldrLoadDll = ntdll32 + ldrRva;
+
+    // Bloco no alvo: [0] UNICODE_STRING de 32 bits {Length, MaximumLength, Buffer}, [8] base devolvida,
+    // [16] caminho em UTF-16, depois o código x86 alinhado a 16
+    const std::wstring wPath = dllPath.wstring();
+    const size_t pathBytes = (wPath.size() + 1) * sizeof(wchar_t);
+    if (pathBytes > 0xFFFE) return fail("caminho da DLL longo demais");
+    const size_t codeOff = (16 + pathBytes + 15) & ~static_cast<size_t>(15);
+    const uint8_t codeTemplate[] = {
+        0x8B, 0x44, 0x24, 0x04,        // mov eax, [esp+4]      ; bloco
+        0x8D, 0x48, 0x08,              // lea ecx, [eax+8]      ; &base
+        0x51,                          // push ecx              ; BaseAddress
+        0x50,                          // push eax              ; DllName (UNICODE_STRING*)
+        0x6A, 0x00,                    // push 0                ; DllCharacteristics
+        0x6A, 0x00,                    // push 0                ; SearchPath
+        0xB8, 0, 0, 0, 0,              // mov eax, LdrLoadDll
+        0xFF, 0xD0,                    // call eax
+        0xC2, 0x04, 0x00,              // ret 4                 ; código de saída = NTSTATUS
+    };
+    std::vector<uint8_t> block(codeOff + sizeof(codeTemplate), 0);
+    void* remote = alloc_low_exec(hProcess, block.size());
+    if (!remote) return fail("sem memoria no processo alvo: " + format_win32_error(GetLastError()));
+    const auto remote32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(remote));
+    const auto len = static_cast<uint16_t>(pathBytes - sizeof(wchar_t));
+    const auto maxLen = static_cast<uint16_t>(pathBytes);
+    const uint32_t bufAddr = remote32 + 16;
+    std::memcpy(block.data() + 0, &len, 2);
+    std::memcpy(block.data() + 2, &maxLen, 2);
+    std::memcpy(block.data() + 4, &bufAddr, 4);
+    std::memcpy(block.data() + 16, wPath.c_str(), pathBytes);
+    std::memcpy(block.data() + codeOff, codeTemplate, sizeof(codeTemplate));
+    std::memcpy(block.data() + codeOff + 14, &ldrLoadDll, 4);
+
+    SIZE_T written = 0;
+    if (!WriteProcessMemory(hProcess, remote, block.data(), block.size(), &written) || written != block.size()) {
+        const DWORD e = GetLastError();
+        VirtualFreeEx(hProcess, remote, 0, MEM_RELEASE);
+        return fail("WriteProcessMemory falhou: " + format_win32_error(e));
+    }
+    FlushInstructionCache(hProcess, remote, block.size());
+
+    auto* start = reinterpret_cast<LPTHREAD_START_ROUTINE>(static_cast<uintptr_t>(remote32 + codeOff));
+    HANDLE th = CreateRemoteThread(hProcess, nullptr, 0, start, remote, 0, nullptr);
+    if (!th) {
+        const DWORD e = GetLastError();
+        VirtualFreeEx(hProcess, remote, 0, MEM_RELEASE);
+        return fail("CreateRemoteThread (32 bits) falhou: " + format_win32_error(e));
+    }
+    const DWORD w = WaitForSingleObject(th, 15000);
+    DWORD status = 0;
+    GetExitCodeThread(th, &status);
+    CloseHandle(th);
+    if (w != WAIT_OBJECT_0) return fail("tempo esgotado esperando o LdrLoadDll de 32 bits");  // não libera: ainda em uso
+
+    uint32_t base = 0;
+    SIZE_T rd = 0;
+    const bool okRead = ReadProcessMemory(hProcess, static_cast<uint8_t*>(remote) + 8, &base, 4, &rd) && rd == 4;
+    VirtualFreeEx(hProcess, remote, 0, MEM_RELEASE);
+    if (static_cast<LONG>(status) < 0) {
+        char b[16]{};
+        std::snprintf(b, sizeof(b), "%08lX", static_cast<unsigned long>(status));
+        return fail(std::string("LdrLoadDll de 32 bits falhou (NTSTATUS 0x") + b + ")");
+    }
+    if (!okRead || base == 0) return fail("LdrLoadDll de 32 bits nao devolveu a base da DLL");
+    outBase = base;
+    return true;
 }
 
-std::filesystem::path hook_dll_for_arch(const std::filesystem::path& hook64Path, bool) { return hook64Path; }
+std::filesystem::path hook_dll_for_arch(const std::filesystem::path& hook64Path, bool target32) {
+    return target32 ? hook64Path.parent_path() / L"splitforge_hook32.dll" : hook64Path;
+}
 
 bool inject_hook_dll_suspended(HANDLE hProcess,
                                DWORD targetPid,
