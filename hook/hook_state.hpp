@@ -171,6 +171,12 @@ bool install_lan_socket_hooks();
 bool install_identity_hooks();
 void on_module_loaded_dxgi(HMODULE mod);
 bool is_dxgi_exports_hooked();
+// Direct3D 9/8: tela cheia exclusiva vira janela (mesma flag HookFlag_DxgiNoFullscreen)
+bool install_d3d9_hooks();
+void on_module_loaded_d3d9(HMODULE mod);
+bool is_d3d9_exports_hooked();
+void on_module_loaded_d3d8(HMODULE mod, bool enableImmediately);
+bool is_d3d8_exports_hooked();
 void notify_raw_input_device_change();  // Implementado em hooks_xinput.cpp (WM_INPUT_DEVICE_CHANGE -> nova época do cache)
 
 }  // namespace sf::hook

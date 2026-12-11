@@ -26,6 +26,8 @@ set(SF_HOOK_SOURCES
     hook/hooks_photon_dns.cpp
     hook/hooks_mutex.cpp
     hook/hooks_dxgi.cpp
+    hook/hooks_d3d9.cpp
+    hook/hooks_d3d8.cpp
     hook/hooks_lan_socket.cpp
     hook/hooks_identity.cpp
 )

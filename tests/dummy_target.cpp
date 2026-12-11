@@ -637,7 +637,71 @@ int run_hardening_proof(const std::wstring& outFile) {
 
 }  // namespace
 
+// Prova do hook de Direct3D 9/8: pede tela cheia exclusiva SEM janela de foco. A chamada falha sem tocar no monitor
+// (tela cheia e janela exigem uma janela), mas os parâmetros voltam com Windowed=TRUE se o hook trocou o pedido.
+int run_d3d_fullscreen_proof(const std::wstring& outFile) {
+    std::ofstream out(std::filesystem::path(outFile), std::ios::binary | std::ios::trunc);
+    // D3D9: carregado em tempo de execução (passa pelo observador de LoadLibraryExW do hook)
+    {
+        struct PP9 {
+            UINT w, h; DWORD fmt; UINT count; DWORD ms, msq, swap; HWND wnd; BOOL windowed, autoDs; DWORD dsFmt, flags;
+            UINT refresh, interval;
+        } pp{};
+        pp.w = 640; pp.h = 480; pp.fmt = 22 /* X8R8G8B8 */; pp.count = 1; pp.swap = 1 /* DISCARD */;
+        pp.windowed = FALSE; pp.refresh = 60; pp.interval = 1;
+        HRESULT hr = E_FAIL;
+        HMODULE m = LoadLibraryW(L"d3d9.dll");
+        using Create9 = void*(WINAPI*)(UINT);
+        auto create = m ? reinterpret_cast<Create9>(reinterpret_cast<void*>(GetProcAddress(m, "Direct3DCreate9"))) : nullptr;
+        void* d3d = create ? create(32 /* D3D_SDK_VERSION */) : nullptr;
+        if (d3d) {
+            using CreateDev = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, DWORD, HWND, DWORD, PP9*, void**);
+            void** vt = *reinterpret_cast<void***>(d3d);
+            void* dev = nullptr;
+            hr = reinterpret_cast<CreateDev>(vt[16])(d3d, 0, 1 /* HAL */, nullptr, 0x20 /* SOFTWARE_VP */, &pp, &dev);
+            if (SUCCEEDED(hr) && dev) {
+                using Rel = ULONG(STDMETHODCALLTYPE*)(void*);
+                reinterpret_cast<Rel>((*reinterpret_cast<void***>(dev))[2])(dev);
+            }
+            using Rel = ULONG(STDMETHODCALLTYPE*)(void*);
+            reinterpret_cast<Rel>(vt[2])(d3d);
+        }
+        out << "D3D9_CREATED=" << (d3d ? 1 : 0) << "\n";
+        out << "D3D9_WINDOWED=" << (pp.windowed ? 1 : 0) << "\n";
+        out << "D3D9_REFRESH=" << pp.refresh << "\n";
+    }
+    // D3D8 (o Windows 10/11 ainda traz o d3d8.dll)
+    {
+        struct PP8 {
+            UINT w, h; DWORD fmt; UINT count; DWORD ms, swap; HWND wnd; BOOL windowed, autoDs; DWORD dsFmt, flags;
+            UINT refresh, interval;
+        } pp{};
+        pp.w = 640; pp.h = 480; pp.fmt = 22; pp.count = 1; pp.swap = 1;
+        pp.windowed = FALSE; pp.refresh = 60; pp.interval = 1;
+        HMODULE m = LoadLibraryW(L"d3d8.dll");
+        using Create8 = void*(WINAPI*)(UINT);
+        auto create = m ? reinterpret_cast<Create8>(reinterpret_cast<void*>(GetProcAddress(m, "Direct3DCreate8"))) : nullptr;
+        void* d3d = create ? create(220 /* D3D_SDK_VERSION do d3d8 */) : nullptr;
+        if (d3d) {
+            using CreateDev = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, DWORD, HWND, DWORD, PP8*, void**);
+            void** vt = *reinterpret_cast<void***>(d3d);
+            void* dev = nullptr;
+            const HRESULT hr = reinterpret_cast<CreateDev>(vt[15])(d3d, 0, 1, nullptr, 0x20, &pp, &dev);
+            using Rel = ULONG(STDMETHODCALLTYPE*)(void*);
+            if (SUCCEEDED(hr) && dev) reinterpret_cast<Rel>((*reinterpret_cast<void***>(dev))[2])(dev);
+            reinterpret_cast<Rel>(vt[2])(d3d);
+        }
+        out << "D3D8_CREATED=" << (d3d ? 1 : 0) << "\n";
+        out << "D3D8_WINDOWED=" << (pp.windowed ? 1 : 0) << "\n";
+        out << "D3D8_INTERVAL=" << pp.interval << "\n";
+    }
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc >= 3 && wcscmp(argv[1], L"--d3d-fullscreen-proof") == 0) {
+        return run_d3d_fullscreen_proof(argv[2]);
+    }
     if (argc >= 5 && wcscmp(argv[1], L"--steam-lan-proof") == 0) {
         return run_steam_lan_proof(argv[2], argv[3], argv[4]);
     }

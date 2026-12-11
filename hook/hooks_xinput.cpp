@@ -999,6 +999,12 @@ void attach_pending_modules_after_load() {
     if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_dxgi_exports_hooked()) {
         if (HMODULE m = GetModuleHandleW(L"dxgi.dll")) on_module_loaded_dxgi(m);
     }
+    if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_d3d9_exports_hooked()) {
+        if (HMODULE m = GetModuleHandleW(L"d3d9.dll")) on_module_loaded_d3d9(m);
+    }
+    if (has_flag(sf::HookFlag_DxgiNoFullscreen) && !is_d3d8_exports_hooked()) {
+        if (HMODULE m = GetModuleHandleW(L"d3d8.dll")) on_module_loaded_d3d8(m, true);
+    }
     // GameInput (GameInput.dll / GameInputCreate) ainda NÃO é isolado: só registra no log para diagnóstico
     if (has_flag(sf::HookFlag_XInputIsolation) && !g_gameInputWarned.load(std::memory_order_relaxed)) {
         if (GetModuleHandleW(L"gameinput.dll") && !g_gameInputWarned.exchange(true)) {

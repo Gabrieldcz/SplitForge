@@ -571,8 +571,18 @@ constexpr bool kHookIs64 = sizeof(void*) == 8;
 // Serve para D3DPRESENT_PARAMETERS do d3d9 e do d3d8. Devolve true se mudou algo.
 template <typename PresentParams>
 bool force_windowed_present_params(PresentParams& pp) {
-    (void)pp;
-    return false;
+    if (pp.Windowed) return false;
+    pp.Windowed                   = TRUE;
+    pp.FullScreen_RefreshRateInHz = 0;  // em janela tem que ser 0
+    if constexpr (requires { pp.PresentationInterval; }) {
+        // D3D9 em janela só aceita DEFAULT (0), ONE (1) e IMMEDIATE (0x80000000); TWO..FOUR vira ONE
+        const auto iv = static_cast<uint32_t>(pp.PresentationInterval);
+        if (iv != 0u && iv != 1u && iv != 0x80000000u) pp.PresentationInterval = 1u;
+    }
+    if constexpr (requires { pp.FullScreen_PresentationInterval; }) {
+        pp.FullScreen_PresentationInterval = 0;  // D3D8: em janela tem que ser D3DPRESENT_INTERVAL_DEFAULT
+    }
+    return true;
 }
 
 }  // namespace sf::hook::logic

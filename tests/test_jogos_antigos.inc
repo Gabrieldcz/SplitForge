@@ -190,6 +190,74 @@ void direct3d9_tela_cheia_vira_janela(const fs::path&) {
              "antigos: D3D8 vira janela (intervalo de tela cheia volta ao padrão, exigido em janela)");
 }
 
+// Prova ao vivo: o hook injetado de verdade num processo troca o pedido de tela cheia do D3D9 e do D3D8 por janela
+void direct3d_tela_cheia_prova_ao_vivo(const fs::path& root) {
+    wchar_t selfBuf[MAX_PATH * 2]{};
+    GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
+    const fs::path binDir   = fs::path(selfBuf).parent_path();
+    const fs::path hookDll  = binDir / L"splitforge_hook64.dll";
+    const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
+    const fs::path dir      = root / L"d3d_proof";
+    const fs::path outFile  = dir / L"result.txt";
+    fs::create_directories(dir / L"logs");
+
+    std::wstring cmd = L"\"" + dummyExe.wstring() + L"\" --d3d-fullscreen-proof \"" + outFile.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(dummyExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                        nullptr, dir.c_str(), &si, &pi)) {
+        SF_CHECK(false, "antigos: abrir o alvo de teste suspenso para a prova do D3D");
+        return;
+    }
+    const std::wstring shmName = sf::make_shared_mem_name(pi.dwProcessId);
+    HANDLE hShm = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(sf::HookConfig), shmName.c_str());
+    auto* cfg = hShm ? reinterpret_cast<sf::HookConfig*>(MapViewOfFile(hShm, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(sf::HookConfig)))
+                     : nullptr;
+    LONG blocks = 0;
+    if (cfg) {
+        std::memset(static_cast<void*>(cfg), 0, sizeof(sf::HookConfig));
+        cfg->magic       = sf::kIpcMagic;
+        cfg->version     = sf::kIpcVersion;
+        cfg->structSize  = sizeof(sf::HookConfig);
+        cfg->flags       = sf::HookFlag_DxgiNoFullscreen;
+        cfg->hostPid     = GetCurrentProcessId();
+        cfg->targetPid   = pi.dwProcessId;
+        cfg->playerCount = 2;
+        cfg->targetRect  = {0, 0, 640, 480};
+        sf::safe_wcscpy(cfg->logDir, sf::kMaxPathBuf, (dir / L"logs").wstring());
+        std::string err;
+        SF_CHECK(sf::inject_hook_dll_suspended(pi.hProcess, pi.dwProcessId, hookDll, cfg, &err),
+                 "antigos: hook injetado no alvo da prova do D3D (" + err + ")");
+        ResumeThread(pi.hThread);
+        if (WaitForSingleObject(pi.hProcess, 15000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+        blocks = cfg->dxgiFullscreenBlocks;
+        UnmapViewOfFile(cfg);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    if (hShm) CloseHandle(hShm);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    std::map<std::string, std::string> kv;
+    std::ifstream ifs(outFile);
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const auto eq = line.find('=');
+        if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    SF_CHECK(kv["D3D9_CREATED"] == "1" && kv["D3D9_WINDOWED"] == "1" && kv["D3D9_REFRESH"] == "0",
+             "antigos: ao vivo, o D3D9 do jogo recebeu janela no lugar da tela cheia");
+    if (kv["D3D8_CREATED"] == "1") {
+        SF_CHECK(kv["D3D8_WINDOWED"] == "1" && kv["D3D8_INTERVAL"] == "0",
+                 "antigos: ao vivo, o D3D8 do jogo recebeu janela no lugar da tela cheia");
+    } else {
+        std::cout << "[INFO] antigos: o D3D8 só existe em 32 bits; a prova dele roda com a splitforge_hook32.dll\n";
+    }
+    SF_CHECK(blocks >= 1, "antigos: telemetria conta as telas cheias evitadas (" + std::to_string(blocks) + ")");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -198,4 +266,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::jogo_32_bits_aceito_com_hook32(tempRoot);
     antigos_detail::nomes_de_api_existem_em_32_bits(tempRoot);
     antigos_detail::direct3d9_tela_cheia_vira_janela(tempRoot);
+    antigos_detail::direct3d_tela_cheia_prova_ao_vivo(tempRoot);
 }

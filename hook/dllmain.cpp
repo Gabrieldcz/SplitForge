@@ -488,6 +488,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SplitForge_InitHooks(LPVOID) {
     }
     if (has_flag(sf::HookFlag_DxgiNoFullscreen)) {
         install_dxgi_hooks();
+        install_d3d9_hooks();
     }
     if (has_flag(sf::HookFlag_LanSocketBridge) || has_flag(sf::HookFlag_VirtualLoopbackIp) ||
         has_flag(sf::HookFlag_IdentityIsolate)) {
