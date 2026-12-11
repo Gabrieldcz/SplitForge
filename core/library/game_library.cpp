@@ -835,14 +835,32 @@ bool detect_steamstub_drm(const fs::path& filePath) {
 
 std::string detect_engine_hint(const fs::path& installDir, const fs::path& exePath) {
     std::error_code ec;
-    if (fs::exists(installDir / L"UnityPlayer.dll", ec) ||
-        fs::exists(installDir / L"GameAssembly.dll", ec)) {
+    auto has = [&](const fs::path& p) { return fs::exists(p, ec); };
+    const fs::path exeDir = exePath.empty() ? installDir : exePath.parent_path();
+    if (has(installDir / L"UnityPlayer.dll") || has(installDir / L"GameAssembly.dll")) {
         return "unity";
+    }
+    // Unity até 2017: tudo dentro do .exe, sem UnityPlayer.dll; só a pasta <exe>_Data denuncia
+    if (!exePath.empty()) {
+        const fs::path data = exeDir / (exePath.stem().wstring() + L"_Data");
+        if (has(data / L"Managed") || has(data / L"Mono") || has(data / L"mainData") || has(data / L"data.unity3d") ||
+            has(data / L"globalgamemanagers")) {
+            return "unity";
+        }
     }
     const std::string exeLower = to_lower_ascii(wide_to_utf8(exePath.filename().wstring()));
     if (exeLower.find("-win64-shipping.exe") != std::string::npos ||
-        fs::exists(installDir / L"Engine" / L"Binaries", ec)) {
+        has(installDir / L"Engine" / L"Binaries")) {
         return "unreal";
+    }
+    // Unreal 3 (UDK, Borderlands, Batman Arkham...): <raiz>\Binaries\Win32|Win64\Jogo.exe com <raiz>\Engine
+    if (!exePath.empty()) {
+        const std::string plat = to_lower_ascii(wide_to_utf8(exeDir.filename().wstring()));
+        const fs::path binaries = exeDir.parent_path();
+        if ((plat == "win32" || plat == "win64") && to_lower_ascii(wide_to_utf8(binaries.filename().wstring())) == "binaries" &&
+            has(binaries.parent_path() / L"Engine")) {
+            return "unreal";
+        }
     }
     if (fs::exists(installDir / L"game" / L"bin" / L"win64" / L"engine2.dll", ec)) {
         return "source2";
@@ -855,6 +873,31 @@ std::string detect_engine_hint(const fs::path& installDir, const fs::path& exePa
         pck.replace_extension(L".pck");
         if (fs::exists(pck, ec)) return "godot";
     }
+    // GoldSrc (Half-Life 1, Counter-Strike 1.6, Day of Defeat...)
+    if (has(exeDir / L"hw.dll") || (exeLower == "hl.exe" && has(exeDir / L"valve"))) return "goldsrc";
+    // id Tech 3 e derivadas (Quake 3, Call of Duty 1/2/4, Jedi Academy, Wolfenstein ET): pacotes .pk3/.iwd
+    for (const wchar_t* sub : {L"main", L"baseq3", L"base", L"etmain", L"baseoa"}) {
+        const fs::path d = exeDir / sub;
+        if (!fs::is_directory(d, ec)) continue;
+        int seen = 0;
+        for (const auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, ec)) {
+            if (++seen > 400) break;
+            const std::string ext = to_lower_ascii(wide_to_utf8(e.path().extension().wstring()));
+            if (ext == ".pk3" || ext == ".iwd") return "idtech3";
+        }
+    }
+    // NW.js (RPG Maker MV/MZ e outros jogos HTML5 empacotados)
+    if (has(exeDir / L"package.json") &&
+        (has(exeDir / L"nw.dll") || has(exeDir / L"nw_elf.dll") || has(exeDir / L"nw_100_percent.pak"))) {
+        return "nwjs";
+    }
+    if (has(exeDir / L"data.win")) return "gamemaker";
+    if (has(exeDir / L"FNA.dll") || has(exeDir / L"MonoGame.Framework.dll") ||
+        has(exeDir / L"Microsoft.Xna.Framework.dll") || has(exeDir / L"Microsoft.Xna.Framework.Game.dll")) {
+        return "xna";
+    }
+    if (fs::is_directory(exeDir / L"renpy", ec) && fs::is_directory(exeDir / L"game", ec)) return "renpy";
+    if (has(exeDir / L"CrySystem.dll")) return "cryengine";
     return "generic";
 }
 
@@ -864,6 +907,13 @@ std::string engine_display_name(const std::string& hint) {
     if (hint == "source")  return "Source";
     if (hint == "source2") return "Source 2";
     if (hint == "godot")   return "Godot";
+    if (hint == "goldsrc") return "GoldSrc";
+    if (hint == "idtech3") return "id Tech 3";
+    if (hint == "nwjs")    return "NW.js (RPG Maker)";
+    if (hint == "gamemaker") return "GameMaker";
+    if (hint == "xna")     return "XNA / FNA / MonoGame";
+    if (hint == "renpy")   return "Ren'Py";
+    if (hint == "cryengine") return "CryEngine";
     return "PC Windows";
 }
 

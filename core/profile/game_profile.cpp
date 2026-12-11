@@ -431,6 +431,29 @@ GameProfile ProfileManager::make_default_profile_for_game(const GameEntry& game)
             "+clientport", "{CLIENT_PORT}"
         };
         p.hooks.enableVirtualLoopbackIp = true;
+    } else if (p.engine == "goldsrc") {
+        // Half-Life 1 / CS 1.6: mesmos parâmetros de janela do Source e porta de cliente própria
+        p.launchArgs = {
+            "-windowed",
+            "-w", "{WIDTH}",
+            "-h", "{HEIGHT}",
+            "+clientport", "{CLIENT_PORT}"
+        };
+        p.hooks.enableVirtualLoopbackIp = true;
+    } else if (p.engine == "idtech3") {
+        // Quake 3 / Call of Duty 1-4 / Jedi Academy: modo de vídeo personalizado em janela, na posição do jogador
+        p.launchArgs = {
+            "+set", "r_fullscreen", "0",
+            "+set", "r_mode", "-1",
+            "+set", "r_customwidth", "{WIDTH}",
+            "+set", "r_customheight", "{HEIGHT}",
+            "+set", "vid_xpos", "{X}",
+            "+set", "vid_ypos", "{Y}"
+        };
+        p.hooks.enableVirtualLoopbackIp = true;
+    } else if (p.engine == "nwjs") {
+        // NW.js abre uma cópia só por pasta de perfil: sem uma pasta por jogador, a 2ª cópia só traz a 1ª para frente
+        p.launchArgs = {"--user-data-dir={INSTANCE_DIR}\\nwjs_P{PLAYER_NUM}"};
     } else if (p.engine == "godot") {
         p.launchArgs = {
             "--windowed",

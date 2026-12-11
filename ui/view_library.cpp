@@ -310,7 +310,8 @@ void SplitForgeApp::draw_hero_banner(const GameEntry& game) {
     ui::Chip(srcLbl, theme::rgb(0xB8C0CC), fonts_.small);
     if (!game.engineHint.empty()) {
         ImGui::SameLine(0.0f, s(6.0f));
-        ui::Chip(game.engineHint.c_str(), theme::rgb(0xB8C0CC), fonts_.small);
+        const std::string engineLbl = engine_display_name(game.engineHint);
+        ui::Chip(engineLbl.c_str(), theme::rgb(0xB8C0CC), fonts_.small);
     }
     if (activeProfile_.steamEmu.enableLocalPhotonServer) {
         ImGui::SameLine(0.0f, s(6.0f));

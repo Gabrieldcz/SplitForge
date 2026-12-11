@@ -542,12 +542,7 @@ std::string build_network_summary(const GameEntry& g) {
 }
 
 std::string pretty_engine_name(const std::string& hint) {
-    if (hint == "unity")   return "Unity";
-    if (hint == "unreal")  return "Unreal Engine";
-    if (hint == "source")  return "Source";
-    if (hint == "source2") return "Source 2";
-    if (hint == "godot")   return "Godot";
-    return "PC Windows";
+    return engine_display_name(hint);
 }
 
 struct PreservedGamelistMeta {
