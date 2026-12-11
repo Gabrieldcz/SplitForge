@@ -162,6 +162,12 @@ endfunction()
 
 if(SF_HOOK32_ONLY)
     sf_add_hook_dll(splitforge_hook32)
+    # Alvo de teste de 32 bits: a suíte injeta a hook32 nele para provar o caminho dos jogos de 32 bits de ponta a ponta
+    add_executable(splitforge_dummy_target32 tests/dummy_target.cpp)
+    target_compile_definitions(splitforge_dummy_target32 PRIVATE ${SF_COMMON_DEFS})
+    target_include_directories(splitforge_dummy_target32 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(splitforge_dummy_target32 PRIVATE user32 advapi32 shell32 ole32 uuid xinput1_4 ws2_32)
+    target_link_options(splitforge_dummy_target32 PRIVATE -municode ${SF_COMMON_LINK_OPTIONS})
     return()
 endif()
 
@@ -338,8 +344,11 @@ if(SF_I686_GXX)
         BUILD_ALWAYS     ON
         INSTALL_COMMAND  ${CMAKE_COMMAND} -E copy_if_different
                          ${CMAKE_BINARY_DIR}/hook32/splitforge_hook32.dll ${CMAKE_BINARY_DIR}/splitforge_hook32.dll
+                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                         ${CMAKE_BINARY_DIR}/hook32/splitforge_dummy_target32.exe ${CMAKE_BINARY_DIR}/splitforge_dummy_target32.exe
     )
     add_dependencies(SplitForge splitforge_hook32_build)
+    add_dependencies(splitforge_tests splitforge_hook32_build)
     message(STATUS "SplitForge: splitforge_hook32.dll (jogos de 32 bits) com ${SF_I686_GXX}")
 else()
     message(STATUS "SplitForge: sem GCC i686 (SF_I686_GXX); a splitforge_hook32.dll de jogos de 32 bits nao sera compilada")

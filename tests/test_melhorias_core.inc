@@ -412,7 +412,13 @@ void test_melhorias_core(const fs::path& tempRoot) {
         p32.id            = "mc_old32";
         p32.checkFirewall = false;
         sf::AppSettings set;
-        const fs::path hookDll = get_exe_dir() / L"splitforge_hook64.dll";
+        // Pasta só com a hook64: o build com GCC i686 põe a splitforge_hook32.dll ao lado dos testes
+        const fs::path semHook32 = base / L"SoHook64";
+        fs::create_directories(semHook32);
+        std::error_code cpEc;
+        fs::copy_file(get_exe_dir() / L"splitforge_hook64.dll", semHook32 / L"splitforge_hook64.dll",
+                      fs::copy_options::overwrite_existing, cpEc);
+        const fs::path hookDll = semHook32 / L"splitforge_hook64.dll";
         const auto rep2 = sf::PreflightChecker::run_checks(g, p32, set, hookDll, 2, false);
         const auto rep1 = sf::PreflightChecker::run_checks(g, p32, set, hookDll, 1, false);
         SF_CHECK(rep2.hasBlockers() && !rep1.hasBlockers(), "MC: preflight bloqueia jogo x86 com 2 jogadores (1 jogador ok)");

@@ -698,6 +698,12 @@ int run_d3d_fullscreen_proof(const std::wstring& outFile) {
     return 0;
 }
 
+// Conta os dispositivos enumerados (função comum: em 32 bits um lambda não vira callback stdcall)
+BOOL CALLBACK dinput_count_cb(const void*, LPVOID ref) {
+    ++*static_cast<int*>(ref);
+    return TRUE;
+}
+
 // Prova do filtro de DirectInput em jogo antigo: cria primeiro um DirectInput8 Unicode (como o overlay da Steam faz),
 // depois um ANSI (como um jogo antigo) e um DirectInput 7 ANSI (dinput.dll), e enumera os dispositivos em cada um.
 int run_dinput_proof(const std::wstring& outFile) {
@@ -707,14 +713,10 @@ int run_dinput_proof(const std::wstring& outFile) {
     using EnumCb   = BOOL(CALLBACK*)(const void*, LPVOID);
     using EnumFn   = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, EnumCb, LPVOID, DWORD);
     using RelFn    = ULONG(STDMETHODCALLTYPE*)(void*);
-    auto count_cb = [](const void*, LPVOID ref) -> BOOL {
-        ++*static_cast<int*>(ref);
-        return TRUE;
-    };
     auto enum_all = [&](void* di, DWORD devType = 0, DWORD flags = 0) {
         int n = 0;
         void** vt = *reinterpret_cast<void***>(di);
-        reinterpret_cast<EnumFn>(vt[4])(di, devType, count_cb, &n, flags);
+        reinterpret_cast<EnumFn>(vt[4])(di, devType, dinput_count_cb, &n, flags);
         return n;
     };
     HINSTANCE self = GetModuleHandleW(nullptr);
