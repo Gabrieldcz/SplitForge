@@ -370,12 +370,13 @@ struct ProvaHook {
     std::string log;
     bool injetou = false;
 };
-ProvaHook rodar_prova_com_hook(const fs::path& dir, const std::wstring& modo, uint32_t flags, int32_t slot) {
+ProvaHook rodar_prova_com_hook(const fs::path& dir, const std::wstring& modo, uint32_t flags, int32_t slot,
+                                const wchar_t* exeName = L"splitforge_dummy_target.exe") {
     ProvaHook r;
     wchar_t selfBuf[MAX_PATH * 2]{};
     GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
     const fs::path binDir   = fs::path(selfBuf).parent_path();
-    const fs::path dummyExe = binDir / L"splitforge_dummy_target.exe";
+    const fs::path dummyExe = binDir / exeName;
     const fs::path outFile  = dir / L"result.txt";
     const fs::path logDir   = dir / L"logs";
     fs::create_directories(logDir);
@@ -538,6 +539,39 @@ void directdraw_avisado_no_pre_teste(const fs::path& root) {
     SF_CHECK(!aviso(), "antigos: com um conversor ddraw.dll na pasta do jogo, o aviso some");
 }
 
+// Ponta a ponta em 32 bits: o SplitForge (64 bits) injeta a splitforge_hook32.dll num jogo de 32 bits de verdade
+// (o alvo de teste compilado pelo GCC i686) e o hook troca a tela cheia do D3D9 e do D3D8 por janela e filtra o
+// DirectInput 8 e o 7. Só roda quando o build tem o GCC i686 (sem ele não há hook32 nem alvo de 32 bits).
+void jogo_32_bits_ponta_a_ponta(const fs::path& root) {
+    wchar_t selfBuf[MAX_PATH * 2]{};
+    GetModuleFileNameW(nullptr, selfBuf, MAX_PATH * 2);
+    const fs::path binDir = fs::path(selfBuf).parent_path();
+    std::error_code ec;
+    if (!fs::exists(binDir / L"splitforge_hook32.dll", ec)) {
+        std::cout << "[INFO] antigos: sem splitforge_hook32.dll (build sem GCC i686); prova de ponta a ponta em 32 bits pulada\n";
+        return;
+    }
+    const wchar_t* exe32 = L"splitforge_dummy_target32.exe";
+    SF_CHECK(fs::exists(binDir / exe32, ec), "antigos: alvo de teste de 32 bits compilado junto com a hook32");
+    SF_CHECK(sf::detect_pe_arch(binDir / exe32) == sf::PeArch::X86, "antigos: o alvo de teste de 32 bits é x86");
+
+    const auto d3d = rodar_prova_com_hook(root / L"e2e32_d3d", L"--d3d-fullscreen-proof", sf::HookFlag_DxgiNoFullscreen, 0, exe32);
+    SF_CHECK(d3d.injetou, "antigos: hook32 injetado num processo de 32 bits de verdade");
+    SF_CHECK(!d3d.log.empty(),
+             "antigos: o log do hook de 32 bits foi gravado");
+    auto kv = d3d.kv;
+    SF_CHECK(kv["D3D9_CREATED"] == "1" && kv["D3D9_WINDOWED"] == "1" && kv["D3D9_REFRESH"] == "0",
+             "antigos: em 32 bits, o D3D9 do jogo recebeu janela no lugar da tela cheia");
+    SF_CHECK(kv["D3D8_CREATED"] == "1" && kv["D3D8_WINDOWED"] == "1" && kv["D3D8_INTERVAL"] == "0",
+             "antigos: em 32 bits, o D3D8 do jogo recebeu janela no lugar da tela cheia");
+
+    const auto di = rodar_prova_com_hook(root / L"e2e32_di", L"--dinput-proof", sf::HookFlag_DirectInputFilter, 0, exe32);
+    SF_CHECK(di.log.find("DirectInput vtable hooked (DI8 A)") != std::string::npos,
+             "antigos: em 32 bits, o DirectInput8 ANSI é filtrado");
+    SF_CHECK(di.log.find("DirectInput vtable hooked (DI7 A)") != std::string::npos,
+             "antigos: em 32 bits, o DirectInput 7 é filtrado");
+}
+
 }  // namespace antigos_detail
 
 void test_jogos_antigos(const fs::path& tempRoot) {
@@ -550,4 +584,5 @@ void test_jogos_antigos(const fs::path& tempRoot) {
     antigos_detail::mais_engines_detectadas(tempRoot);
     antigos_detail::directinput_antigo_filtrado(tempRoot);
     antigos_detail::directdraw_avisado_no_pre_teste(tempRoot);
+    antigos_detail::jogo_32_bits_ponta_a_ponta(tempRoot);
 }
